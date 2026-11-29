@@ -46,6 +46,32 @@ def mock_windows_com_modules():
         yield
 
 
+@pytest.fixture(scope="session")
+def empty_appdata(tmp_path_factory) -> str:
+    """A folder with no per-user policy.json in it, for the whole run."""
+    return str(tmp_path_factory.mktemp("appdata"))
+
+
+@pytest.fixture(autouse=True)
+def no_policy_file_of_this_pc(monkeypatch, empty_appdata):
+    """Keep the policy of the PC the suite runs on out of the tests.
+
+    The server reads ``%APPDATA%\\mcp-sap-gui\\policy.json`` when it exists,
+    and ``$MCP_SAP_GUI_POLICY_FILE``. A test that calls ``server.main()`` or
+    starts the server as a subprocess would otherwise run with that policy and
+    pass or fail by machine. A test that wants a policy file names one or sets
+    ``APPDATA`` itself. A subprocess started with ``subprocess.run`` inherits
+    this environment; ``StdioTransport`` passes ``APPDATA`` on only on
+    Windows, so tests that use it name ``empty_appdata`` in ``env``.
+
+    The variable is set empty, not removed: the server loads a ``.env`` file
+    from the folders above it, which does not replace a variable that is
+    there, and an empty one names no file.
+    """
+    monkeypatch.setenv("APPDATA", empty_appdata)
+    monkeypatch.setenv("MCP_SAP_GUI_POLICY_FILE", "")
+
+
 @pytest.fixture(autouse=True)
 def answers_count_as_human(monkeypatch):
     """Fake dialogs answer at once. Count every answer as a person's, so the

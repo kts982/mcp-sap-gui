@@ -2526,12 +2526,16 @@ async def sap_get_screen_elements(
     Trees, ALV grids, text editors and HTML viewers report type GuiShell
     and a subtype (Tree, GridView, TextEdit, HTMLViewer, Toolbar, ...).
     type_filter finds them by their class (GuiTree, GuiGridView, ...), by
-    the bare subtype, or all of them by GuiShell. They usually sit 3-6
-    levels deep: raise max_depth to find them.
+    the bare subtype, or all of them by GuiShell. They can sit deep (16
+    levels were seen): scan from container_id='wnd[0]' with a large
+    max_depth such as 30, together with a type_filter.
 
     max_depth controls how deep to recurse into containers (default 2).
     Use max_depth=1 for a quick overview, max_depth=3+ for deeply nested
-    layouts (splitter containers, tab strips with sub-containers).
+    layouts (splitter containers, tab strips with sub-containers). When
+    max_depth stopped inside containers that still have children, the
+    response carries depth_limited (also when the result is empty): raise
+    max_depth, or pass one of its examples as container_id.
 
     Pass container_id='wnd[0]/mbar' to discover the menu bar structure.
 
@@ -2554,17 +2558,19 @@ async def sap_get_screen_elements(
 
     def _discover():
         lists: list = []
+        cut_off: list = []
         found = c.get_screen_elements(
             container_id, max_depth=max_depth,
             type_filter=type_filter,
             changeable_only=changeable_only,
             expand_tables=expand_tables,
             lists=lists,
+            cut_off=cut_off,
         )
         docking = c.get_docking_containers(usr_window.group(1)) if usr_window else []
-        return found, docking, lists
+        return found, docking, lists, cut_off
 
-    elements, docking, lists = await _com(_discover)
+    elements, docking, lists, cut_off = await _com(_discover)
     result = {
         "element_count": len(elements),
         "elements": [
@@ -2572,6 +2578,20 @@ async def sap_get_screen_elements(
             for e in elements
         ],
     }
+    if "/mbar" not in container_id:
+        # A scan from wnd[0] always stops inside the menus; they hold no
+        # tree or grid and would crowd out the examples that matter.
+        cut_off = [i for i in cut_off if "/mbar" not in i]
+    if cut_off:
+        # An empty or short result may only mean max_depth stopped too early.
+        result["depth_limited"] = {
+            "containers_cut_off": len(cut_off),
+            "examples": cut_off[:3],
+        }
+        if not elements:
+            result["depth_limited"]["note"] = (
+                "max_depth stopped inside these containers; raise it, or "
+                "pass one as container_id, to see what they hold.")
     if docking:
         result["docking_containers"] = docking
     if lists:
@@ -3196,9 +3216,22 @@ def main():
     except ValueError as exc:
         parser.error(str(exc))
 
+    # --allowed-transactions takes exact codes. An entry such as SU* is refused
+    # here with the way to say it; left to ServerConfig it ended in a traceback.
+    try:
+        allowed_transactions = _normalize_transaction_list(args.allowed_transactions)
+    except ValueError as exc:
+        reason = str(exc).rstrip()
+        parser.error(
+            f"--allowed-transactions: {reason}{'' if reason.endswith('.') else '.'} "
+            "The option takes exact transaction "
+            "codes. A pattern such as SU* goes in the allow list of a policy "
+            "file (--policy-file) with --policy-preset strict."
+        )
+
     config = ServerConfig(
         read_only=args.read_only,
-        allowed_transactions=args.allowed_transactions,
+        allowed_transactions=allowed_transactions,
         blocked_transactions=policy.block,
         allowed_exceptions=policy.allow,
         policy_preset=policy.preset,
@@ -3217,9 +3250,18 @@ def main():
     # log: a changed policy file is then visible after the fact.
     logger.info("Transaction policy: preset '%s' from %s (%d block, %d allow)",
                 policy.preset, policy.source, len(policy.block), len(policy.allow))
-    logging.getLogger("mcp_sap_gui.audit").info(
-        json.dumps({"event": "policy", **config.policy.describe()})
-    )
+    policy_event = {"event": "policy", **config.policy.describe()}
+    if config.allowed_transactions is not None:
+        # The older allowlist restricts on top of the policy, so the policy
+        # alone does not say what may start.
+        policy_event["allowed_transactions"] = list(config.allowed_transactions)
+        if config.allowed_transactions:
+            logger.info("Allowed transactions (--allowed-transactions): only %s",
+                        ", ".join(config.allowed_transactions))
+        else:
+            logger.warning("--allowed-transactions was given without a code: "
+                           "every transaction is refused")
+    logging.getLogger("mcp_sap_gui.audit").info(json.dumps(policy_event))
     if object_tree["disabled_sites"] or object_tree["trace_file"]:
         logger.info("GetObjectTree: disabled for %s (%s); trace file %s",
                     ", ".join(object_tree["disabled_sites"]) or "no site",
@@ -3273,7 +3315,10 @@ def main():
         mcp.run(transport="http", host=args.host, port=args.port,
                 **http_guard_kwargs(args.allowed_host, args.allowed_origin))
     else:
-        mcp.run()
+        # Named, not left to FastMCP: without a transport mcp.run() takes
+        # FASTMCP_TRANSPORT (environment or a .env file in the working
+        # directory), and HTTP would start without the checks above.
+        mcp.run(transport="stdio")
 
 
 if __name__ == "__main__":

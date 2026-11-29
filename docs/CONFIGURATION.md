@@ -26,7 +26,7 @@ Options go after the package name in the client's server configuration, for exam
 | `--client-approves save` | For a script that starts the server, never for a chat client: every yes to a save question counts as the launching program's approval (`confirmed_by_launch`). stdio only; not with `--code-mode`. See [Scripted clients](CONFIRMATIONS.md#scripted-clients) |
 | `--policy-preset default\|abap-dev\|strict` | Which transactions the assistant may start (default: the preset named in the policy file, else `default`) |
 | `--policy-file FILE` | A JSON transaction policy with your own blocks and allows |
-| `--allowed-transactions T ...` | Older allowlist; it restricts on top of the policy |
+| `--allowed-transactions T ...` | Older allowlist of exact codes (no patterns); it restricts on top of the policy |
 | `--audit-log FILE` | Writes every tool call, question and answer as JSON lines. See [Audit log](SECURITY_GUIDE.md#audit-log) |
 | `--strict-errors` | Returns a failed result as an MCP error. See [Strict errors](#strict-errors) |
 | `--detach-on-exit` | On shutdown, leaves every SAP session open, also the ones the server opened with `sap_connect` |
@@ -71,7 +71,7 @@ Every tool is tagged `read` or `write`, and the profile decides which ones the a
 | `operator` | `read`, `write` | Normal SAP work: start transactions, fill fields, press buttons. The transaction policy and the confirmation questions still apply |
 | `full` | all | All tools. The default. Today the same tools as `operator`: `full` would add tools tagged `destructive`, and no tool has that tag yet |
 
-The profile applies to every chat the server serves. To be asked before writes in one chat only, use confirmation points.
+The profile applies to every chat the server serves. A call to a tool the profile hides is refused as an unknown tool, and no confirmation question is asked about it. To be asked before writes in one chat only, use confirmation points.
 
 ## Strict errors
 
@@ -79,7 +79,7 @@ Most SAP failures come back as a normal result with an `error` key, so a client 
 
 ## HTTP transport
 
-stdio is the default and has no network surface: the client starts the server and talks to it directly. With `--transport http` the server listens on `127.0.0.1:8000`:
+stdio is the default and has no network surface: the client starts the server and talks to it directly. Only `--transport http` starts HTTP; FastMCP's own `FASTMCP_TRANSPORT` setting is not used. With `--transport http` the server listens on `127.0.0.1:8000`:
 
 ```powershell
 uvx "mcp-sap-gui[screenshots]" --transport http
