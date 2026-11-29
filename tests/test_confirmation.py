@@ -1291,6 +1291,61 @@ class TestHiddenToolIsRefusedBeforeAnyQuestion:
         assert len(asked) == 1 and "field_writes" in asked[0]
         assert ran == ["wnd[0]/usr/txtX"]
 
+    async def test_the_gate_raises_what_the_server_raises(self, srv):
+        """Over MCP, FastMCP words every NotFoundError itself, so the tests
+        above would pass whatever text the gate used. In process nothing
+        rewrites it: type and text have to be the server's own."""
+        from fastmcp.exceptions import NotFoundError
+
+        server, _ = _small_gated_server()
+        server.disable(tags={"write"})
+
+        async def raised(floor):
+            srv.config = srv.ServerConfig(confirmation_floor=floor)
+            with pytest.raises(NotFoundError) as caught:
+                await server.call_tool("sap_set_field", self.ARGS)
+            return str(caught.value)
+
+        assert await raised(["field_writes"]) == await raised([])
+        assert await raised(["field_writes"]) == "Unknown tool: 'sap_set_field'"
+
+    async def test_a_tool_called_by_its_hashed_name_is_asked_about_and_runs(self, srv):
+        """A tool an MCP App may call is also reachable under a hashed name,
+        which the lookup by name does not find. It is a tool the server runs,
+        so the gate asks about it; without the second lookup it would be
+        refused as unknown."""
+        from fastmcp import FastMCP
+        from fastmcp.apps.app import FastMCPApp
+        from fastmcp.server.providers.addressing import hashed_backend_name
+
+        server = FastMCP("gate-test")
+        server.add_middleware(_confirm_mod.ConfirmationMiddleware(
+            active_points=_server_mod.active_confirmation_points,
+            precheck=_server_mod.precheck_before_confirmation,
+        ))
+        ran: list[str] = []
+        panel = FastMCPApp("panel")
+
+        @panel.tool()
+        async def sap_set_field(field_id: str, value: str) -> dict:
+            """Write tool of an app."""
+            ran.append(field_id)
+            return {"status": "ok"}
+
+        server.add_provider(panel)
+        hashed = hashed_backend_name("panel", "sap_set_field")
+
+        text, asked = await _answer(server, ["field_writes"], hashed, self.ARGS, srv)
+
+        assert text == ""
+        assert len(asked) == 1 and "field_writes" in asked[0]
+        assert ran == ["wnd[0]/usr/txtX"]
+
+        unknown = hashed.replace("sap_set_field", "sap_no_such_tool")
+        text, asked = await _answer(server, ["all_writes"], unknown, self.ARGS, srv)
+
+        assert "Unknown tool" in text and asked == []
+
     async def test_a_visible_tool_is_still_asked_about_under_all_writes(self, srv):
         server, ran = _small_gated_server()
         server.disable(tags={"read"})  # hides the other tool, not this one

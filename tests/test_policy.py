@@ -232,9 +232,10 @@ class TestResolvePolicyFile:
 
         assert resolve_policy_file(flagged) == flagged
 
-    def test_the_suite_finds_no_per_user_file(self):
+    def test_the_suite_finds_no_per_user_file(self, empty_appdata):
         """conftest points APPDATA at an empty folder for every test, so the
         policy.json of the PC the suite runs on is not read."""
+        assert default_policy_path().startswith(empty_appdata)
         assert resolve_policy_file(None) is None
 
     def test_per_user_default_is_picked_up_when_present(self, tmp_path, monkeypatch):
@@ -385,3 +386,10 @@ class TestAllowedTransactionsOption:
         assert stopped.value.code == 2
         assert "--allowed-transactions" in message and "'SU*'" in message
         assert "--policy-file" in message and "--policy-preset strict" in message
+
+    def test_an_empty_code_stops_the_server_with_a_readable_message(
+            self, monkeypatch, tmp_path, capsys):
+        with pytest.raises(SystemExit):
+            self._main(monkeypatch, tmp_path, "--allowed-transactions", "MM03", "")
+
+        assert "cannot be empty. The option takes exact" in capsys.readouterr().err

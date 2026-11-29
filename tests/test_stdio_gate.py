@@ -27,7 +27,8 @@ from fastmcp.client.transports import StdioTransport
 def _server(appdata, *args, **env):
     return StdioTransport(
         command=sys.executable, args=["-m", "mcp_sap_gui.server", *args],
-        env={"APPDATA": str(appdata), **env},
+        # Empty, so a .env file above the package cannot name a policy file.
+        env={"APPDATA": str(appdata), "MCP_SAP_GUI_POLICY_FILE": "", **env},
     )
 
 

@@ -3163,8 +3163,10 @@ def main():
     try:
         allowed_transactions = _normalize_transaction_list(args.allowed_transactions)
     except ValueError as exc:
+        reason = str(exc).rstrip()
         parser.error(
-            f"--allowed-transactions: {exc} The option takes exact transaction "
+            f"--allowed-transactions: {reason}{'' if reason.endswith('.') else '.'} "
+            "The option takes exact transaction "
             "codes. A pattern such as SU* goes in the allow list of a policy "
             "file (--policy-file) with --policy-preset strict."
         )

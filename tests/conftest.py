@@ -63,9 +63,13 @@ def no_policy_file_of_this_pc(monkeypatch, empty_appdata):
     ``APPDATA`` itself. A subprocess started with ``subprocess.run`` inherits
     this environment; ``StdioTransport`` passes ``APPDATA`` on only on
     Windows, so tests that use it name ``empty_appdata`` in ``env``.
+
+    The variable is set empty, not removed: the server loads a ``.env`` file
+    from the folders above it, which does not replace a variable that is
+    there, and an empty one names no file.
     """
     monkeypatch.setenv("APPDATA", empty_appdata)
-    monkeypatch.delenv("MCP_SAP_GUI_POLICY_FILE", raising=False)
+    monkeypatch.setenv("MCP_SAP_GUI_POLICY_FILE", "")
 
 
 @pytest.fixture(autouse=True)
