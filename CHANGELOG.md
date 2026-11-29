@@ -2,6 +2,13 @@
 
 Every release and what changed for someone running the server. The [GitHub release pages](https://github.com/kts982/mcp-sap-gui/releases) also list the merged pull requests and their authors.
 
+## Unreleased
+
+### Fixed
+
+- **A tool the profile hides is refused before any question** ([#PRNUM](https://github.com/kts982/mcp-sap-gui/pull/PRNUM)). With `--profile exploration` and a confirmation point that covers a write tool (`--confirm field_writes`, or `all_writes`), a call to a hidden tool showed the confirmation question first and answered "Unknown tool" after the answer. Under `all_writes` the same happened for a name that no tool has. The gate now looks the tool up first and refuses such a call in the same words as without the point, and no question is shown. A lookup that fails still asks.
+- **`--allowed-transactions` is in the audit log, and a pattern no longer ends in a traceback** ([#PRNUM](https://github.com/kts982/mcp-sap-gui/pull/PRNUM)). The `policy` line written at startup listed the preset, `block` and `allow`, but not this older allowlist, which restricts on top of them, so the log did not say what could start. The line now has `allowed_transactions` when the option is given. The option takes exact codes: `--allowed-transactions SU*` stopped the server with a Python traceback, and now stops it with a message that names the entry and points to the `allow` list of a policy file with `--policy-preset strict`. Given without a code, the option refuses every transaction, as before, and the startup log now says so.
+
 ## 0.6.2 — 2026-11-27
 
 Two new tools, `sap_alv_cell_action` (hotspot click, cell button, checkbox, value help, Enter, context menu, subtotal groups) and `sap_select_alv_columns`; `sap_read_table` marks the totals lines of an ALV layout (`totals_lines`, `_total_level`), and a response lists a SAP session that opened beside the agent's (`new_sessions`). `sap_screenshot` takes `highlight`, `mask`, `caption` and `isolate` for evidence, and in Business Client it renders the window by its handle, so no other window ends up in the image. The transaction policy now checks codes with special characters (`F-02`, `F.13`) typed into the command field, `sap_get_screen_elements` reports `depth_limited` when `max_depth` cut the scan short, `sap_send_key` takes Shift+F11 and Shift+F12, and the server starts over HTTP only with `--transport http`.

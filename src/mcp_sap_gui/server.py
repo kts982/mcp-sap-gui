@@ -3158,9 +3158,20 @@ def main():
     except ValueError as exc:
         parser.error(str(exc))
 
+    # --allowed-transactions takes exact codes. An entry such as SU* is refused
+    # here with the way to say it; left to ServerConfig it ended in a traceback.
+    try:
+        allowed_transactions = _normalize_transaction_list(args.allowed_transactions)
+    except ValueError as exc:
+        parser.error(
+            f"--allowed-transactions: {exc} The option takes exact transaction "
+            "codes. A pattern such as SU* goes in the allow list of a policy "
+            "file (--policy-file) with --policy-preset strict."
+        )
+
     config = ServerConfig(
         read_only=args.read_only,
-        allowed_transactions=args.allowed_transactions,
+        allowed_transactions=allowed_transactions,
         blocked_transactions=policy.block,
         allowed_exceptions=policy.allow,
         policy_preset=policy.preset,
@@ -3178,9 +3189,18 @@ def main():
     # log: a changed policy file is then visible after the fact.
     logger.info("Transaction policy: preset '%s' from %s (%d block, %d allow)",
                 policy.preset, policy.source, len(policy.block), len(policy.allow))
-    logging.getLogger("mcp_sap_gui.audit").info(
-        json.dumps({"event": "policy", **config.policy.describe()})
-    )
+    policy_event = {"event": "policy", **config.policy.describe()}
+    if config.allowed_transactions is not None:
+        # The older allowlist restricts on top of the policy, so the policy
+        # alone does not say what may start.
+        policy_event["allowed_transactions"] = list(config.allowed_transactions)
+        if config.allowed_transactions:
+            logger.info("Allowed transactions (--allowed-transactions): only %s",
+                        ", ".join(config.allowed_transactions))
+        else:
+            logger.warning("--allowed-transactions was given without a code: "
+                           "every transaction is refused")
+    logging.getLogger("mcp_sap_gui.audit").info(json.dumps(policy_event))
     if object_tree["disabled_sites"] or object_tree["trace_file"]:
         logger.info("GetObjectTree: disabled for %s (%s); trace file %s",
                     ", ".join(object_tree["disabled_sites"]) or "no site",

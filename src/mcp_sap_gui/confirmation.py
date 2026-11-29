@@ -12,8 +12,11 @@ be removed.
 ``--code-mode`` sandbox because ``FastMCP.call_tool`` re-enters the middleware
 chain.
 
-Two consequences of running as middleware, both handled here:
+Three consequences of running as middleware, all handled here:
 
+* The gate runs BEFORE the tool lookup, so a name no tool has, or a tool the
+  server profile hides, would be asked about and refused afterwards.  The
+  lookup is made here first and such a call is refused in FastMCP's words.
 * The gate runs BEFORE the tool body, i.e. before ``_check_write()`` and
   ``_enforce_transaction_policy()``.  Those checks are re-run here so a call
   that was going to be rejected is rejected without prompting the user.
@@ -36,7 +39,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
 import mcp.types
-from fastmcp.exceptions import McpError, ToolError
+from fastmcp.exceptions import McpError, NotFoundError, ToolError
 from fastmcp.server.elicitation import handle_elicit_accept, parse_elicit_response_type
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.server.providers.addressing import parse_hashed_backend_name
@@ -696,6 +699,26 @@ async def _tool_tags(ctx: Any, tool_name: str) -> set[str]:
     return set(getattr(tool, "tags", None) or ())
 
 
+async def _server_has_no_such_tool(ctx: Any, name: str) -> bool:
+    """True when the server would answer *name* with "Unknown tool".
+
+    The same two lookups ``FastMCP.call_tool`` makes: by the listed name, then
+    as ``<hash>_<name>``. Both come back empty for a name no tool has and for
+    a tool the server profile hides (``--profile exploration`` hides the write
+    tools). A lookup that raises is no answer: the caller goes on to ask.
+    """
+    try:
+        server = ctx.fastmcp
+        if await server.get_tool(name) is not None:
+            return False
+        hashed = parse_hashed_backend_name(name)
+        if hashed is not None and await server.get_tool_by_hash(*hashed) is not None:
+            return False
+    except Exception:
+        return False
+    return True
+
+
 class ConfirmationMiddleware(Middleware):
     """Gate write tools behind a blocking user confirmation.
 
@@ -751,6 +774,13 @@ class ConfirmationMiddleware(Middleware):
         if point is None:
             return await call_next(context)
         logger.debug("confirmation gate: tool=%s point=%s", tool_name, point)
+
+        # A tool the server will not run is never asked about: one the profile
+        # hides, or a name no tool has. Raised here in FastMCP's own words and
+        # not left to call_next, so nothing can run on this path; the text is
+        # the one an ungated call gets (tests/test_confirmation.py compares).
+        if await _server_has_no_such_tool(ctx, context.message.name):
+            raise NotFoundError(f"Unknown tool: {context.message.name!r}")
 
         # Ordering fix: this middleware runs upstream of the tool body, so a
         # call that read-only mode or the transaction policy would reject must

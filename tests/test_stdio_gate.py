@@ -10,8 +10,12 @@ can catch this class of bug.
 
 No SAP needed: the gate elicits BEFORE the tool body raises "Not connected",
 so the elicitation prompt (or its absence) is the verdict.
+
+The server is started with ``APPDATA`` set to an empty folder: it would
+otherwise read the per-user policy.json of the PC the suite runs on.
 """
 
+import json
 import sys
 
 import pytest
@@ -20,16 +24,21 @@ from fastmcp.client.elicitation import ElicitResult
 from fastmcp.client.transports import StdioTransport
 
 
-async def test_confirmation_gate_fires_over_stdio():
+def _server(appdata, *args, **env):
+    return StdioTransport(
+        command=sys.executable, args=["-m", "mcp_sap_gui.server", *args],
+        env={"APPDATA": str(appdata), **env},
+    )
+
+
+async def test_confirmation_gate_fires_over_stdio(empty_appdata):
     prompts: list[str] = []
 
     async def decline_handler(message, response_type, params, context):
         prompts.append(str(message))
         return ElicitResult(action="decline")
 
-    transport = StdioTransport(
-        command=sys.executable, args=["-m", "mcp_sap_gui.server"]
-    )
+    transport = _server(empty_appdata)
     async with Client(transport, elicitation_handler=decline_handler) as client:
         await client.call_tool(
             "sap_set_confirmation_points", {"points": ["field_writes"]}
@@ -48,15 +57,37 @@ async def test_confirmation_gate_fires_over_stdio():
     assert "Not connected" not in text
 
 
-async def test_fastmcps_transport_setting_does_not_switch_the_server_to_http():
+async def test_fastmcps_transport_setting_does_not_switch_the_server_to_http(empty_appdata):
     """mcp.run() without a transport takes FastMCP's own setting, which reads
     FASTMCP_TRANSPORT from the environment or a .env file in the working
     directory. The server then started over HTTP although --transport http
     was not given, and without the Host and Origin checks of that option
     (found live). It has to stay on stdio."""
-    transport = StdioTransport(
-        command=sys.executable, args=["-m", "mcp_sap_gui.server"],
-        env={"FASTMCP_TRANSPORT": "http"},
-    )
+    transport = _server(empty_appdata, FASTMCP_TRANSPORT="http")
     async with Client(transport, init_timeout=30) as client:
         assert await client.list_tools()
+
+
+async def _policy_event(appdata, audit) -> dict:
+    """Start the server over stdio and return the policy line of its audit log."""
+    async with Client(_server(appdata, "--audit-log", str(audit)), init_timeout=30) as client:
+        assert await client.list_tools()
+    events = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+    return next(event for event in events if event.get("event") == "policy")
+
+
+async def test_the_suites_server_reads_no_policy_file(empty_appdata, tmp_path):
+    """Both directions, so the test means the same on every PC: a server
+    started with the suite's empty folder runs on the preset alone, and the
+    folder is really what decides (a policy.json placed in one is read)."""
+    with_file = tmp_path / "appdata"
+    (with_file / "mcp-sap-gui").mkdir(parents=True)
+    (with_file / "mcp-sap-gui" / "policy.json").write_text(
+        json.dumps({"preset": "strict"}), encoding="utf-8")
+
+    isolated = await _policy_event(empty_appdata, tmp_path / "isolated.jsonl")
+    seen = await _policy_event(with_file, tmp_path / "seen.jsonl")
+
+    assert isolated["source"] == "preset" and "file_sha256" not in isolated
+    assert isolated["preset"] == "default"
+    assert seen["preset"] == "strict" and "file_sha256" in seen

@@ -1189,3 +1189,115 @@ class TestReadOnlyScripting:
                 )
 
         controller.set_field.assert_called_once()
+
+
+# ===========================================================================
+# A tool the server would not run is never asked about
+# ===========================================================================
+
+
+def _small_gated_server():
+    """A small server with the production gate and tools named like ours.
+
+    Hiding tools on ``srv.mcp`` itself would stay in place for the tests that
+    follow, so the profile is applied to a server of its own.
+    """
+    from fastmcp import FastMCP
+
+    small = FastMCP("gate-test")
+    small.add_middleware(_confirm_mod.ConfirmationMiddleware(
+        active_points=_server_mod.active_confirmation_points,
+        precheck=_server_mod.precheck_before_confirmation,
+    ))
+    ran: list[str] = []
+
+    @small.tool(tags={"write"})
+    async def sap_set_field(field_id: str, value: str) -> dict:
+        """Write-tagged, as in the real server."""
+        ran.append(field_id)
+        return {"status": "ok"}
+
+    @small.tool(tags={"read"})
+    async def sap_read_field(field_id: str) -> dict:
+        """Read-tagged."""
+        return {"value": "A"}
+
+    return small, ran
+
+
+async def _answer(server, floor, tool, args, srv, **config):
+    """Call *tool* and return (error text, questions shown)."""
+    srv.config = srv.ServerConfig(confirmation_floor=floor, **config)
+    elicitor = _Elicitor("accept")
+    async with Client(server, elicitation_handler=elicitor.handler) as client:
+        try:
+            result = await client.call_tool(tool, args, raise_on_error=False)
+            text = _text(result) if result.is_error else ""
+        except Exception as exc:  # an unknown tool may be a protocol error
+            text = str(exc)
+    return text, elicitor.messages
+
+
+class TestHiddenToolIsRefusedBeforeAnyQuestion:
+    """``--profile exploration`` hides the write tools. A call to one used to
+    be asked about first and answered "Unknown tool" afterwards, when a
+    confirmation point covered it. The refusal comes first now, in the same
+    words as without the point."""
+
+    ARGS = {"field_id": "wnd[0]/usr/txtX", "value": "1"}
+
+    async def test_a_hidden_tool_is_refused_without_a_question(self, srv):
+        server, ran = _small_gated_server()
+        server.disable(tags={"write"})
+
+        ungated, _ = await _answer(server, [], "sap_set_field", self.ARGS, srv)
+        gated, asked = await _answer(
+            server, ["field_writes"], "sap_set_field", self.ARGS, srv)
+
+        assert "Unknown tool" in ungated and "sap_set_field" in ungated
+        assert gated == ungated
+        assert asked == []
+        assert ran == []
+
+    async def test_read_only_does_not_change_the_words(self, srv):
+        server, _ = _small_gated_server()
+        server.disable(tags={"write"})
+
+        ungated, _ = await _answer(
+            server, [], "sap_set_field", self.ARGS, srv, read_only=True)
+        gated, asked = await _answer(
+            server, ["field_writes"], "sap_set_field", self.ARGS, srv, read_only=True)
+
+        assert "Unknown tool" in gated and gated == ungated
+        assert asked == []
+
+    async def test_a_name_no_tool_has_is_refused_without_a_question(self, srv):
+        server, _ = _small_gated_server()
+
+        ungated, _ = await _answer(server, [], "sap_no_such_tool", {"value": "x"}, srv)
+        gated, asked = await _answer(
+            server, ["all_writes"], "sap_no_such_tool", {"value": "x"}, srv)
+
+        assert "Unknown tool" in gated and gated == ungated
+        assert asked == []
+
+    async def test_a_visible_tool_is_still_asked_about(self, srv):
+        server, ran = _small_gated_server()
+
+        text, asked = await _answer(
+            server, ["field_writes"], "sap_set_field", self.ARGS, srv)
+
+        assert text == ""
+        assert len(asked) == 1 and "field_writes" in asked[0]
+        assert ran == ["wnd[0]/usr/txtX"]
+
+    async def test_a_visible_tool_is_still_asked_about_under_all_writes(self, srv):
+        server, ran = _small_gated_server()
+        server.disable(tags={"read"})  # hides the other tool, not this one
+
+        text, asked = await _answer(
+            server, ["all_writes"], "sap_set_field", self.ARGS, srv)
+
+        assert text == ""
+        assert len(asked) == 1 and "all_writes" in asked[0]
+        assert ran == ["wnd[0]/usr/txtX"]
