@@ -1610,6 +1610,10 @@ class TablesMixin:
                         available_columns=columns,
                     )
 
+            # SAP COM flags may be returned as integer bytes.
+            # Compare with 0 to handle both False and integer 0,
+            # while preserving None as an unknown value.
+
             def fact(method: str, *args: Any) -> Any:
                 # None = this SAP GUI cannot say: then the action is not held back.
                 try:
@@ -1626,7 +1630,7 @@ class TablesMixin:
             result: Dict[str, Any] = dict(base)
 
             if action == "click":
-                if fact("IsCellHotspot", row, column) is False:
+                if fact("IsCellHotspot", row, column) == 0:
                     return rejected(
                         "This cell is not a hotspot, so a click does nothing "
                         "there. sap_get_cell_info says what kind of cell it "
@@ -1655,7 +1659,7 @@ class TablesMixin:
                         f"This cell is not a checkbox (cell_type {cell_type}).",
                         cell_type=cell_type,
                     )
-                if fact("GetCellChangeable", row, column) is False:
+                if fact("GetCellChangeable", row, column) == 0:
                     return rejected("This checkbox is not changeable.")
                 grid.ModifyCheckBox(row, column, bool(checked))
                 now = fact("GetCellCheckBoxChecked", row, column)
@@ -1671,7 +1675,7 @@ class TablesMixin:
                 return result  # nothing reached the application yet
 
             elif action == "f4":
-                if fact("HasCellF4Help", row, column) is False:
+                if fact("HasCellF4Help", row, column) == 0:
                     return rejected("This cell has no value help (F4).")
                 make_current().PressF4()
                 result["status"] = "opened"

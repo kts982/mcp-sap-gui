@@ -470,3 +470,33 @@ def test_the_other_actions_fall_under_all_writes_only():
         "sap_alv_cell_action", args, {"save", "field_writes"}, {"write"}) is None
     assert confirmation.point_for_call(
         "sap_alv_cell_action", args, {"save", "all_writes"}, {"write"}) == "all_writes"
+
+
+@pytest.mark.parametrize("action, cell, kwargs, error", [
+    (
+        "click",
+        {"hotspot": 0},
+        {},
+        "not a hotspot",
+    ),
+    (
+        "set_checkbox",
+        {"type": "CheckBox", "changeable": 0},
+        {"checked": True},
+        "not changeable",
+    ),
+    (
+        "f4",
+        {"f4": 0},
+        {},
+        "no value help",
+    ),
+])
+def test_integer_zero_com_flags_are_refused(action, cell, kwargs, error):
+    grid = FakeGrid({(0, "FLAG"): cell})
+
+    result = act(grid, action, row=0, column="FLAG", **kwargs)
+
+    assert grid.calls == []
+    assert result["status"] == "rejected"
+    assert error in result["error"]
