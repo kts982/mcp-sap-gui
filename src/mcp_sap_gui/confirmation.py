@@ -647,9 +647,11 @@ async def ask_user(
             return found
         action, data, elapsed = found
         if elapsed is None:  # approved in an earlier round of this call
-            # The round state records who approved it then.
-            approver = (await _round_state(ctx)).get("approved_by", {}).get(
-                gate_name, APPROVED_BY_USER)
+            # The round state records who approved it then. A question the
+            # launch option answers is the launcher's, whatever it holds.
+            approver = APPROVED_BY_LAUNCH if by_launch else (
+                (await _round_state(ctx)).get("approved_by", {}).get(
+                    gate_name, APPROVED_BY_USER))
             return Answer(True, "accept", data, 0.0, "", approver)
         if action == "changed":
             log("changed")

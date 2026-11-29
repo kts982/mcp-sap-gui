@@ -452,6 +452,66 @@ def test_a_save_approval_carried_into_the_next_round_keeps_its_marker(real_thres
     assert (carried.yes, carried.approved_by) == (True, "launch")
 
 
+def test_a_carried_launch_approval_with_no_recorded_approver_is_the_launchers(real_threshold):
+    """A save the launch option answers stays the launcher's in a later
+    round even when the round state records no approver for it."""
+    def save(ctx):
+        return asyncio.run(confirmation.ask_user(
+            ctx, points="save", tool="t", message="Save?", gate="save",
+            can_ask=True, launch_points=["save"]))
+
+    asked = save(_ModernCtx())
+    answer_round = _ModernCtx(asked.result.request_state, {"save": YES})
+    assert save(answer_round).approved_by == "launch"
+    follow_up = asyncio.run(confirmation.ask_user(
+        answer_round, points="field_writes", tool="t", message="Write?",
+        gate="point:field_writes", can_ask=True))
+    state = json.loads(follow_up.result.request_state)
+    state.pop("approved_by")
+    carried = save(_ModernCtx(json.dumps(state), {"point:field_writes": YES}))
+    assert (carried.yes, carried.approved_by) == (True, "launch")
+
+
+# ---------------------------------------------------------------------------
+# Only a known approver lets a save through
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("answer", ["", None, "someone"])
+async def test_a_save_with_no_known_approver_is_refused(monkeypatch, answer):
+    async def confirm(*args, **kwargs):
+        return answer
+
+    monkeypatch.setattr(server, "_confirm_save", confirm)
+    monkeypatch.setattr(server, "_com", _inline)
+    controller = _save_controller()
+    sent = MagicMock(return_value={"status": "ok"})
+    result = await server._gated_save(
+        MagicMock(), controller, tool="sap_send_key", what="press F11",
+        subject={"key": "F11"}, send=sent)
+    assert (result["status"], result["action"], result["key"]) == (
+        "cancelled", "no_approver", "F11")
+    sent.assert_not_called()
+
+
+@pytest.mark.parametrize("answer", ["", None])
+@pytest.mark.parametrize("call", [
+    lambda: server.sap_press_button("wnd[1]/usr/btnSPOP-OPTION1", _FastCtx()),
+    lambda: server.sap_handle_popup(_FastCtx(), action="confirm"),
+], ids=["sap_press_button", "sap_handle_popup"])
+def test_a_popup_press_with_no_known_approver_is_refused(
+        real_threshold, monkeypatch, popup_tools, answer, call):
+    async def confirm(*args, **kwargs):
+        return answer
+
+    monkeypatch.setattr(server, "_confirm_popup_save", confirm)
+    _use_config(monkeypatch)
+    _open(popup_tools, SAVE_FIRST)
+    result = asyncio.run(call())
+    assert (result["status"], result["action"]) == ("cancelled", "no_approver")
+    assert popup_tools.session.log == []
+
+
 # ---------------------------------------------------------------------------
 # The command line
 # ---------------------------------------------------------------------------
