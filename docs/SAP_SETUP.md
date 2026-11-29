@@ -8,7 +8,7 @@ The server drives SAP GUI for Windows through the SAP GUI Scripting API. Scripti
 
 1. SAP GUI → Options → Accessibility & Scripting → Scripting.
 2. Tick "Enable scripting".
-3. Optionally untick "Notify when a script attaches to SAP GUI" and "Notify when a script opens a connection", so SAP GUI does not ask each time the server attaches.
+3. "Notify when a script attaches to SAP GUI" and "Notify when a script opens a connection" are ticked by default: SAP GUI then asks each time the server attaches or opens a connection, and you can decline. You can untick them so it does not ask, but they cover every script that attaches to your SAP GUI, not only this server, and SAP's security guide says to switch them off only when that is really required.
 
 **On the SAP system** (Basis):
 
@@ -26,15 +26,16 @@ Many organisations switch scripting off as a hardening default. It does not have
 | `sapgui/user_scripting = TRUE` | Master switch; required for any scripting |
 | `sapgui/user_scripting_per_user = TRUE` | Scripting works only for users holding authorization object `S_SCR` (class `BC_A`, activity 16); all other users stay blocked (SAP Note 983990) |
 | `sapgui/user_scripting_set_readonly = TRUE` | Scripts may read screen state but cannot send anything that changes server state (SAP Note 692245) |
-| `sapgui/user_scripting_force_notification = TRUE` | Users always see a notification when a script attaches; it cannot be switched off in the local SAP GUI options (SAP Note 3591984) |
+| `sapgui/user_scripting_force_notification = TRUE` | SAP GUI asks the user in a dialog whether the script may attach, and the user cannot switch that off in the local SAP GUI options. A no switches scripting off for that connection; a yes is asked for again at the next attach (SAP Note 3591984) |
 | `sapgui/user_scripting_disable_recording = TRUE` | Blocks recording of new scripts; playback still works |
 
 Useful facts when proposing this to a Basis or security team:
 
-- Per-user and read-only modes can be combined since SAP GUI 7.40 PL17 / 7.50 PL4: the full API for `S_SCR` holders, read-only for everyone else (SAP Note 2565390).
+- Per-user and read-only modes can be combined since SAP GUI 7.40 PL17 / 7.50 PL4: the full API for `S_SCR` holders, read-only for everyone else (SAP Note 2565390). The combination is not the default. It needs the registry value `ScriptingPerUserAccountExecute` = `1` (`REG_DWORD`) on each PC, under `HKEY_LOCAL_MACHINE\SOFTWARE\SAP\SAPGUI Front\SAP Frontend Server\Security` (under `SOFTWARE\WOW6432Node\SAP\...` for a 32-bit SAP GUI on 64-bit Windows). Without it the per-user parameter is ignored when the read-only one is set, and every user gets read-only scripting.
+- With `sapgui/user_scripting_force_notification`, SAP GUI asks once for each connection when the server first looks for sessions, not at every tool call: the server asks an SAP GUI process for its scripting engine once and keeps it.
 - On a read-only session the server reports `scripting_read_only: true` in the session info and refuses every write tool up front with the reason, instead of letting each action fail inside SAP GUI. All read tools keep working.
 - Scripted actions run under the SAP user's own authorizations and appear in the SAP logs as ordinary user activity. The user's authorizations are the real security boundary: see the [Security guide](SECURITY_GUIDE.md).
-- Reference: the [SAP GUI Scripting Security Guide](https://help.sap.com/doc/97d2d0bc2ed248a4a85a0bec608704f8/800.13/en-US/sap_gui_scripting_sec_guide.pdf) (help.sap.com).
+- Reference: the [SAP GUI Scripting Security Guide](https://help.sap.com/doc/97d2d0bc2ed248a4a85a0bec608704f8/810.02/en-US/sap_gui_scripting_sec_guide.pdf) for SAP GUI 8.10 (help.sap.com). The parameters and the registry value above are the same in the [edition for 8.00](https://help.sap.com/doc/97d2d0bc2ed248a4a85a0bec608704f8/800.13/en-US/sap_gui_scripting_sec_guide.pdf).
 
 **Why the Scripting API is needed at all:** SAP GUI for Windows draws its screens on a canvas that exposes no usable structure to Windows UI Automation or other accessibility interfaces. The Scripting API is the only structured way to read and drive those screens. Commercial RPA products have the same dependency and fall back to screenshots and OCR when scripting is off; this project deliberately does not, because that approach is imprecise and brittle.
 
