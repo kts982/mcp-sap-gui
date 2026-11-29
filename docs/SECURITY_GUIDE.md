@@ -40,7 +40,7 @@ How the policy holds:
 - Matching ignores case and handles the `/n`, `/o` and `/*` prefixes and spaces.
 - Writing a blocked transaction into the command field, or into a field that works as one (`txtOK_CODE` and similar), is blocked as well, with a prefix (`/nF-02`) and without one (`F-02`): on the SAP Easy Access screen a code without a prefix starts the transaction.
 - In the command field a value without a prefix counts as a code when it starts with a letter, a digit or `_`. A value that starts with another character (`%PC`, `&ALL`) is a function code and is not checked. With `--policy-preset strict` a function code such as `BACK` or `P+` therefore needs an `allow` entry before it can be typed there.
-- The older `--allowed-transactions T1 T2 ...` restricts on top of the policy.
+- The older `--allowed-transactions T1 T2 ...` restricts on top of the policy: only the listed codes may start, and only when the policy permits them too. It takes exact codes. A pattern (`SU*`) stops the server at startup; patterns go in the `allow` list of a policy file, with `--policy-preset strict`. Given without a code, it refuses every transaction.
 
 It is a guardrail against an assistant's mistakes, not a security boundary: a blocked transaction can often be reached another way, through a menu path or a screen you left open. The SAP user's authorizations are the boundary.
 
@@ -50,7 +50,7 @@ It is a guardrail against an assistant's mistakes, not a security boundary: a bl
 
 | `event` | When | Fields |
 |---|---|---|
-| `policy` | At startup | `preset`, `source`, `block`, `allow`, `file_sha256` (when a policy file was read) |
+| `policy` | At startup | `preset`, `source`, `block`, `allow`, `file_sha256` (when a policy file was read), `allowed_transactions` (when `--allowed-transactions` was given) |
 | `tool_call` | Every tool call | `ts`, `tool`, `args`, `status` (`ok`, `error`, or `input_required` when the call asks you a question on MCP 2026-07-28), `duration_ms`, `error` and `error_msg` on a failure, `sap` (the system, client and user the chat is attached to), `protocol` (the MCP protocol version), `mcp_client` (the client's name and version as it reports them) |
 | `confirmation` | Every question and answer | `point`, `tool`, `outcome`, `elapsed_ms`, `no_dialog`, `client_answer`: see [Confirmations](CONFIRMATIONS.md#in-the-audit-log) |
 | `attach` | The chat is attached to an SAP session | `system`, `client`, `user`, `session`, `chosen_by` (`named`, `dialog` or `index`) |
