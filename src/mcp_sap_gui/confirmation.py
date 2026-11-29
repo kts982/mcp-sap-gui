@@ -579,8 +579,9 @@ def _outer_tool(ctx: Any) -> str | None:
 
 
 def _local_name(name: str) -> str:
-    """The tool's own name. A tool an MCP App may call is also reachable as
-    ``<hash>_<name>``; it is gated under its own name."""
+    """The tool's own name. A tool an MCP App may call is also reachable under
+    a hashed name (``__<hash>_<name>`` since FastMCP 4.2, ``<hash>_<name>``
+    before); it is gated under its own name."""
     hashed = parse_hashed_backend_name(name)
     return hashed[1] if hashed else name
 
@@ -870,7 +871,7 @@ async def _server_has_no_such_tool(ctx: Any, name: str) -> bool:
     """True when the server would answer *name* with "Unknown tool".
 
     The same two lookups ``FastMCP.call_tool`` makes: by the listed name, then
-    as ``<hash>_<name>``. Both come back empty for a name no tool has and for
+    by its hashed name (``_local_name``). Both come back empty for a name no tool has and for
     a tool the server profile hides (``--profile exploration`` hides the write
     tools). A lookup that raises is no answer: the caller goes on to ask.
     """
