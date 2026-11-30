@@ -1223,6 +1223,19 @@ async def _confirm_popup_save(ctx: Context, plan: dict,
     if isinstance(declined, (str, Ask)):
         return declined
     action, note = declined
+    if action == "changed":
+        # MCP 2026-07-28: the answer round found another popup, or another
+        # text or button on it. The person may well have said yes: it is not
+        # a decline (as in _confirm_save), which the instructions tell agents
+        # to stop on. The read is of the popup that is open now.
+        popup.update({
+            "status": "cancelled",
+            "action": "changed",
+            "button": label,
+            "reason": "The popup changed before the answer arrived",
+            "error": f"Popup button not pressed.{note}",
+        })
+        return popup
     # The popup is still open and unchanged: keep its buttons for the next
     # step (e.g. press "No").
     what = "the answer" if plan.get("unread_question") else "save"
