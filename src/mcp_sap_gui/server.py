@@ -39,8 +39,7 @@ from pydantic import BaseModel, ConfigDict
 from . import __version__
 from .audit import AuditMiddleware
 from .confirmation import (
-    APPROVED_BY_LAUNCH,
-    APPROVED_BY_USER,
+    APPROVERS,
     ATTACH_POINT,
     LAUNCH_APPROVABLE_POINTS,
     NO_DIALOGS_NOTE,
@@ -1100,20 +1099,26 @@ async def _confirm_save(ctx: Context, what: str, target: object = None, *,
     }
 
 
-#: The answers that let a save or a save-shaped popup press go ahead: a
-#: person's yes or, under ``--client-approves save``, the launcher's. Every
-#: other value is refused, an empty ``approved_by`` included.
-_APPROVERS = (APPROVED_BY_USER, APPROVED_BY_LAUNCH)
+def _no_approver(subject: dict, tool: str, *, popup: bool = False) -> dict:
+    """The refusal when a yes names no known approver (``APPROVERS``): a
+    save or a save-shaped popup press goes ahead only for a person's yes or,
+    under ``--client-approves save``, the launcher's. Every other value is
+    refused, an empty ``approved_by`` included.
 
-
-def _no_approver(subject: dict) -> dict:
-    """The refusal when a yes names no known approver (``_APPROVERS``)."""
+    ask_user has already logged the yes as accepted, so the refusal gets its
+    own audit line. *popup* words it for a button press on a popup.
+    """
+    log_confirmation_event(SAVE_POINT, tool, "no_approver")
     return {
         "status": "cancelled",
         "action": "no_approver",
         **subject,
         "reason": "The approval named no approver",
-        "error": "Save not sent: the approval named no approver. Nothing was sent.",
+        "error": (
+            "Popup button not pressed: the approval named no approver. "
+            "Nothing was pressed." if popup else
+            "Save not sent: the approval named no approver. Nothing was sent."
+        ),
     }
 
 
@@ -1129,7 +1134,7 @@ def _save_target_changed(subject: dict, asked: object, now: object) -> dict:
         "changed": changed,
         "reason": "The SAP screen changed after the save was approved",
         "error": (
-            "Save not sent: the SAP screen changed after the user approved it"
+            "Save not sent: the SAP screen changed after the save was approved"
             + (f" (now {where})" if where else "")
             + ". Nothing was sent. Read the screen again and repeat the call "
             "if the save is still wanted."
@@ -1153,8 +1158,8 @@ async def _gated_save(ctx: Context, c, *, tool: str, what: str,
     approved = await _confirm_save(ctx, what, target, tool=tool, subject=subject)
     if isinstance(approved, Ask):
         return approved.result
-    if approved not in _APPROVERS:  # only a known approver sends the save
-        return approved if isinstance(approved, dict) else _no_approver(subject)
+    if approved not in APPROVERS:  # only a known approver sends the save
+        return approved if isinstance(approved, dict) else _no_approver(subject, tool)
 
     def recheck_and_send():
         now = c.save_target()
@@ -1702,9 +1707,10 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
     approved = await _confirm_popup_save(ctx, plan, "sap_press_button")
     if isinstance(approved, Ask):
         return approved.result
-    if approved not in _APPROVERS:  # only a known approver presses
+    if approved not in APPROVERS:  # only a known approver presses
         return (approved if isinstance(approved, dict)
-                else _no_approver({"button_id": button_id}))
+                else _no_approver({"button_id": button_id}, "sap_press_button",
+                                  popup=True))
 
     def recheck_and_press():
         changed = c.popup_changed(plan["popup"])
@@ -2269,9 +2275,10 @@ async def sap_handle_popup(
     approved = await _confirm_popup_save(ctx, plan)
     if isinstance(approved, Ask):
         return approved.result
-    if approved not in _APPROVERS:  # only a known approver presses
+    if approved not in APPROVERS:  # only a known approver presses
         return (approved if isinstance(approved, dict)
-                else _no_approver({"button": (plan.get("button") or {}).get("text")}))
+                else _no_approver({"button": (plan.get("button") or {}).get("text")},
+                                  "sap_handle_popup", popup=True))
     result = await _com(lambda: c.apply_popup_plan(plan, recheck=True))
     if result.get("action") != "error":
         result[confirmed_key(approved)] = True

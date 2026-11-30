@@ -87,6 +87,10 @@ LAUNCH_APPROVABLE_POINTS: tuple[str, ...] = (SAVE_POINT,)
 APPROVED_BY_USER = "user"
 APPROVED_BY_LAUNCH = "launch"
 
+#: The approvers a yes may name. A gate goes on only for one of them: any
+#: other value, an empty ``approved_by`` included, is refused (fail closed).
+APPROVERS = (APPROVED_BY_USER, APPROVED_BY_LAUNCH)
+
 
 def confirmed_key(approved_by: str) -> str:
     """The result key that says an approved call was approved, and by whom:
@@ -690,9 +694,11 @@ async def ask_user(
         return Answer(True, "accept", data, elapsed, "", approver)
     log("declined")
     # A form submitted without the box ticked is a no (VS Code: "False" and
-    # Submit): it must not read as "declined by user (accept)".
+    # Submit): it must not read as "declined by user (accept)". Under the
+    # launch option a fast no is the launching program's own answer, so the
+    # note ("It cannot be approved in this client") would be false there.
     return Answer(False, "no" if accepted else action, data, elapsed,
-                  no_dialog_note(elapsed))
+                  "" if by_launch else no_dialog_note(elapsed))
 
 
 def log_attach_event(session: Mapping[str, Any], chosen_by: str) -> None:
@@ -724,6 +730,11 @@ def _mark_confirmed(result: ToolResult,
     The prompt goes to the user, not the agent: without the flag the agent
     cannot tell an approved write from an ungated one.  Only a plain dict
     result (one JSON text block) is rewritten; anything else passes as is.
+
+    A result the tool body already marked ``confirmed_by_launch`` (its save
+    was the launcher's) gets no ``confirmed_by_user``, although a person
+    approved the confirmation point of the same call: a save the launch
+    option approved never reads as a person's.
     """
     data = result.structured_content
     if (
@@ -733,7 +744,10 @@ def _mark_confirmed(result: ToolResult,
         or not isinstance(result.content[0], mcp.types.TextContent)
     ):
         return result
-    marked = {**data, confirmed_key(approved_by): True}
+    key = confirmed_key(approved_by)
+    if key == "confirmed_by_user" and data.get("confirmed_by_launch"):
+        return result
+    marked = {**data, key: True}
     return ToolResult(content=marked, structured_content=marked, meta=result.meta)
 
 
@@ -869,6 +883,14 @@ class ConfirmationMiddleware(Middleware):
         if isinstance(answer, Ask):
             return InputRequiredToolResult(answer.result)
         if answer.yes:
+            if answer.approved_by not in APPROVERS:
+                # A yes that names no known approver runs nothing, as for a
+                # save (server._gated_save): it must not read as a person's.
+                log_confirmation_event(point, tool_name, "no_approver")
+                raise ToolError(
+                    f"{tool_name}: the approval at confirmation point "
+                    f"'{point}' named no approver. Nothing was executed."
+                )
             return _mark_confirmed(await call_next(context), answer.approved_by)
         raise ToolError(
             f"{tool_name} declined by user at confirmation point '{point}' "

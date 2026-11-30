@@ -185,6 +185,9 @@ async def test_a_no_still_counts_under_the_option(monkeypatch, caplog, threshold
     sc = result.structured_content
     assert (sc["status"], sc["action"]) == ("cancelled", "decline")
     assert "confirmed_by_launch" not in sc
+    # The script's own no, however fast: not "It cannot be approved in this
+    # client", which is for a client that answers without showing a dialog.
+    assert sc["error"] == "Save declined by user (decline). Nothing was sent."
     controller.send_vkey.assert_not_called()
     [line] = _confirmations(caplog)
     assert line["outcome"] == "declined"
@@ -202,6 +205,36 @@ async def test_a_confirmation_point_the_option_does_not_name_still_needs_a_perso
     assert result.is_error
     assert "answered yes in" in result.content[0].text
     controller.set_field.assert_not_called()
+
+
+async def _person_then_script(message, response_type, params, context):
+    """A person answers the confirmation point, the script the save."""
+    if "all_writes" in message:
+        await asyncio.sleep(0.05)
+    return ElicitResult(action="accept", content=response_type(value=True))
+
+
+async def test_a_persons_point_around_a_launchers_save_reads_as_the_launchers(
+        monkeypatch, caplog):
+    """all_writes is on and the option is what the command line gives it. A
+    person approves the point, the launcher the save of the same call: the
+    result carries the launch marker only, because a save the option
+    approved never reads as a person's."""
+    monkeypatch.setattr(confirmation, "NO_DIALOG_MS", 30.0)
+    _use_config(monkeypatch, client_approves=["save"],
+                confirmation_floor=["all_writes"])
+    caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
+    controller = _save_controller()
+    with _patched(controller):
+        result = await _call(
+            "sap_press_button", {"button_id": SAVE_BUTTON}, _person_then_script)
+    sc = result.structured_content
+    assert sc["confirmed_by_launch"] is True
+    assert "confirmed_by_user" not in sc
+    controller.press_button.assert_called_once_with(SAVE_BUTTON)
+    assert [(line["point"], line["outcome"], line["approved_by"])
+            for line in _confirmations(caplog)] == [
+        ("all_writes", "accepted", "user"), ("save", "accepted", "launch")]
 
 
 # ---------------------------------------------------------------------------
@@ -478,12 +511,13 @@ def test_a_carried_launch_approval_with_no_recorded_approver_is_the_launchers(re
 
 
 @pytest.mark.parametrize("answer", ["", None, "someone"])
-async def test_a_save_with_no_known_approver_is_refused(monkeypatch, answer):
+async def test_a_save_with_no_known_approver_is_refused(monkeypatch, caplog, answer):
     async def confirm(*args, **kwargs):
         return answer
 
     monkeypatch.setattr(server, "_confirm_save", confirm)
     monkeypatch.setattr(server, "_com", _inline)
+    caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
     controller = _save_controller()
     sent = MagicMock(return_value={"status": "ok"})
     result = await server._gated_save(
@@ -491,25 +525,59 @@ async def test_a_save_with_no_known_approver_is_refused(monkeypatch, answer):
         subject={"key": "F11"}, send=sent)
     assert (result["status"], result["action"], result["key"]) == (
         "cancelled", "no_approver", "F11")
+    assert result["error"].endswith("Nothing was sent.")
     sent.assert_not_called()
+    # The audit log must not end on the yes: the refusal has its own line.
+    [line] = _confirmations(caplog)
+    assert (line["point"], line["tool"], line["outcome"]) == (
+        "save", "sap_send_key", "no_approver")
 
 
 @pytest.mark.parametrize("answer", ["", None])
-@pytest.mark.parametrize("call", [
-    lambda: server.sap_press_button("wnd[1]/usr/btnSPOP-OPTION1", _FastCtx()),
-    lambda: server.sap_handle_popup(_FastCtx(), action="confirm"),
+@pytest.mark.parametrize("tool, call", [
+    ("sap_press_button",
+     lambda: server.sap_press_button("wnd[1]/usr/btnSPOP-OPTION1", _FastCtx())),
+    ("sap_handle_popup",
+     lambda: server.sap_handle_popup(_FastCtx(), action="confirm")),
 ], ids=["sap_press_button", "sap_handle_popup"])
 def test_a_popup_press_with_no_known_approver_is_refused(
-        real_threshold, monkeypatch, popup_tools, answer, call):
+        real_threshold, monkeypatch, caplog, popup_tools, answer, tool, call):
     async def confirm(*args, **kwargs):
         return answer
 
     monkeypatch.setattr(server, "_confirm_popup_save", confirm)
     _use_config(monkeypatch)
+    caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
     _open(popup_tools, SAVE_FIRST)
     result = asyncio.run(call())
     assert (result["status"], result["action"]) == ("cancelled", "no_approver")
+    assert result["error"].endswith("Nothing was pressed.")
     assert popup_tools.session.log == []
+    [line] = _confirmations(caplog)
+    assert (line["point"], line["tool"], line["outcome"]) == ("save", tool, "no_approver")
+
+
+@pytest.mark.parametrize("approver", ["", "someone"])
+async def test_a_confirmation_point_with_no_known_approver_runs_nothing(
+        monkeypatch, caplog, approver):
+    """The rule of the save paths, at a confirmation point: a yes that
+    names no known approver runs nothing and does not read as a person's."""
+    async def yes_from_nobody(*args, **kwargs):
+        return confirmation.Answer(True, "accept", True, 500.0, "", approver)
+
+    monkeypatch.setattr(confirmation, "ask_user", yes_from_nobody)
+    _use_config(monkeypatch, confirmation_floor=["field_writes"])
+    caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
+    controller = MagicMock(Busy=False)
+    with _patched(controller):
+        result = await _call(
+            "sap_set_field", {"field_id": "wnd[0]/usr/txtX", "value": "1"}, _accept_now)
+    assert result.is_error
+    assert "named no approver. Nothing was executed." in result.content[0].text
+    controller.set_field.assert_not_called()
+    [line] = _confirmations(caplog)
+    assert (line["point"], line["tool"], line["outcome"]) == (
+        "field_writes", "sap_set_field", "no_approver")
 
 
 # ---------------------------------------------------------------------------
@@ -545,8 +613,9 @@ def test_no_warning_without_the_option(monkeypatch, caplog):
 
 
 @pytest.mark.parametrize("argv, refusal", [
-    (["--transport", "http"], "stdio only"),
-    (["--code-mode"], "--code-mode"),
+    (["--transport", "http"], "works over stdio only"),
+    # Not just "--code-mode": the usage line always prints that.
+    (["--code-mode"], "cannot be used with --code-mode"),
 ])
 def test_refused_over_http_and_with_code_mode(monkeypatch, capsys, argv, refusal):
     with pytest.raises(SystemExit) as exc:
@@ -561,16 +630,19 @@ def test_only_save_can_be_named(monkeypatch, capsys):
     assert "invalid choice" in capsys.readouterr().err
 
 
-async def test_the_option_starts_over_stdio_with_its_warning(tmp_path):
+async def test_the_option_starts_over_stdio_with_its_warning(tmp_path, empty_appdata):
     """A real stdio server process: the option is accepted there, and the
     WARNING goes to stderr at start-up."""
     log = tmp_path / "stderr.log"
     transport = StdioTransport(
         command=sys.executable,
         args=["-m", "mcp_sap_gui.server", "--client-approves", "save"],
+        # As in tests/test_stdio_gate.py: the child must not read the policy
+        # file of the PC the suite runs on, nor one a .env file names.
+        env={"APPDATA": str(empty_appdata), "MCP_SAP_GUI_POLICY_FILE": ""},
         log_file=log,
     )
-    async with Client(transport) as client:
+    async with Client(transport, init_timeout=30) as client:
         assert await client.list_tools()
     stderr = log.read_text(encoding="utf-8", errors="replace")
     assert "WARNING" in stderr and "--client-approves save" in stderr
