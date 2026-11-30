@@ -2,6 +2,12 @@
 
 Every release and what changed for someone running the server. The [GitHub release pages](https://github.com/kts982/mcp-sap-gui/releases) also list the merged pull requests and their authors.
 
+## Unreleased
+
+### Added
+
+- **An element that cannot be found now tells the assistant how to recover** ([issue #72](https://github.com/kts982/mcp-sap-gui/issues/72)). SAP GUI error 619 (`Gui_Err_FindById`) now carries `error_code: element_not_found` and a `hint` to inspect the current screen with `sap_get_screen_info` and `sap_get_screen_elements`, then retry with the correct ID. The screen info tool itself returns the error code without the hint. Batch field results keep their existing format but explain why the element could not be found. Other errors and the COM retry policy are unchanged.
+
 ## 0.6.3 — 2026-12-01
 
 `--client-approves save` lets a script that starts the server over stdio approve its own saves: the result carries `confirmed_by_launch`, and every accepted `confirmation` audit line says `approved_by`. When the server's question cannot reach a person, a refused save now says that the entries are on the screen and the user can press Save in SAP GUI, and `sap_connect_existing` and `sap_connect` return `client_declared_dialogs`, so the assistant can say so when it attaches. The audit log begins every start with a `settings` line (`read_only`, `profile`, `confirm`, `client_approves`, `code_mode`, `transport`), and the `policy` and `object_tree` lines carry `ts`. Fixed: a popup that changed before the answer arrived was reported as declined, a tool hidden by `--profile` was asked about before it was refused, and `--allowed-transactions SU*` ended in a traceback.
