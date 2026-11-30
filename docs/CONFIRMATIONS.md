@@ -31,7 +31,7 @@ The server's text says what is about to happen and where (*"You are about to sen
 Three more rules protect the answer:
 
 - **An answer that comes back faster than a person can give one** (under 250 ms) came from the client, not from you. A no still counts, and the error says that no person saw the question; a yes is refused.
-- **An answer counts only for what the question showed.** A save goes only to the screen the question named: right before it sends the save, the server reads the screen, system, client, user and SAP session again, and if any of them changed while the question was open (you moved on in SAP GUI, a popup opened), nothing is saved and the result says `action: changed`. On MCP 2026-07-28 the server also reads SAP again when your answer arrives, for a popup and the list of sessions too. The assistant then reads the screen again and asks again if still needed.
+- **An answer counts only for what the question showed.** A save goes only to the screen the question named: right before it sends the save, the server reads the screen, system, client, user and SAP session again, and if any of them changed while the question was open (you moved on in SAP GUI, a popup opened), nothing is saved and the result says `action: changed`. On MCP 2026-07-28 the server also reads SAP again when your answer arrives, for a popup and the list of sessions too: an answer for a popup that is another one by then presses nothing, and the result says `action: changed` as well, not that you declined. The assistant then reads the screen again and asks again if still needed.
 - **An answer counts once.** It cannot be replayed to repeat the action.
 
 ## Clients that cannot show the questions
