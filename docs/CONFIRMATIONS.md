@@ -36,7 +36,15 @@ Three more rules protect the answer:
 
 ## Clients that cannot show the questions
 
-The question has to reach you. Some clients never show it: the Claude desktop app declines at once without showing anything, and its Chat and Cowork tabs do not support the questions at all ([Clients](CLIENTS.md) has the list). There, a save and every action at a confirmation point are refused, and the refusal tells the assistant to tell you and to use a client that shows the questions. A confirmation point cannot be switched off there either, since switching it off asks too.
+The question has to reach you. Some clients never show it: the Claude desktop app declines at once without showing anything, and its Chat and Cowork tabs do not support the questions at all ([Clients](CLIENTS.md) has the list). There, a save and every action at a confirmation point are refused, and the refusal tells the assistant why and what you can do:
+
+- **Press Save yourself.** Nothing is lost: what the assistant entered is still on the screen in SAP GUI. Check it there and press Save. A popup that asks whether to save is on the screen too: answer it in SAP GUI.
+- **Use a client that shows the questions** when the assistant is to save after your yes.
+- A confirmation point cannot be switched off there, since switching it off asks too.
+
+You do not have to wait for the first refusal. When the assistant attaches to a SAP session, the result says whether the client declared that it can show questions (`client_declared_dialogs`), and if it did not, the assistant is told to tell you at once. A client can declare it and still show nothing, so a refusal can come all the same.
+
+With `--code-mode` on MCP 2026-07-28, a tool that a script calls cannot ask you either. That refusal is about the script, not about your client: it tells the assistant to call the tool directly.
 
 ## Switching points on and off
 
@@ -50,7 +58,7 @@ Ask the assistant to *"show me the values first"*: `sap_preview` shows the curre
 
 ## In the audit log
 
-With `--audit-log`, every question and answer gets a `confirmation` line: the point, the tool, the outcome (`asked`, `accepted`, `declined`, `changed`, `replayed`, `unsolicited_answer`, `invalid_answer`, `unsupported_client`, `no_approver`), and `elapsed_ms`, how long the answer took. An answer faster than a person also has `no_dialog: true`, and a refused yes `client_answer: "accept"`. An accepted answer says who approved it: `approved_by: "user"` for a person, `"launch"` under `--client-approves` ([Scripted clients](#scripted-clients)). The other audit lines: [Security guide](SECURITY_GUIDE.md#audit-log).
+With `--audit-log`, every question and answer gets a `confirmation` line: the point, the tool, the outcome (`asked`, `accepted`, `declined`, `changed`, `replayed`, `unsolicited_answer`, `invalid_answer`, `unsupported_client`, `script_call`, `no_approver`), and `elapsed_ms`, how long the answer took. An answer faster than a person also has `no_dialog: true`, and a refused yes `client_answer: "accept"`. An accepted answer says who approved it: `approved_by: "user"` for a person, `"launch"` under `--client-approves` ([Scripted clients](#scripted-clients)). The other audit lines: [Security guide](SECURITY_GUIDE.md#audit-log).
 
 ## Scripted clients
 

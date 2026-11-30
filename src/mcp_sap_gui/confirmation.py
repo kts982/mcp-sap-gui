@@ -321,7 +321,53 @@ async def timed_elicit(ctx: Any, **kwargs: Any) -> tuple[Any, float]:
     return result, (time.perf_counter() - start) * 1000
 
 
-def no_dialog_note(elapsed_ms: float) -> str:
+# --- When no person answered ------------------------------------------------
+#
+# Three cases end without a person's answer: the client cannot show the
+# question at all, it answered no without showing it, or it answered yes
+# without showing it. Each gets one sentence that says which, then the gate's
+# remedy (what can be done instead), then the docs section. A gate passes
+# only its remedy to ask_user; it words nothing else about the client.
+
+#: The docs section these refusals point to: what the user can do when the
+#: client cannot show the server's question. Never a launch option or a
+#: setting. tests/test_refusal_text.py checks that the page and anchor exist.
+NO_DIALOG_DOCS = (
+    "https://github.com/kts982/mcp-sap-gui/blob/master/docs/"
+    "CONFIRMATIONS.md#clients-that-cannot-show-the-questions"
+)
+
+#: The remedies, by gate. For a save the simplest one needs no setting and
+#: keeps the person in charge: the entries are on the screen.
+REMEDY_SAVE = (
+    " The entries are on the screen: the user can press Save in SAP GUI. "
+    "Tell the user."
+)
+REMEDY_POPUP = (
+    " The popup is on the screen: the user can answer it in SAP GUI. Tell "
+    "the user."
+)
+# Without the first sentence the agent offered to turn the point off, which
+# needs the same question (a --confirm point never goes).
+REMEDY_POINT = " A confirmation point cannot be turned off here either. Tell the user."
+REMEDY_RELAX = " Tell the user."
+REMEDY_ATTACH = (
+    " Ask the user in the chat which SAP system to use, then call "
+    "sap_connect_existing(system='SID') (or system='SID/client')."
+)
+
+
+def _closing(remedy: str) -> str:
+    return f"{remedy} More: {NO_DIALOG_DOCS}"
+
+
+def cannot_show_note(remedy: str = "") -> str:
+    """The sentence for a client that cannot show the server's question (the
+    Claude desktop app's Chat and Cowork tabs)."""
+    return " This client cannot show the server's question." + _closing(remedy)
+
+
+def no_dialog_note(elapsed_ms: float, remedy: str = "") -> str:
     """A sentence for a decline that came back too fast for a person, else ''.
 
     The decline still counts (fail closed); the note keeps the error from
@@ -331,24 +377,11 @@ def no_dialog_note(elapsed_ms: float) -> str:
         return ""
     return (
         f" The client answered in {elapsed_ms:.0f} ms without showing a "
-        "dialog, so no person saw this request. It cannot be approved in "
-        "this client: tell the user, and use a client that shows MCP "
-        "confirmation dialogs."
+        "dialog, so no person saw this request." + _closing(remedy)
     )
 
 
-# For a client without elicitation (the Claude desktop app's Chat and Cowork
-# tabs): without it the agent guessed which clients work, and offered to turn
-# the point off, which needs the same dialog (a --confirm point never goes).
-NO_DIALOGS_NOTE = (
-    " This client cannot show MCP confirmation dialogs, so the user cannot "
-    "approve this here, and a confirmation point cannot be turned off here "
-    "either. Tell the user, and use a client that shows MCP confirmation "
-    "dialogs."
-)
-
-
-def fast_yes_note(elapsed_ms: float) -> str:
+def fast_yes_note(elapsed_ms: float, remedy: str = "") -> str:
     """The sentence for a yes that came back too fast for a person.
 
     No person can read a dialog, tick its box and press Accept this fast, so
@@ -357,8 +390,18 @@ def fast_yes_note(elapsed_ms: float) -> str:
     """
     return (
         f" The client answered yes in {elapsed_ms:.0f} ms without showing a "
-        "dialog, so no person approved this, and it counts as declined. Tell "
-        "the user, and use a client that shows MCP confirmation dialogs."
+        "dialog, so no person approved this, and it counts as declined."
+        + _closing(remedy)
+    )
+
+
+def script_note(tool: str, outer: str) -> str:
+    """The sentence for a tool that a code-mode script called on MCP
+    2026-07-28. The client is not at fault and can show questions: the remedy
+    is the direct call, so no client remedy and no docs section follow."""
+    return (
+        f" {tool} was called from a script ({outer}). On MCP 2026-07-28 a "
+        f"script cannot ask the user: call {tool} directly."
     )
 
 
@@ -405,6 +448,12 @@ class Answer:
     person did, for the caller to append to its error. ``approved_by`` says
     who approved a yes (``APPROVED_BY_USER`` or ``APPROVED_BY_LAUNCH``) and
     is empty otherwise.
+
+    ``action`` is ``CANNOT_ASK`` when no question could be asked at all, and
+    ``cannot_ask`` then says why (``NO_QUESTION_CLIENT``, ``_SCRIPT`` or
+    ``_PROTOCOL``). It is not a yes, so a caller that does not look at it
+    still fails closed; a gate words it as "could not be asked", not as a
+    decline.
     """
 
     yes: bool
@@ -413,6 +462,27 @@ class Answer:
     elapsed_ms: float
     note: str
     approved_by: str = ""
+    cannot_ask: str = ""
+
+
+#: Answer.action when no question could be asked.
+CANNOT_ASK = "cannot_ask"
+#: Why (Answer.cannot_ask): the client cannot show questions; a code-mode
+#: script called the tool; this protocol version has no way to ask it.
+NO_QUESTION_CLIENT = "client"
+NO_QUESTION_SCRIPT = "script"
+NO_QUESTION_PROTOCOL = "protocol"
+
+
+class _NoQuestionError(Exception):
+    """Raised below ask_user where no question can be asked; ask_user turns
+    it into an Answer, logs it and words it. *note* is the finished sentence
+    where the reason has its own (a script), else ask_user builds it."""
+
+    def __init__(self, reason: str, detail: str, note: str = "") -> None:
+        super().__init__(detail)
+        self.reason = reason
+        self.note = note
 
 
 def _is_true(data: Any) -> bool:
@@ -515,13 +585,19 @@ def _local_name(name: str) -> str:
     return hashed[1] if hashed else name
 
 
-def _client_can_elicit(ctx: Any) -> bool:
+def client_declared_dialogs(ctx: Any) -> bool | None:
+    """Whether the client declared that it can show questions (the
+    elicitation capability), on either protocol version; None when the
+    connection does not say. A client can declare it and still answer
+    without showing anything, so True is no promise."""
     caps = getattr(getattr(ctx, "session", None), "client_capabilities", None)
+    if caps is None:
+        return None
     return getattr(caps, "elicitation", None) is not None
 
 
-def _cannot_ask(message: str) -> McpError:
-    return McpError(code=-32601, message=message)
+def _client_can_elicit(ctx: Any) -> bool:
+    return client_declared_dialogs(ctx) is True
 
 
 async def _modern_answer(
@@ -532,18 +608,19 @@ async def _modern_answer(
     """The answer to *gate* in this round as (action, data, elapsed_ms), or
     an Ask to return. elapsed_ms is None for a question approved in an
     earlier round of the same call; action is "changed" when *shown* differs
-    from what the question showed. Raises McpError where no question can be
-    asked, so every gate fails closed through its unsupported-client path."""
+    from what the question showed. Raises _NoQuestionError where no question can
+    be asked; ask_user returns it as an Answer, so every gate fails closed."""
     if not _client_can_elicit(ctx):
-        raise _cannot_ask("The client did not declare elicitation support.")
+        raise _NoQuestionError(NO_QUESTION_CLIENT,
+                          "the client did not declare elicitation support")
     outer = _outer_tool(ctx)
     if outer is not None and outer != tool:
-        raise _cannot_ask(
-            f"{tool} was called from a script ({outer}). On MCP 2026-07-28 a "
-            f"script cannot ask the user: call {tool} directly."
-        )
+        raise _NoQuestionError(NO_QUESTION_SCRIPT, f"called from a script ({outer})",
+                          script_note(tool, outer))
     if not can_ask:
-        raise _cannot_ask("This question is not available yet on MCP 2026-07-28.")
+        raise _NoQuestionError(
+            NO_QUESTION_PROTOCOL, "the caller cannot return an Ask",
+            " This question cannot be asked on MCP 2026-07-28.")
 
     state = await _round_state(ctx)
     if gate in state["approved"]:
@@ -603,6 +680,7 @@ async def ask_user(
     can_ask: bool = False,
     shown: Any = None,
     launch_points: Iterable[str] = (),
+    remedy: str = "",
 ) -> Answer | Ask:
     """Ask the user one question; the same rules for every gate.
 
@@ -613,8 +691,14 @@ async def ask_user(
       by default). ``is_valid(data)``, when given, separates a wrong answer
       (``action: invalid``) from a no.
     - Every outcome is written to the audit log, one line per point.
-    - ``McpError`` (a client without elicitation) is not caught: each gate
-      fails closed with its own message.
+    - Where no question can be asked (a client without elicitation, a tool
+      called from a code-mode script on MCP 2026-07-28) the result is an
+      ``Answer`` with ``action: CANNOT_ASK`` and the reason, logged here
+      (``unsupported_client`` or ``script_call``). It is not a yes: every
+      gate fails closed, and words only what it did not do.
+    - ``remedy`` is the gate's sentence on what can be done instead (one of
+      the ``REMEDY_`` texts). It goes into the note whenever no person
+      answered: the client cannot ask, or it answered without a dialog.
     - On MCP 2026-07-28 the first round returns an ``Ask`` for the caller to
       return, and the next round (with the answer) the ``Answer``. ``gate``
       names the question within the call (default: the points). Only a
@@ -644,12 +728,23 @@ async def ask_user(
             log_confirmation_event(point, tool, outcome, timed, client_answer,
                                    approved_by)
 
+    def no_question(reason: str, detail: str, note: str) -> Answer:
+        # The detail (often protocol words such as "Method not found") is
+        # for the server log, not for the agent.
+        logger.info("%s: no question could be asked (%s): %s", tool, reason, detail)
+        log("script_call" if reason == NO_QUESTION_SCRIPT else "unsupported_client")
+        return Answer(False, CANNOT_ASK, None, 0.0,
+                      note or cannot_show_note(remedy), cannot_ask=reason)
+
     if is_modern(ctx):
-        found = await _modern_answer(
-            ctx, gate=gate_name, can_ask=can_ask, tool=tool,
-            message=message, response_type=response_type,
-            response_title=response_title, shown=shown, log=log,
-        )
+        try:
+            found = await _modern_answer(
+                ctx, gate=gate_name, can_ask=can_ask, tool=tool,
+                message=message, response_type=response_type,
+                response_title=response_title, shown=shown, log=log,
+            )
+        except _NoQuestionError as exc:
+            return no_question(exc.reason, str(exc), exc.note)
         if isinstance(found, Ask):
             return found
         action, data, elapsed = found
@@ -667,7 +762,10 @@ async def ask_user(
         kwargs: dict[str, Any] = {"message": message, "response_type": response_type}
         if response_title is not None:
             kwargs["response_title"] = response_title
-        result, elapsed = await timed_elicit(ctx, **kwargs)
+        try:
+            result, elapsed = await timed_elicit(ctx, **kwargs)
+        except McpError as exc:  # the client has no elicitation
+            return no_question(NO_QUESTION_CLIENT, str(exc), "")
         action, data = result.action, getattr(result, "data", None)
     accepted = action == "accept"
 
@@ -681,7 +779,8 @@ async def ask_user(
             approver = APPROVED_BY_LAUNCH
         elif elapsed < NO_DIALOG_MS:
             log("declined", client_answer="accept")
-            return Answer(False, "decline", data, elapsed, fast_yes_note(elapsed))
+            return Answer(False, "decline", data, elapsed,
+                          fast_yes_note(elapsed, remedy))
         else:
             approver = APPROVED_BY_USER
         log("accepted", approved_by=approver)
@@ -698,7 +797,7 @@ async def ask_user(
     # launch option a fast no is the launching program's own answer, so the
     # note ("It cannot be approved in this client") would be false there.
     return Answer(False, "no" if accepted else action, data, elapsed,
-                  "" if by_launch else no_dialog_note(elapsed))
+                  "" if by_launch else no_dialog_note(elapsed, remedy))
 
 
 def log_attach_event(session: Mapping[str, Any], chosen_by: str) -> None:
@@ -858,30 +957,28 @@ class ConfirmationMiddleware(Middleware):
         # be rejected here — never prompt for a call that cannot run.
         self._precheck(tool_name, args, ctx)
 
-        try:
-            answer = await ask_user(
-                ctx,
-                points=point,
-                tool=tool_name,
-                message=build_prompt(tool_name, args, point),
-                # The CLI shows the answer as a checkbox: without a title it
-                # reads "Value". Only a ticked box with Accept proceeds.
-                response_title="Yes, run it",
-                gate=f"point:{point}",
-                can_ask=True,
-                launch_points=self._launch_points(),
-            )
-        except McpError as exc:
-            # Fail closed, matching the existing save gate.
-            log_confirmation_event(point, tool_name, "unsupported_client")
-            raise ToolError(
-                f"{tool_name} is gated by confirmation point '{point}' but the "
-                f"client does not support elicitation ({exc}). Nothing was "
-                f"executed.{NO_DIALOGS_NOTE}"
-            ) from exc
+        answer = await ask_user(
+            ctx,
+            points=point,
+            tool=tool_name,
+            message=build_prompt(tool_name, args, point),
+            # The CLI shows the answer as a checkbox: without a title it
+            # reads "Value". Only a ticked box with Accept proceeds.
+            response_title="Yes, run it",
+            gate=f"point:{point}",
+            can_ask=True,
+            launch_points=self._launch_points(),
+            remedy=REMEDY_POINT,
+        )
 
         if isinstance(answer, Ask):
             return InputRequiredToolResult(answer.result)
+        if answer.action == CANNOT_ASK:
+            # Fail closed, as the save gate does; ask_user logged the reason.
+            raise ToolError(
+                f"{tool_name} is gated by confirmation point '{point}', and "
+                f"the user could not be asked. Nothing was executed.{answer.note}"
+            )
         if answer.yes:
             if answer.approved_by not in APPROVERS:
                 # A yes that names no known approver runs nothing, as for a

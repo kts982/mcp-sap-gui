@@ -460,8 +460,9 @@ def test_handle_popup_save_without_elicitation_fails_closed(tools):
             raise mcp_error(-32601, "elicitation not supported")
 
     _open(tools, SAVE_FIRST)
-    with pytest.raises(ValueError, match="does not support elicitation"):
+    with pytest.raises(ValueError, match="Popup button not pressed") as exc:
         _run(server.sap_handle_popup(NoElicitCtx(), action="confirm"))
+    assert "the user could not be asked" in str(exc.value)
     assert tools.session.log == []
 
 

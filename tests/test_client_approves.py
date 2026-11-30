@@ -368,8 +368,13 @@ async def test_no_tool_sets_or_clears_the_option(monkeypatch):
 async def test_the_agent_is_never_told_about_the_option():
     """An agent that hits a refused save in a chat client must not suggest
     the option: no instruction, tool description or refusal names it."""
-    texts = [server.mcp.instructions or "", confirmation.NO_DIALOGS_NOTE,
-             confirmation.fast_yes_note(5.0), confirmation.no_dialog_note(5.0)]
+    texts = [server.mcp.instructions or ""]
+    for remedy in (confirmation.REMEDY_SAVE, confirmation.REMEDY_POPUP,
+                   confirmation.REMEDY_POINT, confirmation.REMEDY_RELAX,
+                   confirmation.REMEDY_ATTACH):
+        texts += [confirmation.cannot_show_note(remedy),
+                  confirmation.fast_yes_note(5.0, remedy),
+                  confirmation.no_dialog_note(-1.0, remedy)]
     async with Client(server.mcp) as client:
         texts += [tool.description or "" for tool in await client.list_tools()]
     for text in texts:
