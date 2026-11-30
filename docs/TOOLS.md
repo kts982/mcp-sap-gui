@@ -33,7 +33,7 @@ A confirmation point is a category of write operations that waits for the user's
 
 Activate points per session with `sap_set_confirmation_points`, or for every session with `--confirm POINT [POINT ...]`. Adding a point is silent; removing a session point asks the user first and a declined removal keeps it. Points set by `--confirm` and the `save` point can never be removed.
 
-An accepted call's result carries `confirmed_by_user: true`, so the agent, which never sees the prompt, can tell an approved write from an ungated one. Declining returns an error and nothing is executed. Clients without elicitation support fail closed: the gated call errors rather than running unconfirmed, and a point activated there cannot be removed again. Which clients show the questions, the rules for answers that come too fast or after the screen changed, and the audit outcomes: [Confirmations](CONFIRMATIONS.md).
+An accepted call's result carries `confirmed_by_user: true`, so the agent, which never sees the prompt, can tell an approved write from an ungated one. A save that a script approved under `--client-approves save` carries `confirmed_by_launch: true` instead ([Scripted clients](CONFIRMATIONS.md#scripted-clients)). Declining returns an error and nothing is executed. Clients without elicitation support fail closed: the gated call errors rather than running unconfirmed, and a point activated there cannot be removed again. Which clients show the questions, the rules for answers that come too fast or after the screen changed, and the audit outcomes: [Confirmations](CONFIRMATIONS.md).
 
 Points are scoped to the MCP session, not the SAP connection: they survive `sap_disconnect` and a later reconnect.
 
