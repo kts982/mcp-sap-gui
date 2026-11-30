@@ -9,7 +9,7 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | Safeguard | What it does | Set with |
 |---|---|---|
 | [Transaction policy](#transaction-policy) | Which transactions the assistant may start | `--policy-preset`, `--policy-file` |
-| [Confirmations](CONFIRMATIONS.md) | Saves always wait for your yes; confirmation points add more | `--confirm`, or in the chat |
+| [Confirmations](CONFIRMATIONS.md) | Saves always wait for your yes, unless a script started the server with `--client-approves save` ([Scripted clients](CONFIRMATIONS.md#scripted-clients)); confirmation points add more | `--confirm`, or in the chat |
 | [Read-only mode](CONFIGURATION.md#options) | Refuses every tool that can change something | `--read-only` |
 | [Profiles](CONFIGURATION.md#profiles) | Which tools the assistant sees at all | `--profile` |
 | [Audit log](#audit-log) | Every call, question and answer as JSON lines | `--audit-log` |

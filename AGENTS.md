@@ -30,7 +30,7 @@ python scripts/check_docs.py
 
 ### Safety
 
-- Never weaken a safety gate to make something work: the transaction policy, read-only mode, the Save confirmation (F11, the Save toolbar button, popup answers that may save) and the confirmation points. They fail closed: when a client cannot show the dialog, the call is refused.
+- Never weaken a safety gate to make something work: the transaction policy, read-only mode, the Save confirmation (F11, the Save toolbar button, popup answers that may save) and the confirmation points. They fail closed: when a client cannot show the dialog, the call is refused. The one exception is the launch option `--client-approves save` (command line only, stdio only, not with `--code-mode`): the program that starts the server answers the save question, and the result says `confirmed_by_launch`, never `confirmed_by_user`. It answers nothing but `save`, and no tool description, refusal text or server instruction names it (`tests/test_client_approves.py`).
 - A tool that changes SAP state is registered with `annotations=_WRITE` and `tags=_TAGS_WRITE`; a read tool with `_READ_ONLY` and `_TAGS_READ`. The tags drive the policy profiles and the `all_writes` confirmation point.
 - Every tool that can write the command field (`wnd[0]/tbar[0]/okcd`) checks the value against the transaction policy. Strip command prefixes such as `/n` with `str.removeprefix`, never `lstrip`.
 
