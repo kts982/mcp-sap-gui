@@ -24,6 +24,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
 from dotenv import load_dotenv
@@ -3123,6 +3124,37 @@ def _object_tree_settings() -> dict:
     return {"disabled_sites": sorted(disabled), "trace_file": trace_file}
 
 
+def _settings_event(args, config: "ServerConfig") -> dict:
+    """What this run was started with, as the first line of the audit log.
+
+    The transaction policy and the GetObjectTree switch have their own events
+    (``policy``, ``object_tree``); this one holds the other settings that
+    decide what the assistant may do. The values are the ones that apply, not
+    the command line: ``strict_errors`` is true when the option or its
+    environment variable set it. The HTTP keys are written only for that
+    transport.
+    """
+    event = {
+        "event": "settings",
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "version": __version__,
+        "read_only": config.read_only,
+        "profile": config.profile,
+        "confirm": list(config.confirmation_floor),
+        "client_approves": list(config.client_approves),
+        "code_mode": bool(args.code_mode),
+        "strict_errors": config.strict_errors,
+        "detach_on_exit": config.detach_on_exit,
+        "transport": args.transport,
+    }
+    if args.transport == "http":
+        event["host"] = args.host
+        event["port"] = args.port
+        event["allowed_hosts"] = list(args.allowed_host)
+        event["allowed_origins"] = list(args.allowed_origin)
+    return event
+
+
 def http_guard_kwargs(allowed_hosts=(), allowed_origins=()) -> dict:
     """Host and Origin checks for the HTTP transport (DNS rebinding).
 
@@ -3298,6 +3330,13 @@ def main():
     )
     if config.strict_errors:
         logger.info("Strict errors: failed results are returned with isError")
+
+    # The audit log of a run starts with what it was started with: without
+    # this line it does not say whether the run was read-only or which points
+    # asked. The policy and the GetObjectTree switch follow as their own events.
+    logging.getLogger("mcp_sap_gui.audit").info(
+        json.dumps(_settings_event(args, config))
+    )
 
     # The effective policy goes to the log and, as its own event, to the audit
     # log: a changed policy file is then visible after the fact.

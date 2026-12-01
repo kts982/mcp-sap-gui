@@ -50,6 +50,7 @@ It is a guardrail against an assistant's mistakes, not a security boundary: a bl
 
 | `event` | When | Fields |
 |---|---|---|
+| `settings` | At startup, as the first line | `ts`, `version` (the server's), and the options as they apply to this run: `read_only`, `profile`, `confirm`, `client_approves`, `code_mode`, `strict_errors`, `detach_on_exit`, `transport`; with `--transport http` also `host`, `port`, `allowed_hosts`, `allowed_origins`. A setting that is off is written as `false` or `[]`, and a value an environment variable set counts (`strict_errors`) |
 | `policy` | At startup | `preset`, `source`, `block`, `allow`, `file_sha256` (when a policy file was read), `allowed_transactions` (when `--allowed-transactions` was given) |
 | `tool_call` | Every tool call | `ts`, `tool`, `args`, `status` (`ok`, `error`, or `input_required` when the call asks you a question on MCP 2026-07-28), `duration_ms`, `error` and `error_msg` on a failure, `sap` (the system, client and user the chat is attached to), `protocol` (the MCP protocol version), `mcp_client` (the client's name and version as it reports them) |
 | `confirmation` | Every question and answer | `point`, `tool`, `outcome`, `elapsed_ms`, `no_dialog`, `client_answer`, `approved_by`: see [Confirmations](CONFIRMATIONS.md#in-the-audit-log) |

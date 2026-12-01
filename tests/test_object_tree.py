@@ -302,4 +302,4 @@ class TestServerStartup:
                     audit_logger.removeHandler(handler)
                     handler.close()
         events = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
-        assert [e["event"] for e in events] == ["policy"]
+        assert [e["event"] for e in events] == ["settings", "policy"]

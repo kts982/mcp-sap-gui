@@ -92,3 +92,19 @@ async def test_the_suites_server_reads_no_policy_file(empty_appdata, tmp_path):
     assert isolated["source"] == "preset" and "file_sha256" not in isolated
     assert isolated["preset"] == "default"
     assert seen["preset"] == "strict" and "file_sha256" in seen
+
+
+async def test_the_audit_log_of_a_real_server_starts_with_its_settings(empty_appdata, tmp_path):
+    """The line comes from the process a client starts, with the options of
+    its command line, before the policy line."""
+    audit = tmp_path / "audit.jsonl"
+    transport = _server(
+        empty_appdata, "--audit-log", str(audit), "--read-only", "--confirm", "attach")
+    async with Client(transport, init_timeout=30) as client:
+        assert await client.list_tools()
+    events = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+
+    assert [event["event"] for event in events[:2]] == ["settings", "policy"]
+    assert events[0]["read_only"] is True
+    assert events[0]["confirm"] == ["attach"]
+    assert events[0]["transport"] == "stdio"

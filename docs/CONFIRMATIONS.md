@@ -68,7 +68,7 @@ This section is for programs, not for chat clients. A reviewed script that a per
 - Every yes to a save counts as the launcher's, a slow one too: with the option on, the server cannot tell a person's yes from the program's. The result carries `confirmed_by_launch: true` instead of `confirmed_by_user: true`, and the audit line `approved_by: "launch"`. It never carries both: when a person approved a confirmation point of the same call, the save is still marked as the launcher's only.
 - Only `save` can be named. Confirmation points, the session picker of `attach` and the question that turns a point off still need a person.
 - `save` means every save question ([What asks](#what-asks)), so the option also approves the answer to a popup whose question the server cannot read. That can be the standard "Save ... first?" popup (seen on SAP GUI 8.10), and such an answer may save, delete or discard data: the script has to know which popup it answers.
-- Over stdio only: the server refuses to start with `--transport http` or with `--code-mode`. It logs a WARNING at start-up that names the option and its points.
+- Over stdio only: the server refuses to start with `--transport http` or with `--code-mode`. It logs a WARNING at start-up that names the option and its points, and the `settings` line of the audit log lists them under `client_approves`.
 - The option is set on the command line only; no tool can set or clear it.
 
 Never put it into a chat client's configuration: there the client would approve every save without you.
