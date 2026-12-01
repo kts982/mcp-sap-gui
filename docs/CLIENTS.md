@@ -4,18 +4,22 @@ The server works with any MCP client that can start a local `stdio` server. What
 
 ## Which clients show the confirmation questions
 
-Tested on 2026-10-28:
+Tested on 2026-10-28; VS Code again on 2026-11-29, the Claude desktop app on 2026-12-01:
 
 | Client | Version tested | MCP protocol | Confirmation questions |
 |---|---|---|---|
 | Claude Code CLI | 2.1.312 | 2026-07-28 | Shown: a checkbox ("Yes, save") and Accept |
 | GitHub Copilot CLI | 1.0.105 | 2026-07-28 | Shown: Yes / No |
-| VS Code with GitHub Copilot | 1.143.1 | 2025-11-25 | Shown: True / False and Submit |
+| VS Code with GitHub Copilot | 1.148.0 | 2026-07-28 | Shown |
 | Codex CLI | 0.165.0 | 2025-06-18 | Shown: True / False |
-| Claude desktop app, Code tab | 2.1.308 (bundled Claude Code) | 2026-07-28 | Not shown: the app declines at once, without showing anything |
-| Claude desktop app, Chat and Cowork | | 2025-11-25 | Not supported |
+| Claude desktop app, Code tab | 6.28899.6 (bundled Claude Code 2.1.330) | 2026-07-28 | Not shown: the app declines at once, without showing anything |
+| Claude desktop app, Chat (Cowork is part of it now) | 6.28899.6 | 2025-11-25 | Not supported |
 
-In a client that does not show them, everything that reads works, but a save, a popup answer that may save and any call at a confirmation point are refused, and the refusal says why. Nothing is ever done without an answer. In such a client, start the server with `--read-only` so the assistant does not try. Clients not listed here (Google Antigravity, Cursor and others) are untested: try a save on a test system and see whether the question appears.
+In a client that does not show them, the assistant can still work: it starts transactions, reads screens and fills them. A save, a popup answer that may save and any call at a confirmation point are refused, and the refusal says why and what you can do: what the assistant entered stays on the screen, and you can press Save in SAP GUI yourself. Nothing is ever done without an answer. When the client declared no support for the questions, the assistant learns it as soon as it attaches to a SAP session, and is told to tell you.
+
+Start the server with `--read-only` only when the assistant is to change nothing at all. It then cannot start a transaction, press a button or send a key either, so it reads only the screens you open yourself. For an assistant that should look things up on its own and no more, limit the transactions instead: `--policy-preset strict` with a policy file that allows the display transactions it needs ([Transaction policy](SECURITY_GUIDE.md#transaction-policy)).
+
+Clients not listed here (Google Antigravity, Cursor and others) are untested: try a save on a test system and see whether the question appears.
 
 ## The launch definition
 
@@ -67,19 +71,12 @@ Copilot CLI puts a server's instructions into its system prompt only for servers
 
 ## VS Code with GitHub Copilot
 
-Create `.vscode/mcp.json` in your workspace, or run **MCP: Add Server** from the Command Palette to add it for every workspace:
+Since version 1.146 (November 2026), VS Code's documentation names two files for a new setup, the same ones Copilot CLI reads:
 
-```json
-{
-  "servers": {
-    "sap-gui": {
-      "type": "stdio",
-      "command": "uvx",
-      "args": ["mcp-sap-gui[screenshots]"]
-    }
-  }
-}
-```
+- **For every workspace:** `~/.copilot/mcp-config.json`. Run **MCP: Add Server** from the Command Palette and choose **Global** > **Copilot Global**, with the command `uvx` and the argument `mcp-sap-gui[screenshots]`. The `copilot mcp add` line above writes the same file.
+- **For one workspace:** `.mcp.json` in the workspace root, the same file as for Claude Code above. This is what the test in the table used: VS Code 1.148 started the server from it and showed the confirmation question. VS Code's reference shows the entry with one more line, `"tools": ["*"]` (every tool of the server); the test worked without it.
+
+The older file, `.vscode/mcp.json`, has `servers` in place of `mcpServers`. VS Code still passes an existing entry on to Copilot, but the file belongs to its Local harness, which is deprecated and to be removed in February 2027. The user file is not tested here with VS Code yet.
 
 Then open Copilot Chat, switch to Agent mode, and start the server from the tools list. VS Code also shows `sap_preview` as a rendered card with the screenshot and the values about to be written (install with `mcp-sap-gui[screenshots,apps]`; see [Configuration](CONFIGURATION.md#preview-cards)).
 
@@ -102,23 +99,23 @@ For one project only, put the same section in `.codex/config.toml` in that folde
 
 ## Claude desktop app
 
-The app has three tabs, and none of them shows the confirmation questions (see the table above), so use it for reading, with `--read-only`.
+Neither tab of the app shows the confirmation questions (see the table above). The assistant can start transactions, read screens and fill them there; a save is refused, and you press Save in SAP GUI yourself. Add `--read-only` when it is to change nothing and read only the screens you open ([above](#which-clients-show-the-confirmation-questions)).
 
-- **Chat and Cowork** read `%APPDATA%\Claude\claude_desktop_config.json`:
+- **Chat** (Cowork is part of it now) reads `%APPDATA%\Claude\claude_desktop_config.json`:
 
   ```json
   {
     "mcpServers": {
       "sap-gui": {
         "command": "uvx",
-        "args": ["mcp-sap-gui[screenshots]", "--read-only"]
+        "args": ["mcp-sap-gui[screenshots]"]
       }
     }
   }
   ```
 
   Quit the app from the tray icon and start it again after editing the file.
-- **Code** is Claude Code: it uses the same configuration as the Claude Code CLI above.
+- **Code** is Claude Code. It uses the same configuration as the Claude Code CLI above, and it lists the servers of the app's file as well. The questions show for neither: for a server from Claude Code's configuration the app declines them at once, and a server from the app's file is reached through the same client as in Chat, which does not support them.
 
 ## Google Antigravity
 
@@ -151,5 +148,6 @@ Running the server from a source checkout instead of PyPI: [CONTRIBUTING](../CON
 
 - Claude Code: https://code.claude.com/docs/en/mcp
 - GitHub Copilot: https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp
+- VS Code: https://code.visualstudio.com/docs/agents/reference/mcp-configuration
 - Codex: https://developers.openai.com/learn/docs-mcp
 - Google Antigravity: https://antigravity.google/docs/mcp/

@@ -232,6 +232,12 @@ class TestResolvePolicyFile:
 
         assert resolve_policy_file(flagged) == flagged
 
+    def test_the_suite_finds_no_per_user_file(self, empty_appdata):
+        """conftest points APPDATA at an empty folder for every test, so the
+        policy.json of the PC the suite runs on is not read."""
+        assert default_policy_path().startswith(empty_appdata)
+        assert resolve_policy_file(None) is None
+
     def test_per_user_default_is_picked_up_when_present(self, tmp_path, monkeypatch):
         monkeypatch.delenv("MCP_SAP_GUI_POLICY_FILE", raising=False)
         monkeypatch.setenv("APPDATA", str(tmp_path))
@@ -318,3 +324,72 @@ class TestStartupFailsClosed:
 
         assert result.returncode == 2
         assert "must be a list" in result.stderr
+
+
+class TestAllowedTransactionsOption:
+    """The older ``--allowed-transactions``: exact codes, on top of the policy."""
+
+    def _main(self, monkeypatch, tmp_path, *argv):
+        """Run main() without a transport; return the lines of its audit log."""
+        import logging
+
+        audit = tmp_path / "audit.jsonl"
+        monkeypatch.setattr(srv_mod, "config", srv_mod.config)
+        monkeypatch.setattr(srv_mod, "load_dotenv", lambda *a, **k: None)
+        monkeypatch.setattr(srv_mod.mcp, "run", lambda *a, **k: None)
+        monkeypatch.setattr(
+            sys, "argv", ["mcp-sap-gui", "--audit-log", str(audit), *argv])
+        audit_logger = logging.getLogger("mcp_sap_gui.audit")
+        before = list(audit_logger.handlers)
+        try:
+            srv_mod.main()
+        finally:
+            for handler in audit_logger.handlers[:]:
+                if handler not in before:
+                    audit_logger.removeHandler(handler)
+                    handler.close()
+        return [json.loads(line)
+                for line in audit.read_text(encoding="utf-8").splitlines()]
+
+    def _policy_event(self, events):
+        return next(event for event in events if event["event"] == "policy")
+
+    def test_the_list_is_in_the_policy_event(self, monkeypatch, tmp_path):
+        events = self._main(
+            monkeypatch, tmp_path, "--allowed-transactions", "mm03", "/nVA03", "MM03")
+
+        assert self._policy_event(events)["allowed_transactions"] == ["MM03", "VA03"]
+        assert srv_mod._is_transaction_blocked("VA03") is False
+        assert srv_mod._is_transaction_blocked("VA01") is True
+
+    def test_without_the_option_the_event_has_no_such_key(self, monkeypatch, tmp_path):
+        events = self._main(monkeypatch, tmp_path)
+
+        assert "allowed_transactions" not in self._policy_event(events)
+
+    def test_the_option_without_a_code_refuses_everything_and_says_so(
+            self, monkeypatch, tmp_path, caplog):
+        with caplog.at_level("WARNING", logger="mcp_sap_gui.server"):
+            events = self._main(monkeypatch, tmp_path, "--allowed-transactions")
+
+        assert self._policy_event(events)["allowed_transactions"] == []
+        assert srv_mod._is_transaction_blocked("MM03") is True
+        assert "every transaction is refused" in caplog.text
+
+    def test_a_pattern_stops_the_server_with_the_way_to_say_it(
+            self, monkeypatch, tmp_path, capsys):
+        """It used to end in a traceback from ServerConfig."""
+        with pytest.raises(SystemExit) as stopped:
+            self._main(monkeypatch, tmp_path, "--allowed-transactions", "MM03", "SU*")
+
+        message = capsys.readouterr().err
+        assert stopped.value.code == 2
+        assert "--allowed-transactions" in message and "'SU*'" in message
+        assert "--policy-file" in message and "--policy-preset strict" in message
+
+    def test_an_empty_code_stops_the_server_with_a_readable_message(
+            self, monkeypatch, tmp_path, capsys):
+        with pytest.raises(SystemExit):
+            self._main(monkeypatch, tmp_path, "--allowed-transactions", "MM03", "")
+
+        assert "cannot be empty. The option takes exact" in capsys.readouterr().err

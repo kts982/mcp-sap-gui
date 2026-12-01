@@ -31,12 +31,20 @@ The server's text says what is about to happen and where (*"You are about to sen
 Three more rules protect the answer:
 
 - **An answer that comes back faster than a person can give one** (under 250 ms) came from the client, not from you. A no still counts, and the error says that no person saw the question; a yes is refused.
-- **An answer counts only for what the question showed.** A save goes only to the screen the question named: right before it sends the save, the server reads the screen, system, client, user and SAP session again, and if any of them changed while the question was open (you moved on in SAP GUI, a popup opened), nothing is saved and the result says `action: changed`. On MCP 2026-07-28 the server also reads SAP again when your answer arrives, for a popup and the list of sessions too. The assistant then reads the screen again and asks again if still needed.
+- **An answer counts only for what the question showed.** A save goes only to the screen the question named: right before it sends the save, the server reads the screen, system, client, user and SAP session again, and if any of them changed while the question was open (you moved on in SAP GUI, a popup opened), nothing is saved and the result says `action: changed`. On MCP 2026-07-28 the server also reads SAP again when your answer arrives, for a popup and the list of sessions too: an answer for a popup that is another one by then presses nothing, and the result says `action: changed` as well, not that you declined. The assistant then reads the screen again and asks again if still needed.
 - **An answer counts once.** It cannot be replayed to repeat the action.
 
 ## Clients that cannot show the questions
 
-The question has to reach you. Some clients never show it: the Claude desktop app declines at once without showing anything, and its Chat and Cowork tabs do not support the questions at all ([Clients](CLIENTS.md) has the list). There, a save and every action at a confirmation point are refused, and the refusal tells the assistant to tell you and to use a client that shows the questions. A confirmation point cannot be switched off there either, since switching it off asks too.
+The question has to reach you. Some clients never show it: the Code tab of the Claude desktop app declines at once without showing anything, and its Chat tab does not support the questions at all ([Clients](CLIENTS.md) has the list). There, a save and every action at a confirmation point are refused, and the refusal tells the assistant why and what you can do:
+
+- **Press Save yourself.** Nothing is lost: what the assistant entered is still on the screen in SAP GUI. Check it there and press Save. A popup that asks whether to save is on the screen too: answer it in SAP GUI.
+- **Use a client that shows the questions** when the assistant is to save after your yes.
+- A confirmation point cannot be switched off there, since switching it off asks too.
+
+You do not have to wait for the first refusal. When the assistant attaches to a SAP session, the result says whether the client declared that it can show questions (`client_declared_dialogs`), and if it did not, the assistant is told to tell you at once. A client can declare it and still show nothing, so a refusal can come all the same.
+
+With `--code-mode` on MCP 2026-07-28, a tool that a script calls cannot ask you either. That refusal is about the script, not about your client: it tells the assistant to call the tool directly.
 
 ## Switching points on and off
 
@@ -50,7 +58,33 @@ Ask the assistant to *"show me the values first"*: `sap_preview` shows the curre
 
 ## In the audit log
 
-With `--audit-log`, every question and answer gets a `confirmation` line: the point, the tool, the outcome (`asked`, `accepted`, `declined`, `changed`, `replayed`, `unsolicited_answer`, `invalid_answer`, `unsupported_client`), and `elapsed_ms`, how long the answer took. An answer faster than a person also has `no_dialog: true`, and a refused yes `client_answer: "accept"`. The other audit lines: [Security guide](SECURITY_GUIDE.md#audit-log).
+With `--audit-log`, every question and answer gets a `confirmation` line: the point, the tool, the outcome (`asked`, `accepted`, `declined`, `changed`, `replayed`, `unsolicited_answer`, `invalid_answer`, `unsupported_client`, `script_call`, `no_approver`), and `elapsed_ms`, how long the answer took. An answer faster than a person also has `no_dialog: true`, and a refused yes `client_answer: "accept"`. An accepted answer says who approved it: `approved_by: "user"` for a person, `"launch"` under `--client-approves` ([Scripted clients](#scripted-clients)). The other audit lines: [Security guide](SECURITY_GUIDE.md#audit-log).
+
+## Scripted clients
+
+This section is for programs, not for chat clients. A reviewed script that a person starts, naming the system and the change, cannot save otherwise: it answers the save question itself, at once, and such a yes is refused as no person's. Started with `--client-approves save`, the server takes every yes to a save question as the approval of the program that started it:
+
+- The question is still asked, and the script has to answer it. A no still counts.
+- Every yes to a save counts as the launcher's, a slow one too: with the option on, the server cannot tell a person's yes from the program's. The result carries `confirmed_by_launch: true` instead of `confirmed_by_user: true`, and the audit line `approved_by: "launch"`. It never carries both: when a person approved a confirmation point of the same call, the save is still marked as the launcher's only.
+- Only `save` can be named. Confirmation points, the session picker of `attach` and the question that turns a point off still need a person.
+- `save` means every save question ([What asks](#what-asks)), so the option also approves the answer to a popup whose question the server cannot read. That can be the standard "Save ... first?" popup (seen on SAP GUI 8.10), and such an answer may save, delete or discard data: the script has to know which popup it answers.
+- Over stdio only: the server refuses to start with `--transport http` or with `--code-mode`. It logs a WARNING at start-up that names the option and its points, and the `settings` line of the audit log lists them under `client_approves`.
+- The option is set on the command line only; no tool can set or clear it.
+
+Never put it into a chat client's configuration: there the client would approve every save without you.
+
+Two things to know when writing the client with the MCP Python SDK's `mcp.ClientSession` (mcp 2.3):
+
+- `initialize()` stays on the handshake protocol (2025-11-25), where the SDK calls your `elicitation_callback` inside `call_tool`. On 2026-07-28 (`discover()`), `ClientSession` does not run the `input_required` loop for you: call the tool with `allow_input_required=True`, answer each request through `dispatch_input_request`, and call again with `input_responses` and `request_state`.
+- `stdio_client` passes only a short default environment to the server, so `MCP_SAP_GUI_*` settings go in `StdioServerParameters(env=...)`:
+
+```python
+StdioServerParameters(
+    command="uvx",
+    args=["mcp-sap-gui", "--client-approves", "save", "--audit-log", "audit.jsonl"],
+    env={"MCP_SAP_GUI_STRICT_ERRORS": "1"},
+)
+```
 
 ## Known gaps
 

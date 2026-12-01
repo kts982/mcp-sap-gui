@@ -9,7 +9,7 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | Safeguard | What it does | Set with |
 |---|---|---|
 | [Transaction policy](#transaction-policy) | Which transactions the assistant may start | `--policy-preset`, `--policy-file` |
-| [Confirmations](CONFIRMATIONS.md) | Saves always wait for your yes; confirmation points add more | `--confirm`, or in the chat |
+| [Confirmations](CONFIRMATIONS.md) | Saves always wait for your yes, unless a script started the server with `--client-approves save` ([Scripted clients](CONFIRMATIONS.md#scripted-clients)); confirmation points add more | `--confirm`, or in the chat |
 | [Read-only mode](CONFIGURATION.md#options) | Refuses every tool that can change something | `--read-only` |
 | [Profiles](CONFIGURATION.md#profiles) | Which tools the assistant sees at all | `--profile` |
 | [Audit log](#audit-log) | Every call, question and answer as JSON lines | `--audit-log` |
@@ -40,7 +40,7 @@ How the policy holds:
 - Matching ignores case and handles the `/n`, `/o` and `/*` prefixes and spaces.
 - Writing a blocked transaction into the command field, or into a field that works as one (`txtOK_CODE` and similar), is blocked as well, with a prefix (`/nF-02`) and without one (`F-02`): on the SAP Easy Access screen a code without a prefix starts the transaction.
 - In the command field a value without a prefix counts as a code when it starts with a letter, a digit or `_`. A value that starts with another character (`%PC`, `&ALL`) is a function code and is not checked. With `--policy-preset strict` a function code such as `BACK` or `P+` therefore needs an `allow` entry before it can be typed there.
-- The older `--allowed-transactions T1 T2 ...` restricts on top of the policy.
+- The older `--allowed-transactions T1 T2 ...` restricts on top of the policy: only the listed codes may start, and only when the policy permits them too. It takes exact codes. A pattern (`SU*`) stops the server at startup; patterns go in the `allow` list of a policy file, with `--policy-preset strict`. Given without a code, it refuses every transaction.
 
 It is a guardrail against an assistant's mistakes, not a security boundary: a blocked transaction can often be reached another way, through a menu path or a screen you left open. The SAP user's authorizations are the boundary.
 
@@ -50,18 +50,19 @@ It is a guardrail against an assistant's mistakes, not a security boundary: a bl
 
 | `event` | When | Fields |
 |---|---|---|
-| `policy` | At startup | `preset`, `source`, `block`, `allow`, `file_sha256` (when a policy file was read) |
+| `settings` | At startup, as the first line | `ts` (the start time; the `policy` and `object_tree` lines of the same start carry the same value), `version` (the server's), and the options as they apply to this run: `read_only`, `profile`, `confirm`, `client_approves`, `code_mode`, `strict_errors`, `detach_on_exit`, `transport`; with `--transport http` also `host`, `port`, `allowed_hosts`, `allowed_origins`. A setting that is off is written as `false` or `[]`, and a value an environment variable set counts (`strict_errors`) |
+| `policy` | At startup | `ts`, `preset`, `source`, `block`, `allow`, `file_sha256` (when a policy file was read), `allowed_transactions` (when `--allowed-transactions` was given) |
 | `tool_call` | Every tool call | `ts`, `tool`, `args`, `status` (`ok`, `error`, or `input_required` when the call asks you a question on MCP 2026-07-28), `duration_ms`, `error` and `error_msg` on a failure, `sap` (the system, client and user the chat is attached to), `protocol` (the MCP protocol version), `mcp_client` (the client's name and version as it reports them) |
-| `confirmation` | Every question and answer | `point`, `tool`, `outcome`, `elapsed_ms`, `no_dialog`, `client_answer`: see [Confirmations](CONFIRMATIONS.md#in-the-audit-log) |
+| `confirmation` | Every question and answer | `point`, `tool`, `outcome`, `elapsed_ms`, `no_dialog`, `client_answer`, `approved_by`: see [Confirmations](CONFIRMATIONS.md#in-the-audit-log) |
 | `attach` | The chat is attached to an SAP session | `system`, `client`, `user`, `session`, `chosen_by` (`named`, `dialog` or `index`) |
-| `object_tree` | At startup, when one-call reads are switched off somewhere | the switched-off call sites and the trace file |
+| `object_tree` | At startup, when one-call reads are switched off somewhere | `ts`, the switched-off call sites and the trace file |
 
 ## Recommended setup
 
 - **Test and trial systems first.** Run against production only when your organisation has decided to, with the controls below.
 - **A dedicated SAP user with minimal authorizations** for the work at hand.
 - **Scripting per user, not for everyone:** `sapgui/user_scripting_per_user` with the `S_SCR` authorization limits scripting to named users ([Preparing SAP](SAP_SETUP.md#where-scripting-is-restricted)).
-- **`--read-only`** for looking things up, and an allowlist (`--policy-preset strict` with a policy file) for repeated automation.
+- **`--read-only`** when the assistant is to change nothing and read only the screens you open; an allowlist (`--policy-preset strict` with a policy file) when it should look things up on its own, and for repeated automation.
 - **`--audit-log`** on the server, together with SAP's own logging.
 - **A client that shows the confirmation questions** ([Clients](CLIENTS.md)), so that saves need your yes.
 - **Never make the HTTP transport reachable for users or machines you do not trust.** stdio, the default, has no network surface.

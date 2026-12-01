@@ -17,7 +17,8 @@
 
 ## A save or another change is refused
 
-- **"does not support elicitation"** or **"answered ... without showing a dialog"**: your client cannot show the server's confirmation questions, so nothing that needs one can be approved there. Use a client that shows them: [Clients](CLIENTS.md).
+- **"the user could not be asked"** or **"answered ... without showing a dialog"**: your client cannot show the server's confirmation questions, so nothing that needs one can be approved there. What the assistant entered is still on the screen: press Save in SAP GUI yourself, or use a client that shows the questions: [Confirmations](CONFIRMATIONS.md#clients-that-cannot-show-the-questions), [Clients](CLIENTS.md).
+- **"was called from a script"**: with `--code-mode` on MCP 2026-07-28 a script cannot ask you. The assistant has to call the tool directly.
 - **"declined by user"**: you, or the client, answered no. Nothing was done.
 - **"changed before the answer arrived"**: the SAP screen or popup changed while the question was open. Ask again.
 - **The client gives up while the question is still open** (Codex, after 60 seconds by default): raise the client's tool timeout, see [Clients](CLIENTS.md#codex-cli).

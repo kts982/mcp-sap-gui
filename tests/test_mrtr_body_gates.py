@@ -215,8 +215,47 @@ async def test_popup_answer_counts_only_for_the_popup_shown(default_config):
             _, done = await _rounds(
                 client.session, "sap_handle_popup", {"action": "confirm"}, YES,
             )
-    assert done.structured_content["status"] == "cancelled"
-    assert "changed before the answer arrived" in done.structured_content["error"]
+    sc = done.structured_content
+    assert (sc["status"], sc["action"]) == ("cancelled", "changed")
+    assert "changed before the answer arrived" in sc["error"]
+    # The person said yes: the refusal must not read as their decline, which
+    # the server instructions tell an agent not to retry.
+    assert "declined" not in sc["error"]
+    assert "did not confirm" not in sc["reason"]
+    # The read is of the popup that is open now.
+    assert sc["texts"] == ["Delete the object?"]
+    controller.apply_popup_plan.assert_not_called()
+
+
+async def test_popup_button_press_counts_only_for_the_popup_shown(default_config):
+    controller = MagicMock(Busy=False)
+    plans = iter([_popup_plan(["Save changes?"]), _popup_plan(["Delete the object?"])])
+    controller.plan_popup_button.side_effect = lambda button_id: next(plans)
+    with patch.multiple(server, _ctrl=MagicMock(return_value=controller), _com=_inline):
+        async with Client(server.mcp, elicitation_handler=_accept) as client:
+            _, done = await _rounds(
+                client.session, "sap_press_button",
+                {"button_id": "wnd[1]/usr/btnSPOP-OPTION1"}, YES,
+            )
+    sc = done.structured_content
+    assert (sc["status"], sc["action"]) == ("cancelled", "changed")
+    assert sc["error"].startswith("Popup button not pressed.")
+    assert "declined" not in sc["error"]
+    controller.press_button.assert_not_called()
+
+
+async def test_declined_popup_answer_over_mrtr_still_reads_as_declined(default_config):
+    controller = MagicMock(Busy=False)
+    controller.plan_popup_action.side_effect = (
+        lambda action, button_text: _popup_plan(["Save changes?"]))
+    with patch.multiple(server, _ctrl=MagicMock(return_value=controller), _com=_inline):
+        async with Client(server.mcp, elicitation_handler=_accept) as client:
+            _, done = await _rounds(
+                client.session, "sap_handle_popup", {"action": "confirm"}, NO,
+            )
+    sc = done.structured_content
+    assert (sc["status"], sc["action"]) == ("cancelled", "none")
+    assert sc["error"].startswith("Popup answer declined by user (decline).")
     controller.apply_popup_plan.assert_not_called()
 
 

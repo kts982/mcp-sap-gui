@@ -33,7 +33,7 @@ A confirmation point is a category of write operations that waits for the user's
 
 Activate points per session with `sap_set_confirmation_points`, or for every session with `--confirm POINT [POINT ...]`. Adding a point is silent; removing a session point asks the user first and a declined removal keeps it. Points set by `--confirm` and the `save` point can never be removed.
 
-An accepted call's result carries `confirmed_by_user: true`, so the agent, which never sees the prompt, can tell an approved write from an ungated one. Declining returns an error and nothing is executed. Clients without elicitation support fail closed: the gated call errors rather than running unconfirmed, and a point activated there cannot be removed again. Which clients show the questions, the rules for answers that come too fast or after the screen changed, and the audit outcomes: [Confirmations](CONFIRMATIONS.md).
+An accepted call's result carries `confirmed_by_user: true`, so the agent, which never sees the prompt, can tell an approved write from an ungated one. A save that a script approved under `--client-approves save` carries `confirmed_by_launch: true` instead ([Scripted clients](CONFIRMATIONS.md#scripted-clients)). Declining returns an error and nothing is executed. Clients without elicitation support fail closed: the gated call errors rather than running unconfirmed, and a point activated there cannot be removed again. Which clients show the questions, the rules for answers that come too fast or after the screen changed, and the audit outcomes: [Confirmations](CONFIRMATIONS.md).
 
 Points are scoped to the MCP session, not the SAP connection: they survive `sap_disconnect` and a later reconnect.
 
@@ -47,8 +47,8 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 
 | Tool | Description |
 |------|-------------|
-| `sap_connect` | Connect to an SAP system by SAP Logon entry name. Credentials resolved from `.env` file — passwords never appear in MCP |
-| `sap_connect_existing` | Attach to an already open SAP session (SAP Logon or SAP Business Client), by `connection_index` / `session_index` or by `system` (`DEV` or `DEV/100`) when the user named it: one open session on it is attached, several or none return an error listing what is open. The response says how the session was chosen (`chosen_by`), and the audit log records an `attach` event |
+| `sap_connect` | Connect to an SAP system by SAP Logon entry name. Credentials resolved from `.env` file — passwords never appear in MCP. The response carries `client_declared_dialogs`, as `sap_connect_existing` does |
+| `sap_connect_existing` | Attach to an already open SAP session (SAP Logon or SAP Business Client), by `connection_index` / `session_index` or by `system` (`DEV` or `DEV/100`) when the user named it: one open session on it is attached, several or none return an error listing what is open. The response says how the session was chosen (`chosen_by`) and whether the client declared that it can show the server's questions (`client_declared_dialogs`; `false` comes with `client_dialogs_note`, which tells the agent to tell the user at once that a save will be refused here), and the audit log records an `attach` event |
 | `sap_list_connections` | List all currently open SAP connections and sessions, incl. SAP Business Client; reports `host` and `scripting_disabled`, and per session its system, client, user, transaction, `session_number` and window `title` |
 | `sap_get_session_info` | Get current session metadata like system, client, user, transaction, and screen, plus the SAP GUI release (`sap_gui_version`, e.g. `8.10 PL0`) and whether the server allows only read-only scripting (`scripting_read_only`) |
 | `sap_disconnect` | Disconnect from the current SAP session. Closes only the sessions this server opened (the `sap_connect` session and `/o` windows opened from it); attached sessions are left open |

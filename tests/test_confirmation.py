@@ -336,10 +336,13 @@ class TestConfirmationPointTool:
             side_effect=mcp_error(INVALID_REQUEST, "Elicitation not supported")
         )
 
-        with pytest.raises(ValueError, match="does not support elicitation") as exc:
+        with pytest.raises(ValueError, match="could not be asked") as exc:
             await srv.sap_set_confirmation_points([], ctx)
 
-        assert "The points stay on." in str(exc.value)
+        assert "The points stay on: field_writes." in str(exc.value)
+        assert "cannot show the server's question" in str(exc.value)
+        # The client's own words are for the server log, not for the agent.
+        assert "Elicitation not supported" not in str(exc.value)
         assert srv._session_mgr.get_confirmation_points(
             srv._session_key(ctx)
         ) == {"field_writes"}
@@ -805,12 +808,13 @@ class TestFailClosed:
                 )
 
         assert result.is_error
-        assert "does not support elicitation" in _text(result)
+        assert "the user could not be asked" in _text(result)
+        assert "This client cannot show the server's question" in _text(result)
         # Live (Claude desktop Chat, Cowork): what to tell the user, and that
         # turning the point off is no way out.
         assert "Nothing was executed" in _text(result)
         assert "cannot be turned off here either" in _text(result)
-        assert "use a client that shows MCP confirmation dialogs" in _text(result)
+        assert _confirm_mod.NO_DIALOG_DOCS in _text(result)
         controller.set_field.assert_not_called()
 
     async def test_save_gate_still_fails_closed(self, srv):
@@ -825,9 +829,9 @@ class TestFailClosed:
                 )
 
         assert result.is_error
-        assert "does not support elicitation" in _text(result)
+        assert "Save not sent: the user could not be asked" in _text(result)
         assert "Nothing was sent to SAP" in _text(result)
-        assert "use a client that shows MCP confirmation dialogs" in _text(result)
+        assert "the user can press Save in SAP GUI" in _text(result)
         controller.send_vkey.assert_not_called()
 
 
@@ -966,6 +970,7 @@ class TestConfirmationAudit:
             "tool": "sap_set_field",
             "outcome": "accepted",
             "elapsed_ms": events[0]["elapsed_ms"],
+            "approved_by": "user",
         }]
         assert isinstance(events[0]["elapsed_ms"], float)
 
@@ -1189,3 +1194,170 @@ class TestReadOnlyScripting:
                 )
 
         controller.set_field.assert_called_once()
+
+
+# ===========================================================================
+# A tool the server would not run is never asked about
+# ===========================================================================
+
+
+def _small_gated_server():
+    """A small server with the production gate and tools named like ours.
+
+    Hiding tools on ``srv.mcp`` itself would stay in place for the tests that
+    follow, so the profile is applied to a server of its own.
+    """
+    from fastmcp import FastMCP
+
+    small = FastMCP("gate-test")
+    small.add_middleware(_confirm_mod.ConfirmationMiddleware(
+        active_points=_server_mod.active_confirmation_points,
+        precheck=_server_mod.precheck_before_confirmation,
+    ))
+    ran: list[str] = []
+
+    @small.tool(tags={"write"})
+    async def sap_set_field(field_id: str, value: str) -> dict:
+        """Write-tagged, as in the real server."""
+        ran.append(field_id)
+        return {"status": "ok"}
+
+    @small.tool(tags={"read"})
+    async def sap_read_field(field_id: str) -> dict:
+        """Read-tagged."""
+        return {"value": "A"}
+
+    return small, ran
+
+
+async def _answer(server, floor, tool, args, srv, **config):
+    """Call *tool* and return (error text, questions shown)."""
+    srv.config = srv.ServerConfig(confirmation_floor=floor, **config)
+    elicitor = _Elicitor("accept")
+    async with Client(server, elicitation_handler=elicitor.handler) as client:
+        try:
+            result = await client.call_tool(tool, args, raise_on_error=False)
+            text = _text(result) if result.is_error else ""
+        except Exception as exc:  # an unknown tool may be a protocol error
+            text = str(exc)
+    return text, elicitor.messages
+
+
+class TestHiddenToolIsRefusedBeforeAnyQuestion:
+    """``--profile exploration`` hides the write tools. A call to one used to
+    be asked about first and answered "Unknown tool" afterwards, when a
+    confirmation point covered it. The refusal comes first now, in the same
+    words as without the point."""
+
+    ARGS = {"field_id": "wnd[0]/usr/txtX", "value": "1"}
+
+    async def test_a_hidden_tool_is_refused_without_a_question(self, srv):
+        server, ran = _small_gated_server()
+        server.disable(tags={"write"})
+
+        ungated, _ = await _answer(server, [], "sap_set_field", self.ARGS, srv)
+        gated, asked = await _answer(
+            server, ["field_writes"], "sap_set_field", self.ARGS, srv)
+
+        assert "Unknown tool" in ungated and "sap_set_field" in ungated
+        assert gated == ungated
+        assert asked == []
+        assert ran == []
+
+    async def test_read_only_does_not_change_the_words(self, srv):
+        server, _ = _small_gated_server()
+        server.disable(tags={"write"})
+
+        ungated, _ = await _answer(
+            server, [], "sap_set_field", self.ARGS, srv, read_only=True)
+        gated, asked = await _answer(
+            server, ["field_writes"], "sap_set_field", self.ARGS, srv, read_only=True)
+
+        assert "Unknown tool" in gated and gated == ungated
+        assert asked == []
+
+    async def test_a_name_no_tool_has_is_refused_without_a_question(self, srv):
+        server, _ = _small_gated_server()
+
+        ungated, _ = await _answer(server, [], "sap_no_such_tool", {"value": "x"}, srv)
+        gated, asked = await _answer(
+            server, ["all_writes"], "sap_no_such_tool", {"value": "x"}, srv)
+
+        assert "Unknown tool" in gated and gated == ungated
+        assert asked == []
+
+    async def test_a_visible_tool_is_still_asked_about(self, srv):
+        server, ran = _small_gated_server()
+
+        text, asked = await _answer(
+            server, ["field_writes"], "sap_set_field", self.ARGS, srv)
+
+        assert text == ""
+        assert len(asked) == 1 and "field_writes" in asked[0]
+        assert ran == ["wnd[0]/usr/txtX"]
+
+    async def test_the_gate_raises_what_the_server_raises(self, srv):
+        """Over MCP, FastMCP words every NotFoundError itself, so the tests
+        above would pass whatever text the gate used. In process nothing
+        rewrites it: type and text have to be the server's own."""
+        from fastmcp.exceptions import NotFoundError
+
+        server, _ = _small_gated_server()
+        server.disable(tags={"write"})
+
+        async def raised(floor):
+            srv.config = srv.ServerConfig(confirmation_floor=floor)
+            with pytest.raises(NotFoundError) as caught:
+                await server.call_tool("sap_set_field", self.ARGS)
+            return str(caught.value)
+
+        assert await raised(["field_writes"]) == await raised([])
+        assert await raised(["field_writes"]) == "Unknown tool: 'sap_set_field'"
+
+    async def test_a_tool_called_by_its_hashed_name_is_asked_about_and_runs(self, srv):
+        """A tool an MCP App may call is also reachable under a hashed name,
+        which the lookup by name does not find. It is a tool the server runs,
+        so the gate asks about it; without the second lookup it would be
+        refused as unknown."""
+        from fastmcp import FastMCP
+        from fastmcp.apps.app import FastMCPApp
+        from fastmcp.server.providers.addressing import hashed_backend_name
+
+        server = FastMCP("gate-test")
+        server.add_middleware(_confirm_mod.ConfirmationMiddleware(
+            active_points=_server_mod.active_confirmation_points,
+            precheck=_server_mod.precheck_before_confirmation,
+        ))
+        ran: list[str] = []
+        panel = FastMCPApp("panel")
+
+        @panel.tool()
+        async def sap_set_field(field_id: str, value: str) -> dict:
+            """Write tool of an app."""
+            ran.append(field_id)
+            return {"status": "ok"}
+
+        server.add_provider(panel)
+        hashed = hashed_backend_name("panel", "sap_set_field")
+
+        text, asked = await _answer(server, ["field_writes"], hashed, self.ARGS, srv)
+
+        assert text == ""
+        assert len(asked) == 1 and "field_writes" in asked[0]
+        assert ran == ["wnd[0]/usr/txtX"]
+
+        unknown = hashed.replace("sap_set_field", "sap_no_such_tool")
+        text, asked = await _answer(server, ["all_writes"], unknown, self.ARGS, srv)
+
+        assert "Unknown tool" in text and asked == []
+
+    async def test_a_visible_tool_is_still_asked_about_under_all_writes(self, srv):
+        server, ran = _small_gated_server()
+        server.disable(tags={"read"})  # hides the other tool, not this one
+
+        text, asked = await _answer(
+            server, ["all_writes"], "sap_set_field", self.ARGS, srv)
+
+        assert text == ""
+        assert len(asked) == 1 and "all_writes" in asked[0]
+        assert ran == ["wnd[0]/usr/txtX"]

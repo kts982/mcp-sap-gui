@@ -24,12 +24,13 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
 from dotenv import load_dotenv
 from fastmcp import Context, FastMCP
 from fastmcp.apps import UI_EXTENSION_ID
-from fastmcp.exceptions import McpError, ToolError
+from fastmcp.exceptions import ToolError
 from fastmcp.server.lifespan import lifespan
 from fastmcp.tools import ToolResult
 from mcp.types import ImageContent, TextContent
@@ -39,14 +40,23 @@ from pydantic import BaseModel, ConfigDict
 from . import __version__
 from .audit import AuditMiddleware
 from .confirmation import (
+    APPROVERS,
     ATTACH_POINT,
-    NO_DIALOGS_NOTE,
+    CANNOT_ASK,
+    LAUNCH_APPROVABLE_POINTS,
+    NO_DIALOG_DOCS,
+    REMEDY_ATTACH,
+    REMEDY_POPUP,
+    REMEDY_RELAX,
+    REMEDY_SAVE,
     SAVE_POINT,
     SETTABLE_POINTS,
     Ask,
     ConfirmationMiddleware,
     ask_user,
     build_relax_prompt,
+    client_declared_dialogs,
+    confirmed_key,
     effective_points,
     is_modern,
     is_save_button,
@@ -224,6 +234,10 @@ class ServerConfig:
     # Server-level confirmation points (--confirm). Always active, never
     # removable by sap_set_confirmation_points.
     confirmation_floor: List[str] = field(default_factory=list)
+    # --client-approves: points whose every yes counts as the launching
+    # program's (a reviewed script), not a person's. Command line only: no
+    # tool sets or clears it.
+    client_approves: List[str] = field(default_factory=list)
     # --detach-on-exit: server shutdown never closes a session, not even one
     # this server opened with sap_connect.
     detach_on_exit: bool = False
@@ -262,6 +276,13 @@ class ServerConfig:
                 f"Valid points: {', '.join(SETTABLE_POINTS)}"
             )
         self.confirmation_floor = sorted(set(self.confirmation_floor))
+        unknown = sorted(set(self.client_approves) - set(LAUNCH_APPROVABLE_POINTS))
+        if unknown:
+            raise ValueError(
+                f"--client-approves: unknown point(s) {', '.join(unknown)}. "
+                f"Valid points: {', '.join(LAUNCH_APPROVABLE_POINTS)}"
+            )
+        self.client_approves = sorted(set(self.client_approves))
         # Validated here: an unrecognised profile must not silently degrade
         # into "no restriction at all".
         if self.profile not in _PROFILES:
@@ -829,6 +850,8 @@ def precheck_before_confirmation(tool_name: str, args,
 mcp.add_middleware(ConfirmationMiddleware(
     active_points=active_confirmation_points,
     precheck=precheck_before_confirmation,
+    # Read at call time: main() rebinds config.
+    launch_points=lambda: config.client_approves,
 ))
 
 
@@ -996,32 +1019,27 @@ _SAVE_KEYS = {"F11", "Save"}
 async def _elicit_save(ctx: Context, message: str,
                        tool: str = "sap_send_key",
                        shown: object = None,
-                       title: str = "Yes, save") -> tuple[str, str] | Ask | None:
-    """Ask the user to confirm a save. *title* labels the yes box.
+                       title: str = "Yes, save",
+                       remedy: str = REMEDY_SAVE) -> tuple[str, str] | Ask | str:
+    """Ask the user to confirm a save. *title* labels the yes box, and
+    *remedy* says what the user can do when no person saw the question.
 
-    Returns ``None`` if a person accepted (caller should proceed), an
-    ``Ask`` to return on MCP 2026-07-28, else the action (``decline`` /
-    ``cancel`` / ``changed``) and a note that is empty unless the client
-    answered without showing a dialog (confirmation.ask_user).
-    Raises ``ValueError`` if the client does not support elicitation.
+    Returns who approved (``user``, or ``launch`` under
+    ``--client-approves save``) if the save may go ahead, an ``Ask`` to
+    return on MCP 2026-07-28, else the action (``decline`` / ``cancel`` /
+    ``changed``, or ``CANNOT_ASK`` where no question could be asked) and a
+    note that is empty when a person answered (confirmation.ask_user).
     """
-    try:
-        # Shown as a checkbox (CLI): tick it and Accept to save.
-        answer = await ask_user(ctx, points=SAVE_POINT, tool=tool,
-                                message=message, response_title=title,
-                                gate="save", can_ask=True, shown=shown)
-    except McpError as exc:
-        log_confirmation_event(SAVE_POINT, tool, "unsupported_client")
-        raise ValueError(
-            f"Save action requires confirmation but the client does not "
-            f"support elicitation ({exc}). Nothing was sent to SAP."
-            f"{NO_DIALOGS_NOTE}"
-        ) from exc
-
+    # Shown as a checkbox (CLI): tick it and Accept to save.
+    answer = await ask_user(ctx, points=SAVE_POINT, tool=tool,
+                            message=message, response_title=title,
+                            gate="save", can_ask=True, shown=shown,
+                            launch_points=config.client_approves,
+                            remedy=remedy)
     if isinstance(answer, Ask):
         return answer
     if answer.yes:
-        return None  # proceed
+        return answer.approved_by  # proceed
     return answer.action, answer.note
 
 
@@ -1041,14 +1059,15 @@ def _where(target: object) -> str:
 
 async def _confirm_save(ctx: Context, what: str, target: object = None, *,
                         tool: str = "sap_send_key",
-                        subject: dict | None = None) -> dict | Ask | None:
+                        subject: dict | None = None) -> dict | Ask | str:
     """Ask the user before a save; *what* says what is about to be sent and
     *target* (``save_target``) where.
 
-    Returns ``None`` if the user accepted (caller should proceed), an
-    ``Ask`` to return on MCP 2026-07-28, or a cancellation dict that
+    Returns who approved (``user`` or ``launch``) if the save may go ahead,
+    an ``Ask`` to return on MCP 2026-07-28, or a cancellation dict that
     carries *subject* (the key or button).
-    Raises ``ValueError`` if the client does not support elicitation.
+    Raises ``ValueError`` where the user could not be asked (a client that
+    cannot show the question, a call from a script): an error, not a decline.
     """
     where = _where(target)
     declined = await _elicit_save(ctx, (
@@ -1057,9 +1076,14 @@ async def _confirm_save(ctx: Context, what: str, target: object = None, *,
         + (f" It goes to {where}." if where else "")
         + " Do you want to proceed?"
     ), tool, shown=target)
-    if declined is None or isinstance(declined, Ask):
+    if isinstance(declined, (str, Ask)):
         return declined
     action, note = declined
+    if action == CANNOT_ASK:
+        raise ValueError(
+            "Save not sent: the user could not be asked. Nothing was sent to "
+            f"SAP.{note}"
+        )
     if action == "changed":
         # MCP 2026-07-28: the answer round found another screen. The person
         # may well have said yes: it is not a decline.
@@ -1081,6 +1105,29 @@ async def _confirm_save(ctx: Context, what: str, target: object = None, *,
     }
 
 
+def _no_approver(subject: dict, tool: str, *, popup: bool = False) -> dict:
+    """The refusal when a yes names no known approver (``APPROVERS``): a
+    save or a save-shaped popup press goes ahead only for a person's yes or,
+    under ``--client-approves save``, the launcher's. Every other value is
+    refused, an empty ``approved_by`` included.
+
+    ask_user has already logged the yes as accepted, so the refusal gets its
+    own audit line. *popup* words it for a button press on a popup.
+    """
+    log_confirmation_event(SAVE_POINT, tool, "no_approver")
+    return {
+        "status": "cancelled",
+        "action": "no_approver",
+        **subject,
+        "reason": "The approval named no approver",
+        "error": (
+            "Popup button not pressed: the approval named no approver. "
+            "Nothing was pressed." if popup else
+            "Save not sent: the approval named no approver. Nothing was sent."
+        ),
+    }
+
+
 def _save_target_changed(subject: dict, asked: object, now: object) -> dict:
     """The refusal when the screen changed between the approval and the save."""
     changed = ([k for k in asked if asked.get(k) != now.get(k)]
@@ -1093,7 +1140,7 @@ def _save_target_changed(subject: dict, asked: object, now: object) -> dict:
         "changed": changed,
         "reason": "The SAP screen changed after the save was approved",
         "error": (
-            "Save not sent: the SAP screen changed after the user approved it"
+            "Save not sent: the SAP screen changed after the save was approved"
             + (f" (now {where})" if where else "")
             + ". Nothing was sent. Read the screen again and repeat the call "
             "if the save is still wanted."
@@ -1114,11 +1161,11 @@ async def _gated_save(ctx: Context, c, *, tool: str, what: str,
     (``ask_user``'s ``shown``).
     """
     target = await _com(c.save_target)
-    cancellation = await _confirm_save(ctx, what, target, tool=tool, subject=subject)
-    if isinstance(cancellation, Ask):
-        return cancellation.result
-    if cancellation is not None:
-        return cancellation
+    approved = await _confirm_save(ctx, what, target, tool=tool, subject=subject)
+    if isinstance(approved, Ask):
+        return approved.result
+    if approved not in APPROVERS:  # only a known approver sends the save
+        return approved if isinstance(approved, dict) else _no_approver(subject, tool)
 
     def recheck_and_send():
         now = c.save_target()
@@ -1130,7 +1177,7 @@ async def _gated_save(ctx: Context, c, *, tool: str, what: str,
     if result is None:
         log_confirmation_event(SAVE_POINT, tool, "changed")
         return _save_target_changed(subject, target, now)
-    result["confirmed_by_user"] = True
+    result[confirmed_key(approved)] = True
     return result
 
 
@@ -1149,13 +1196,14 @@ def _popup_shown(plan: dict) -> dict:
 
 
 async def _confirm_popup_save(ctx: Context, plan: dict,
-                              tool: str = "sap_handle_popup") -> dict | Ask | None:
+                              tool: str = "sap_handle_popup") -> dict | Ask | str:
     """The Save key's confirmation, for a press on a save-shaped popup or
     an answer to a popup question the tool cannot read.
 
-    Returns ``None`` if the user accepted, an ``Ask`` to return on MCP
-    2026-07-28, else the popup read with ``status: cancelled`` (nothing was
-    pressed).
+    Returns who approved (``user`` or ``launch``) if the press may go
+    ahead, an ``Ask`` to return on MCP 2026-07-28, else the popup read with
+    ``status: cancelled`` (nothing was pressed).
+    Raises ``ValueError`` where the user could not be asked.
     """
     popup = plan["popup"]
     btn = plan.get("button") or {}
@@ -1178,10 +1226,29 @@ async def _confirm_popup_save(ctx: Context, plan: dict,
         )
     # The box names the button: "Yes, save" would be wrong for No.
     declined = await _elicit_save(ctx, message, tool, shown=_popup_shown(plan),
-                                  title=f"Yes, press '{label[:40]}'")
-    if declined is None or isinstance(declined, Ask):
+                                  title=f"Yes, press '{label[:40]}'",
+                                  remedy=REMEDY_POPUP)
+    if isinstance(declined, (str, Ask)):
         return declined
     action, note = declined
+    if action == CANNOT_ASK:
+        raise ValueError(
+            "Popup button not pressed: the user could not be asked. Nothing "
+            f"was pressed.{note}"
+        )
+    if action == "changed":
+        # MCP 2026-07-28: the answer round found another popup, or another
+        # text or button on it. The person may well have said yes: it is not
+        # a decline (as in _confirm_save), which the instructions tell agents
+        # to stop on. The read is of the popup that is open now.
+        popup.update({
+            "status": "cancelled",
+            "action": "changed",
+            "button": label,
+            "reason": "The popup changed before the answer arrived",
+            "error": f"Popup button not pressed.{note}",
+        })
+        return popup
     # The popup is still open and unchanged: keep its buttons for the next
     # step (e.g. press "No").
     what = "the answer" if plan.get("unread_question") else "save"
@@ -1230,7 +1297,8 @@ async def sap_connect(
     kwargs["password"] = os.environ.get("SAP_PASSWORD") or None
     # Strip None values so controller uses its own defaults
     kwargs = {k: v for k, v in kwargs.items() if v is not None}
-    return _to_dict(await _com(lambda: c.connect(**kwargs)))
+    info = _to_dict(await _com(lambda: c.connect(**kwargs)))
+    return {**info, **_dialog_notice(ctx)}
 
 
 # "DEV(2)/100 " in front of a window title: the system, session number and
@@ -1238,6 +1306,33 @@ async def sap_connect(
 _TITLE_PREFIX_RE = re.compile(r"^\S+\(\d+\)/\d+\s+")
 _SYSTEM_ID_RE = re.compile(r"^[A-Z0-9]{3}$")
 _CLIENT_RE = re.compile(r"^\d{3}$")
+
+
+def _dialog_notice(ctx: Context) -> dict:
+    """For the result of an attach: what this client declared about the
+    server's questions, so that the user hears at the start, not at the last
+    step of a task, that a save will be refused here.
+
+    Nothing when the connection does not say. A client can declare the
+    capability and still answer without showing anything (the Claude desktop
+    app's Code tab did), so ``True`` is reported as what was declared, with
+    no promise; only ``False`` carries a note.
+    """
+    declared = client_declared_dialogs(ctx)
+    if declared is None:
+        return {}
+    if declared:
+        return {"client_declared_dialogs": True}
+    return {
+        "client_declared_dialogs": False,
+        "client_dialogs_note": (
+            "This client did not declare that it can show the server's "
+            "questions. A save (F11, the Save button, a popup answer that may "
+            "save) will be refused here, and so will a call at a confirmation "
+            "point. Entries stay on the screen, and the user can press Save "
+            f"in SAP GUI. Tell the user now. More: {NO_DIALOG_DOCS}"
+        ),
+    }
 
 
 def _parse_system(system: str) -> tuple[str, str | None]:
@@ -1298,8 +1393,8 @@ async def _pick_session(ctx: Context, candidates: list[dict],
     only if the sessions listed in the answer round are the ones shown.
 
     Raises ValueError when the user declines, gives an answer that is not
-    one of the sessions, or when the client cannot show the dialog (fail
-    closed: the agent asks in the chat instead).
+    one of the sessions, or could not be asked (fail closed: where the
+    client cannot show the dialog, the agent asks in the chat instead).
 
     The options go out as titled values (oneOf const/title): the user sees
     the label, the answer is the session's "connection/session" index pair.
@@ -1326,16 +1421,8 @@ async def _pick_session(ctx: Context, candidates: list[dict],
             message=message, response_type=options,
             response_title="SAP session", is_yes=is_option, is_valid=is_option,
             gate="attach", can_ask=True, shown=options,
+            remedy=REMEDY_ATTACH,
         )
-    except McpError as exc:
-        log_confirmation_event(ATTACH_POINT, "sap_connect_existing",
-                               "unsupported_client")
-        raise ValueError(
-            "The 'attach' confirmation point is on, but this client cannot "
-            "show the session picker. Ask the user in the chat which SAP "
-            "system to use, then call sap_connect_existing(system='SID') "
-            "(or system='SID/client')."
-        ) from exc
     except ToolError:  # an approval already used: ask_user logged it
         raise
     except Exception as exc:  # an answer the schema rejects (pydantic)
@@ -1344,6 +1431,11 @@ async def _pick_session(ctx: Context, candidates: list[dict],
         raise ValueError(_NOT_AN_OPTION) from exc
     if isinstance(answer, Ask):
         return answer
+    if answer.action == CANNOT_ASK:
+        raise ValueError(
+            "Nothing was attached: the 'attach' confirmation point is on and "
+            f"the user could not be asked.{answer.note}"
+        )
     if answer.action == "invalid":
         raise ValueError(_NOT_AN_OPTION)
     if answer.action == "changed":
@@ -1390,7 +1482,7 @@ async def sap_connect_existing(
         chosen = {"system": info.get("system_name"), "client": info.get("client"),
                   "user": info.get("user"), "id": session_id}
         log_attach_event(chosen, "index")
-        return {**info, "chosen_by": "index"}
+        return {**info, "chosen_by": "index", **_dialog_notice(ctx)}
 
     candidates = _attach_candidates(await _com(c.list_connections))
     chosen_by = "dialog"
@@ -1466,7 +1558,7 @@ async def sap_connect_existing(
             "call sap_connect_existing again."
         )
     log_attach_event(attached, chosen_by)
-    return {**info, "chosen_by": chosen_by}
+    return {**info, "chosen_by": chosen_by, **_dialog_notice(ctx)}
 
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
@@ -1663,11 +1755,13 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
     plan, result = await _com(plan_or_press)
     if result is not None:
         return result
-    cancellation = await _confirm_popup_save(ctx, plan, "sap_press_button")
-    if isinstance(cancellation, Ask):
-        return cancellation.result
-    if cancellation is not None:
-        return cancellation
+    approved = await _confirm_popup_save(ctx, plan, "sap_press_button")
+    if isinstance(approved, Ask):
+        return approved.result
+    if approved not in APPROVERS:  # only a known approver presses
+        return (approved if isinstance(approved, dict)
+                else _no_approver({"button_id": button_id}, "sap_press_button",
+                                  popup=True))
 
     def recheck_and_press():
         changed = c.popup_changed(plan["popup"])
@@ -1677,7 +1771,7 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
 
     result = await _com(recheck_and_press)
     if "error" not in result:
-        result["confirmed_by_user"] = True
+        result[confirmed_key(approved)] = True
     return result
 
 
@@ -2229,14 +2323,16 @@ async def sap_handle_popup(
     plan, result = await _com(plan_or_handle)
     if result is not None:
         return result
-    cancellation = await _confirm_popup_save(ctx, plan)
-    if isinstance(cancellation, Ask):
-        return cancellation.result
-    if cancellation is not None:
-        return cancellation
+    approved = await _confirm_popup_save(ctx, plan)
+    if isinstance(approved, Ask):
+        return approved.result
+    if approved not in APPROVERS:  # only a known approver presses
+        return (approved if isinstance(approved, dict)
+                else _no_approver({"button": (plan.get("button") or {}).get("text")},
+                                  "sap_handle_popup", popup=True))
     result = await _com(lambda: c.apply_popup_plan(plan, recheck=True))
     if result.get("action") != "error":
-        result["confirmed_by_user"] = True
+        result[confirmed_key(approved)] = True
     return result
 
 
@@ -2822,29 +2918,25 @@ async def sap_set_confirmation_points(
     note = ""
     changed = False
     if removals:
-        try:
-            answer = await ask_user(
-                ctx,
-                points=removals,
-                tool="sap_set_confirmation_points",
-                message=build_relax_prompt(removals),
-                response_title="Yes, turn it off",
-                gate="relax", can_ask=True, shown=removals,
-            )
-        except McpError as exc:
-            # Fail closed: the points stay active. Swallowing this would make
-            # an unsupported client the easiest way to disable the gate.
-            for point in removals:
-                log_confirmation_event(point, "sap_set_confirmation_points",
-                                       "unsupported_client")
-            raise ValueError(
-                f"Disabling a confirmation point requires confirmation but the "
-                f"client does not support elicitation ({exc}). The points stay "
-                f"on.{NO_DIALOGS_NOTE}"
-            ) from exc
-
+        answer = await ask_user(
+            ctx,
+            points=removals,
+            tool="sap_set_confirmation_points",
+            message=build_relax_prompt(removals),
+            response_title="Yes, turn it off",
+            gate="relax", can_ask=True, shown=removals,
+            remedy=REMEDY_RELAX,
+        )
         if isinstance(answer, Ask):
             return answer.result
+        if answer.action == CANNOT_ASK:
+            # Fail closed: the points stay active. Going on here would make
+            # a client that cannot ask the easiest way to disable the gate.
+            raise ValueError(
+                "Turning a confirmation point off asks the user, who could "
+                f"not be asked. The points stay on: {', '.join(removals)}."
+                f"{answer.note}"
+            )
         if not answer.yes:
             declined = removals
             note = answer.note
@@ -3032,6 +3124,37 @@ def _object_tree_settings() -> dict:
     return {"disabled_sites": sorted(disabled), "trace_file": trace_file}
 
 
+def _settings_event(args, config: "ServerConfig", ts: str) -> dict:
+    """What this run was started with, as the first line of the audit log.
+
+    The transaction policy and the GetObjectTree switch have their own events
+    (``policy``, ``object_tree``); this one holds the other settings that
+    decide what the assistant may do. The values are the ones that apply, not
+    the command line: ``strict_errors`` is true when the option or its
+    environment variable set it. The HTTP keys are written only for that
+    transport. ``ts`` is the start time, shared by the start-up lines.
+    """
+    event = {
+        "event": "settings",
+        "ts": ts,
+        "version": __version__,
+        "read_only": config.read_only,
+        "profile": config.profile,
+        "confirm": list(config.confirmation_floor),
+        "client_approves": list(config.client_approves),
+        "code_mode": bool(args.code_mode),
+        "strict_errors": config.strict_errors,
+        "detach_on_exit": config.detach_on_exit,
+        "transport": args.transport,
+    }
+    if args.transport == "http":
+        event["host"] = args.host
+        event["port"] = args.port
+        event["allowed_hosts"] = list(args.allowed_host)
+        event["allowed_origins"] = list(args.allowed_origin)
+    return event
+
+
 def http_guard_kwargs(allowed_hosts=(), allowed_origins=()) -> dict:
     """Host and Origin checks for the HTTP transport (DNS rebinding).
 
@@ -3102,6 +3225,17 @@ def main():
                              "operation categories in every session "
                              f"(choices: {', '.join(SETTABLE_POINTS)}). "
                              "Sessions can add points but never remove these")
+    parser.add_argument("--client-approves", nargs="+", metavar="POINT",
+                        choices=list(LAUNCH_APPROVABLE_POINTS), default=[],
+                        help="For a reviewed script that starts the server "
+                             "over stdio, never for a chat client: every yes "
+                             "the client gives to these points' questions "
+                             "counts as the launching program's approval "
+                             "(confirmed_by_launch), fast or slow. "
+                             "The question is still asked and a no still "
+                             "counts (choices: "
+                             f"{', '.join(LAUNCH_APPROVABLE_POINTS)}). Not "
+                             "with --transport http or --code-mode")
     parser.add_argument("--detach-on-exit", action="store_true",
                         help="On shutdown, detach from every SAP session and "
                              "close none, not even sessions this server "
@@ -3125,6 +3259,15 @@ def main():
     parser.add_argument("--debug", action="store_true",
                         help="Enable debug logging")
     args = parser.parse_args()
+
+    # The launch option is for a script that starts this server as its own
+    # child process. Over HTTP the launcher is not the client; in code mode
+    # the script comes from the model.
+    if args.client_approves and args.transport == "http":
+        parser.error("--client-approves works over stdio only, not with "
+                     "--transport http")
+    if args.client_approves and args.code_mode:
+        parser.error("--client-approves cannot be used with --code-mode")
 
     if args.debug:
         logging.basicConfig(level=logging.DEBUG)
@@ -3158,9 +3301,22 @@ def main():
     except ValueError as exc:
         parser.error(str(exc))
 
+    # --allowed-transactions takes exact codes. An entry such as SU* is refused
+    # here with the way to say it; left to ServerConfig it ended in a traceback.
+    try:
+        allowed_transactions = _normalize_transaction_list(args.allowed_transactions)
+    except ValueError as exc:
+        reason = str(exc).rstrip()
+        parser.error(
+            f"--allowed-transactions: {reason}{'' if reason.endswith('.') else '.'} "
+            "The option takes exact transaction "
+            "codes. A pattern such as SU* goes in the allow list of a policy "
+            "file (--policy-file) with --policy-preset strict."
+        )
+
     config = ServerConfig(
         read_only=args.read_only,
-        allowed_transactions=args.allowed_transactions,
+        allowed_transactions=allowed_transactions,
         blocked_transactions=policy.block,
         allowed_exceptions=policy.allow,
         policy_preset=policy.preset,
@@ -3168,30 +3324,58 @@ def main():
         policy_file_sha256=policy.file_sha256,
         profile=args.profile,
         confirmation_floor=list(args.confirm or []),
+        client_approves=list(args.client_approves or []),
         detach_on_exit=args.detach_on_exit,
         strict_errors=args.strict_errors or strict_errors_from_env(os.environ),
     )
     if config.strict_errors:
         logger.info("Strict errors: failed results are returned with isError")
 
+    # The audit log of a run starts with what it was started with: without
+    # this line it does not say whether the run was read-only or which points
+    # asked. The policy and the GetObjectTree switch follow as their own
+    # events, with the same time: the three lines are one start.
+    started = datetime.now(timezone.utc).isoformat()
+    logging.getLogger("mcp_sap_gui.audit").info(
+        json.dumps(_settings_event(args, config, started))
+    )
+
     # The effective policy goes to the log and, as its own event, to the audit
     # log: a changed policy file is then visible after the fact.
     logger.info("Transaction policy: preset '%s' from %s (%d block, %d allow)",
                 policy.preset, policy.source, len(policy.block), len(policy.allow))
-    logging.getLogger("mcp_sap_gui.audit").info(
-        json.dumps({"event": "policy", **config.policy.describe()})
-    )
+    policy_event = {"event": "policy", "ts": started, **config.policy.describe()}
+    if config.allowed_transactions is not None:
+        # The older allowlist restricts on top of the policy, so the policy
+        # alone does not say what may start.
+        policy_event["allowed_transactions"] = list(config.allowed_transactions)
+        if config.allowed_transactions:
+            logger.info("Allowed transactions (--allowed-transactions): only %s",
+                        ", ".join(config.allowed_transactions))
+        else:
+            logger.warning("--allowed-transactions was given without a code: "
+                           "every transaction is refused")
+    logging.getLogger("mcp_sap_gui.audit").info(json.dumps(policy_event))
     if object_tree["disabled_sites"] or object_tree["trace_file"]:
         logger.info("GetObjectTree: disabled for %s (%s); trace file %s",
                     ", ".join(object_tree["disabled_sites"]) or "no site",
                     OBJECT_TREE_DISABLE_ENV, object_tree["trace_file"] or "off")
         logging.getLogger("mcp_sap_gui.audit").info(
-            json.dumps({"event": "object_tree", **object_tree})
+            json.dumps({"event": "object_tree", "ts": started, **object_tree})
         )
 
     if config.confirmation_floor:
         logger.info("Confirmation floor: %s (plus always-on '%s')",
                     ", ".join(config.confirmation_floor), SAVE_POINT)
+    if config.client_approves:
+        logger.warning(
+            "--client-approves %s: the program that started this server "
+            "approves these points. Every yes to their questions counts as "
+            "its approval, not a person's (confirmed_by_launch, approved_by "
+            "'launch' in the audit log). For a reviewed script only, never "
+            "in a chat client's configuration.",
+            " ".join(config.client_approves),
+        )
 
     # Apply server-level policy profile (hides tools globally)
     if args.profile != "full":
