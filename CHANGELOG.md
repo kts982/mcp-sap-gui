@@ -2,6 +2,12 @@
 
 Every release and what changed for someone running the server. The [GitHub release pages](https://github.com/kts982/mcp-sap-gui/releases) also list the merged pull requests and their authors.
 
+## Unreleased
+
+### Dependencies
+
+- `fastmcp` 4.1.4 → 4.2.6 ([#78](https://github.com/kts982/mcp-sap-gui/pull/78)); the accepted range is now `>=4.1.3,<4.3`. Nothing changes in what the server does: the tests pass on both protocol versions, and a live run over stdio (the attach notice, a refused save, `--client-approves save`, a tool hidden by `--profile`) gave the same results as on 4.1.4. Two things changed inside FastMCP that the server follows. A tool an MCP App may call is also reachable under a hashed name, whose form is now `__<hash>_<name>`; the confirmation gate reads it with FastMCP's own parser, so such a call is still gated under the tool's own name. The resource of the `sap_preview` card is now `ui://prefab/renderer/...`. With the update `authlib` is no longer installed and `uncalled-for` goes from 0.4.1 to 0.6.3. FastMCP 4.2 needs Python 3.11, which the server already requires.
+
 ## 0.6.3 — 2026-12-01
 
 `--client-approves save` lets a script that starts the server over stdio approve its own saves: the result carries `confirmed_by_launch`, and every accepted `confirmation` audit line says `approved_by`. When the server's question cannot reach a person, a refused save now says that the entries are on the screen and the user can press Save in SAP GUI, and `sap_connect_existing` and `sap_connect` return `client_declared_dialogs`, so the assistant can say so when it attaches. The audit log begins every start with a `settings` line (`read_only`, `profile`, `confirm`, `client_approves`, `code_mode`, `transport`), and the `policy` and `object_tree` lines carry `ts`. Fixed: a popup that changed before the answer arrived was reported as declined, a tool hidden by `--profile` was asked about before it was refused, and `--allowed-transactions SU*` ended in a traceback.
