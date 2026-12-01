@@ -65,6 +65,18 @@ def test_it_is_the_first_line_and_the_policy_follows(monkeypatch, tmp_path):
     assert [event["event"] for event in events] == ["settings", "policy"]
 
 
+def test_the_start_up_lines_share_one_time(monkeypatch, tmp_path):
+    """settings, policy and object_tree are one start: the same ts on each,
+    so a reader can tell which policy line belongs to which run."""
+    monkeypatch.setenv(server.OBJECT_TREE_DISABLE_ENV, "table")
+
+    events = _main(monkeypatch, tmp_path)
+
+    assert [event["event"] for event in events] == [
+        "settings", "policy", "object_tree"]
+    assert len({event["ts"] for event in events}) == 1
+
+
 def test_without_options_every_setting_is_stated(monkeypatch, tmp_path):
     """A setting that is off is written as off: the line says what applied,
     and a reader does not have to know which keys could have been there."""
@@ -133,8 +145,10 @@ def test_profile_and_code_mode():
     FastMCP app (hidden tools, the code-mode transform)."""
     config = server.ServerConfig(profile="exploration")
 
-    event = server._settings_event(_args(code_mode=True), config)
+    event = server._settings_event(
+        _args(code_mode=True), config, "2026-01-01T00:00:00+00:00")
 
+    assert event["ts"] == "2026-01-01T00:00:00+00:00"
     assert event["profile"] == "exploration"
     assert event["code_mode"] is True
 

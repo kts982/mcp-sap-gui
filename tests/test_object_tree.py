@@ -286,8 +286,10 @@ class TestServerStartup:
                     handler.close()
         assert ran == [True]
         events = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
-        assert {"event": "object_tree", "disabled_sites": ["table"],
-                "trace_file": None} in events
+        [event] = [e for e in events if e["event"] == "object_tree"]
+        assert event.pop("ts") == events[0]["ts"]
+        assert event == {"event": "object_tree", "disabled_sites": ["table"],
+                         "trace_file": None}
 
     def test_main_writes_no_event_when_unset(self, server, tmp_path, monkeypatch):
         audit = tmp_path / "audit.jsonl"

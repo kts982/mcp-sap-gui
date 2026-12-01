@@ -3124,7 +3124,7 @@ def _object_tree_settings() -> dict:
     return {"disabled_sites": sorted(disabled), "trace_file": trace_file}
 
 
-def _settings_event(args, config: "ServerConfig") -> dict:
+def _settings_event(args, config: "ServerConfig", ts: str) -> dict:
     """What this run was started with, as the first line of the audit log.
 
     The transaction policy and the GetObjectTree switch have their own events
@@ -3132,11 +3132,11 @@ def _settings_event(args, config: "ServerConfig") -> dict:
     decide what the assistant may do. The values are the ones that apply, not
     the command line: ``strict_errors`` is true when the option or its
     environment variable set it. The HTTP keys are written only for that
-    transport.
+    transport. ``ts`` is the start time, shared by the start-up lines.
     """
     event = {
         "event": "settings",
-        "ts": datetime.now(timezone.utc).isoformat(),
+        "ts": ts,
         "version": __version__,
         "read_only": config.read_only,
         "profile": config.profile,
@@ -3333,16 +3333,18 @@ def main():
 
     # The audit log of a run starts with what it was started with: without
     # this line it does not say whether the run was read-only or which points
-    # asked. The policy and the GetObjectTree switch follow as their own events.
+    # asked. The policy and the GetObjectTree switch follow as their own
+    # events, with the same time: the three lines are one start.
+    started = datetime.now(timezone.utc).isoformat()
     logging.getLogger("mcp_sap_gui.audit").info(
-        json.dumps(_settings_event(args, config))
+        json.dumps(_settings_event(args, config, started))
     )
 
     # The effective policy goes to the log and, as its own event, to the audit
     # log: a changed policy file is then visible after the fact.
     logger.info("Transaction policy: preset '%s' from %s (%d block, %d allow)",
                 policy.preset, policy.source, len(policy.block), len(policy.allow))
-    policy_event = {"event": "policy", **config.policy.describe()}
+    policy_event = {"event": "policy", "ts": started, **config.policy.describe()}
     if config.allowed_transactions is not None:
         # The older allowlist restricts on top of the policy, so the policy
         # alone does not say what may start.
@@ -3359,7 +3361,7 @@ def main():
                     ", ".join(object_tree["disabled_sites"]) or "no site",
                     OBJECT_TREE_DISABLE_ENV, object_tree["trace_file"] or "off")
         logging.getLogger("mcp_sap_gui.audit").info(
-            json.dumps({"event": "object_tree", **object_tree})
+            json.dumps({"event": "object_tree", "ts": started, **object_tree})
         )
 
     if config.confirmation_floor:
