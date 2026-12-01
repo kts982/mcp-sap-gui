@@ -56,7 +56,7 @@ Details for admins, Basis and security teams: [Security guide](https://github.co
 
 ## Which clients show the confirmation questions
 
-Tested on 2026-10-28: the **Claude Code CLI**, the **GitHub Copilot CLI**, **VS Code with GitHub Copilot** and the **Codex CLI** show them. The **Claude desktop app** does not (its Code tab declines without showing anything, its Chat and Cowork tabs do not support them), so a save is refused there: use it for reading. The full table: [Clients](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CLIENTS.md#which-clients-show-the-confirmation-questions).
+Tested on 2026-10-28, the Claude desktop app again on 2026-12-01: the **Claude Code CLI**, the **GitHub Copilot CLI**, **VS Code with GitHub Copilot** and the **Codex CLI** show them. The **Claude desktop app** does not (its Code tab declines without showing anything, its Chat tab does not support them), so a save is refused there: the assistant can fill the screen, and you press Save in SAP GUI yourself. The full table: [Clients](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CLIENTS.md#which-clients-show-the-confirmation-questions).
 
 ## Documentation
 

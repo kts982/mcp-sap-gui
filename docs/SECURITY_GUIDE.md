@@ -62,7 +62,7 @@ It is a guardrail against an assistant's mistakes, not a security boundary: a bl
 - **Test and trial systems first.** Run against production only when your organisation has decided to, with the controls below.
 - **A dedicated SAP user with minimal authorizations** for the work at hand.
 - **Scripting per user, not for everyone:** `sapgui/user_scripting_per_user` with the `S_SCR` authorization limits scripting to named users ([Preparing SAP](SAP_SETUP.md#where-scripting-is-restricted)).
-- **`--read-only`** for looking things up, and an allowlist (`--policy-preset strict` with a policy file) for repeated automation.
+- **`--read-only`** when the assistant is to change nothing and read only the screens you open; an allowlist (`--policy-preset strict` with a policy file) when it should look things up on its own, and for repeated automation.
 - **`--audit-log`** on the server, together with SAP's own logging.
 - **A client that shows the confirmation questions** ([Clients](CLIENTS.md)), so that saves need your yes.
 - **Never make the HTTP transport reachable for users or machines you do not trust.** stdio, the default, has no network surface.
