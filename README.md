@@ -76,7 +76,7 @@ Tested on 2026-10-28, the Claude desktop app again on 2026-12-01: the **Claude C
 
 ## What's new
 
-**0.6.2** lets the assistant work inside ALV grids: click hotspots and cell buttons, tick checkboxes, open value help and context menus, select columns by name, and tell totals lines from records. Screenshots can frame or black out fields and cells and carry a caption, and in Business Client they no longer show other windows. Transaction codes with special characters such as `F-02` are now checked by the transaction policy when typed into the command field. Every change: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
+**0.6.3** tells you what to do when your client cannot show the server's questions: a refused save now says that your entries are still on the screen and that you can press Save in SAP GUI yourself, and the assistant learns it as soon as it attaches to a session. A script that starts the server can approve its own saves with `--client-approves save`, and the audit log now begins with the settings each run was started with. Every change: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
 
 ## Contributing
 

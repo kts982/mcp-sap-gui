@@ -1,6 +1,6 @@
 """MCP Server for SAP GUI Scripting interaction."""
 
-__version__ = "0.6.2"
+__version__ = "0.6.3"
 
 from .sap_controller import (  # noqa: F401
     SAPGUIController,
