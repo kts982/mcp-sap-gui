@@ -1952,7 +1952,8 @@ class TestSaveConfirmation:
 
     @pytest.mark.asyncio
     async def test_save_unsupported_elicitation_raises(self, srv):
-        """McpError (capability failure) is converted to ValueError."""
+        """McpError (capability failure) becomes a ValueError in the
+        server's words; the client's own text stays in the log."""
         from mcp.types import INVALID_REQUEST
 
         from tests.fakes import mcp_error
@@ -1966,8 +1967,9 @@ class TestSaveConfirmation:
         mock_controller.check_vkey.return_value = None  # F11 is active
 
         with patch.object(srv, "_ctrl", return_value=mock_controller):
-            with pytest.raises(ValueError, match="does not support elicitation"):
+            with pytest.raises(ValueError, match="the user could not be asked") as exc:
                 await srv.sap_send_key("F11", ctx)
+        assert "Client does not support elicitation" not in str(exc.value)
 
         mock_controller.send_vkey.assert_not_called()
 

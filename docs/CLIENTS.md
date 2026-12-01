@@ -15,7 +15,7 @@ Tested on 2026-10-28; VS Code again on 2026-11-29:
 | Claude desktop app, Code tab | 2.1.308 (bundled Claude Code) | 2026-07-28 | Not shown: the app declines at once, without showing anything |
 | Claude desktop app, Chat and Cowork | | 2025-11-25 | Not supported |
 
-In a client that does not show them, everything that reads works, but a save, a popup answer that may save and any call at a confirmation point are refused, and the refusal says why. Nothing is ever done without an answer. In such a client, start the server with `--read-only` so the assistant does not try. Clients not listed here (Google Antigravity, Cursor and others) are untested: try a save on a test system and see whether the question appears.
+In a client that does not show them, everything that reads works, but a save, a popup answer that may save and any call at a confirmation point are refused, and the refusal says why and what you can do: what the assistant entered stays on the screen, and you can press Save in SAP GUI yourself. Nothing is ever done without an answer. In such a client, start the server with `--read-only` so the assistant does not try. Clients not listed here (Google Antigravity, Cursor and others) are untested: try a save on a test system and see whether the question appears.
 
 ## The launch definition
 

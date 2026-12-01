@@ -29,7 +29,7 @@ from typing import List, Literal, Optional
 from dotenv import load_dotenv
 from fastmcp import Context, FastMCP
 from fastmcp.apps import UI_EXTENSION_ID
-from fastmcp.exceptions import McpError, ToolError
+from fastmcp.exceptions import ToolError
 from fastmcp.server.lifespan import lifespan
 from fastmcp.tools import ToolResult
 from mcp.types import ImageContent, TextContent
@@ -41,14 +41,20 @@ from .audit import AuditMiddleware
 from .confirmation import (
     APPROVERS,
     ATTACH_POINT,
+    CANNOT_ASK,
     LAUNCH_APPROVABLE_POINTS,
-    NO_DIALOGS_NOTE,
+    NO_DIALOG_DOCS,
+    REMEDY_ATTACH,
+    REMEDY_POPUP,
+    REMEDY_RELAX,
+    REMEDY_SAVE,
     SAVE_POINT,
     SETTABLE_POINTS,
     Ask,
     ConfirmationMiddleware,
     ask_user,
     build_relax_prompt,
+    client_declared_dialogs,
     confirmed_key,
     effective_points,
     is_modern,
@@ -1012,30 +1018,23 @@ _SAVE_KEYS = {"F11", "Save"}
 async def _elicit_save(ctx: Context, message: str,
                        tool: str = "sap_send_key",
                        shown: object = None,
-                       title: str = "Yes, save") -> tuple[str, str] | Ask | str:
-    """Ask the user to confirm a save. *title* labels the yes box.
+                       title: str = "Yes, save",
+                       remedy: str = REMEDY_SAVE) -> tuple[str, str] | Ask | str:
+    """Ask the user to confirm a save. *title* labels the yes box, and
+    *remedy* says what the user can do when no person saw the question.
 
     Returns who approved (``user``, or ``launch`` under
     ``--client-approves save``) if the save may go ahead, an ``Ask`` to
     return on MCP 2026-07-28, else the action (``decline`` / ``cancel`` /
-    ``changed``) and a note that is empty unless the client answered
-    without showing a dialog (confirmation.ask_user).
-    Raises ``ValueError`` if the client does not support elicitation.
+    ``changed``, or ``CANNOT_ASK`` where no question could be asked) and a
+    note that is empty when a person answered (confirmation.ask_user).
     """
-    try:
-        # Shown as a checkbox (CLI): tick it and Accept to save.
-        answer = await ask_user(ctx, points=SAVE_POINT, tool=tool,
-                                message=message, response_title=title,
-                                gate="save", can_ask=True, shown=shown,
-                                launch_points=config.client_approves)
-    except McpError as exc:
-        log_confirmation_event(SAVE_POINT, tool, "unsupported_client")
-        raise ValueError(
-            f"Save action requires confirmation but the client does not "
-            f"support elicitation ({exc}). Nothing was sent to SAP."
-            f"{NO_DIALOGS_NOTE}"
-        ) from exc
-
+    # Shown as a checkbox (CLI): tick it and Accept to save.
+    answer = await ask_user(ctx, points=SAVE_POINT, tool=tool,
+                            message=message, response_title=title,
+                            gate="save", can_ask=True, shown=shown,
+                            launch_points=config.client_approves,
+                            remedy=remedy)
     if isinstance(answer, Ask):
         return answer
     if answer.yes:
@@ -1066,7 +1065,8 @@ async def _confirm_save(ctx: Context, what: str, target: object = None, *,
     Returns who approved (``user`` or ``launch``) if the save may go ahead,
     an ``Ask`` to return on MCP 2026-07-28, or a cancellation dict that
     carries *subject* (the key or button).
-    Raises ``ValueError`` if the client does not support elicitation.
+    Raises ``ValueError`` where the user could not be asked (a client that
+    cannot show the question, a call from a script): an error, not a decline.
     """
     where = _where(target)
     declined = await _elicit_save(ctx, (
@@ -1078,6 +1078,11 @@ async def _confirm_save(ctx: Context, what: str, target: object = None, *,
     if isinstance(declined, (str, Ask)):
         return declined
     action, note = declined
+    if action == CANNOT_ASK:
+        raise ValueError(
+            "Save not sent: the user could not be asked. Nothing was sent to "
+            f"SAP.{note}"
+        )
     if action == "changed":
         # MCP 2026-07-28: the answer round found another screen. The person
         # may well have said yes: it is not a decline.
@@ -1197,6 +1202,7 @@ async def _confirm_popup_save(ctx: Context, plan: dict,
     Returns who approved (``user`` or ``launch``) if the press may go
     ahead, an ``Ask`` to return on MCP 2026-07-28, else the popup read with
     ``status: cancelled`` (nothing was pressed).
+    Raises ``ValueError`` where the user could not be asked.
     """
     popup = plan["popup"]
     btn = plan.get("button") or {}
@@ -1219,10 +1225,16 @@ async def _confirm_popup_save(ctx: Context, plan: dict,
         )
     # The box names the button: "Yes, save" would be wrong for No.
     declined = await _elicit_save(ctx, message, tool, shown=_popup_shown(plan),
-                                  title=f"Yes, press '{label[:40]}'")
+                                  title=f"Yes, press '{label[:40]}'",
+                                  remedy=REMEDY_POPUP)
     if isinstance(declined, (str, Ask)):
         return declined
     action, note = declined
+    if action == CANNOT_ASK:
+        raise ValueError(
+            "Popup button not pressed: the user could not be asked. Nothing "
+            f"was pressed.{note}"
+        )
     if action == "changed":
         # MCP 2026-07-28: the answer round found another popup, or another
         # text or button on it. The person may well have said yes: it is not
@@ -1284,7 +1296,8 @@ async def sap_connect(
     kwargs["password"] = os.environ.get("SAP_PASSWORD") or None
     # Strip None values so controller uses its own defaults
     kwargs = {k: v for k, v in kwargs.items() if v is not None}
-    return _to_dict(await _com(lambda: c.connect(**kwargs)))
+    info = _to_dict(await _com(lambda: c.connect(**kwargs)))
+    return {**info, **_dialog_notice(ctx)}
 
 
 # "DEV(2)/100 " in front of a window title: the system, session number and
@@ -1292,6 +1305,33 @@ async def sap_connect(
 _TITLE_PREFIX_RE = re.compile(r"^\S+\(\d+\)/\d+\s+")
 _SYSTEM_ID_RE = re.compile(r"^[A-Z0-9]{3}$")
 _CLIENT_RE = re.compile(r"^\d{3}$")
+
+
+def _dialog_notice(ctx: Context) -> dict:
+    """For the result of an attach: what this client declared about the
+    server's questions, so that the user hears at the start, not at the last
+    step of a task, that a save will be refused here.
+
+    Nothing when the connection does not say. A client can declare the
+    capability and still answer without showing anything (the Claude desktop
+    app's Code tab did), so ``True`` is reported as what was declared, with
+    no promise; only ``False`` carries a note.
+    """
+    declared = client_declared_dialogs(ctx)
+    if declared is None:
+        return {}
+    if declared:
+        return {"client_declared_dialogs": True}
+    return {
+        "client_declared_dialogs": False,
+        "client_dialogs_note": (
+            "This client did not declare that it can show the server's "
+            "questions. A save (F11, the Save button, a popup answer that may "
+            "save) will be refused here, and so will a call at a confirmation "
+            "point. Entries stay on the screen, and the user can press Save "
+            f"in SAP GUI. Tell the user now. More: {NO_DIALOG_DOCS}"
+        ),
+    }
 
 
 def _parse_system(system: str) -> tuple[str, str | None]:
@@ -1352,8 +1392,8 @@ async def _pick_session(ctx: Context, candidates: list[dict],
     only if the sessions listed in the answer round are the ones shown.
 
     Raises ValueError when the user declines, gives an answer that is not
-    one of the sessions, or when the client cannot show the dialog (fail
-    closed: the agent asks in the chat instead).
+    one of the sessions, or could not be asked (fail closed: where the
+    client cannot show the dialog, the agent asks in the chat instead).
 
     The options go out as titled values (oneOf const/title): the user sees
     the label, the answer is the session's "connection/session" index pair.
@@ -1380,16 +1420,8 @@ async def _pick_session(ctx: Context, candidates: list[dict],
             message=message, response_type=options,
             response_title="SAP session", is_yes=is_option, is_valid=is_option,
             gate="attach", can_ask=True, shown=options,
+            remedy=REMEDY_ATTACH,
         )
-    except McpError as exc:
-        log_confirmation_event(ATTACH_POINT, "sap_connect_existing",
-                               "unsupported_client")
-        raise ValueError(
-            "The 'attach' confirmation point is on, but this client cannot "
-            "show the session picker. Ask the user in the chat which SAP "
-            "system to use, then call sap_connect_existing(system='SID') "
-            "(or system='SID/client')."
-        ) from exc
     except ToolError:  # an approval already used: ask_user logged it
         raise
     except Exception as exc:  # an answer the schema rejects (pydantic)
@@ -1398,6 +1430,11 @@ async def _pick_session(ctx: Context, candidates: list[dict],
         raise ValueError(_NOT_AN_OPTION) from exc
     if isinstance(answer, Ask):
         return answer
+    if answer.action == CANNOT_ASK:
+        raise ValueError(
+            "Nothing was attached: the 'attach' confirmation point is on and "
+            f"the user could not be asked.{answer.note}"
+        )
     if answer.action == "invalid":
         raise ValueError(_NOT_AN_OPTION)
     if answer.action == "changed":
@@ -1444,7 +1481,7 @@ async def sap_connect_existing(
         chosen = {"system": info.get("system_name"), "client": info.get("client"),
                   "user": info.get("user"), "id": session_id}
         log_attach_event(chosen, "index")
-        return {**info, "chosen_by": "index"}
+        return {**info, "chosen_by": "index", **_dialog_notice(ctx)}
 
     candidates = _attach_candidates(await _com(c.list_connections))
     chosen_by = "dialog"
@@ -1520,7 +1557,7 @@ async def sap_connect_existing(
             "call sap_connect_existing again."
         )
     log_attach_event(attached, chosen_by)
-    return {**info, "chosen_by": chosen_by}
+    return {**info, "chosen_by": chosen_by, **_dialog_notice(ctx)}
 
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
@@ -2880,29 +2917,25 @@ async def sap_set_confirmation_points(
     note = ""
     changed = False
     if removals:
-        try:
-            answer = await ask_user(
-                ctx,
-                points=removals,
-                tool="sap_set_confirmation_points",
-                message=build_relax_prompt(removals),
-                response_title="Yes, turn it off",
-                gate="relax", can_ask=True, shown=removals,
-            )
-        except McpError as exc:
-            # Fail closed: the points stay active. Swallowing this would make
-            # an unsupported client the easiest way to disable the gate.
-            for point in removals:
-                log_confirmation_event(point, "sap_set_confirmation_points",
-                                       "unsupported_client")
-            raise ValueError(
-                f"Disabling a confirmation point requires confirmation but the "
-                f"client does not support elicitation ({exc}). The points stay "
-                f"on.{NO_DIALOGS_NOTE}"
-            ) from exc
-
+        answer = await ask_user(
+            ctx,
+            points=removals,
+            tool="sap_set_confirmation_points",
+            message=build_relax_prompt(removals),
+            response_title="Yes, turn it off",
+            gate="relax", can_ask=True, shown=removals,
+            remedy=REMEDY_RELAX,
+        )
         if isinstance(answer, Ask):
             return answer.result
+        if answer.action == CANNOT_ASK:
+            # Fail closed: the points stay active. Going on here would make
+            # a client that cannot ask the easiest way to disable the gate.
+            raise ValueError(
+                "Turning a confirmation point off asks the user, who could "
+                f"not be asked. The points stay on: {', '.join(removals)}."
+                f"{answer.note}"
+            )
         if not answer.yes:
             declined = removals
             note = answer.note

@@ -131,11 +131,12 @@ async def test_the_dialog_round_trip_through_the_client(gated):
     gated.set_field.assert_called_once()
 
 
-async def test_a_gated_call_from_a_script_is_refused_not_asked(gated):
+async def test_a_gated_call_from_a_script_is_refused_not_asked(gated, caplog):
     """On 2026-07-28 a question from inside code mode's execute would make the
     client re-run the whole script, earlier writes included. The gate refuses
     instead, and says to call the tool directly."""
     pytest.importorskip("pydantic_monty", reason="code-mode extra not installed")
+    caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
     shown = []
 
     async def handler(message, response_type, params, context):
@@ -156,3 +157,12 @@ async def test_a_gated_call_from_a_script_is_refused_not_asked(gated):
     gated.set_field.assert_not_called()
     text = " ".join(getattr(c, "text", "") for c in result.content)
     assert "called from a script" in text
+    assert "call sap_set_field directly" in text
+    # This client can show questions: neither the text nor the audit line
+    # may say that it cannot.
+    assert "cannot show" not in text
+    assert "elicitation" not in text
+    outcomes = [json.loads(r.getMessage()).get("outcome") for r in caplog.records
+                if r.name == "mcp_sap_gui.audit"
+                and json.loads(r.getMessage()).get("event") == "confirmation"]
+    assert outcomes == ["script_call"]
