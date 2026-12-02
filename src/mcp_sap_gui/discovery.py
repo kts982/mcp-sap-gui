@@ -2012,7 +2012,17 @@ class DiscoveryMixin:
         except SAPGUIError:
             raise
         except Exception as exc:
-            raise SAPGUIError(f"Cannot locate {element_id!r} on screen: {exc}") from exc
+            # The raw COM text stays in the log: it carries the path of SAP
+            # GUI's help file, and a SAPGUIError's text goes to the client as
+            # it is.
+            prefix = f"Cannot locate {element_id!r} on screen"
+            logger.warning(
+                "%s: %s", prefix, exc, exc_info=logger.isEnabledFor(logging.DEBUG),
+            )
+            detail = self._sanitize_error_message(exc, prefix)
+            if not detail.startswith(prefix):
+                detail = f"{prefix}: {detail}"
+            raise SAPGUIError(detail) from exc
         return box
 
     @staticmethod
