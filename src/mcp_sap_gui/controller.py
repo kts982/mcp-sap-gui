@@ -15,6 +15,7 @@ from functools import lru_cache
 from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Tuple
 
 from .models import (
+    FocusNotSetError,
     SAPGUIError,
     SAPGUINotAvailableError,
     SAPGUINotConnectedError,
@@ -84,6 +85,46 @@ _DISP_E_EXCEPTION = -2147352567  # 0x80020009
 
 # SAP GUI Scripting API, section 1.4.2 (GuiErrorType).
 _GUI_ERR_FIND_BY_ID = 619
+# The element types that name themselves in ActiveWindow.GuiFocus or
+# SystemFocus after SetFocus(): input fields, checkboxes, radio buttons,
+# dropdowns, labels and boxes in both, buttons in GuiFocus only. Seen on SAP
+# GUI 8.10 PL1, in SAP GUI for Windows and in Business Client. For these a
+# focus that is elsewhere after the call means the call did not take
+# (issue #79: Business Client ignores it while another application is the
+# active window, and raises no error). Left out on purpose, because their
+# focus cannot be judged: a status bar, a tab that is not selected and the
+# user area do not name themselves although nothing is wrong, a toolbar, a
+# tab strip and a table control pass the focus to a child, the command field
+# is hidden in Business Client, and of the shells only one grid and one tree
+# were looked at.
+_FOCUS_TAKING_TYPES = frozenset({
+    "GuiTextField", "GuiCTextField", "GuiCheckBox", "GuiRadioButton",
+    "GuiComboBox", "GuiLabel", "GuiBox", "GuiButton",
+})
+_FOCUS_NOT_SET_HINT = (
+    "A key sent now (F2, F4) would act where the cursor is, not on this "
+    "element. "
+)
+# Business Client loses the keyboard focus inside its own thread when the
+# user clicks into another application, and ignores a focus call on a field
+# from then on. A focus call on the status bar gives the SAP screen that
+# focus back; the focus call on the field worked after it in 7 of 7 runs
+# (SAP GUI 8.10 PL1, issue #79). In four of them Business Client stayed
+# behind, in three it also became the active window, and what decides that
+# is not known, so the hint says that it can. One machine and one patch
+# level, and a window that may come to the front while the user types: a
+# hint for the agent, not a silent retry here.
+_FOCUS_NOT_SET_HINT_EMBEDDED = (
+    "SAP Business Client does not set the focus on a field while another "
+    "application is the active window. Call sap_set_focus on the status bar "
+    "(wnd[0]/sbar), then repeat this call; that can bring Business Client "
+    "to the front. If the focus is still not set, the user can click into "
+    "the SAP screen and leave it in front."
+)
+_FOCUS_NOT_SET_HINT_OTHER = (
+    "Use sap_get_screen_info to check which window is active, then repeat "
+    "the call."
+)
 # Never asked of GetObjectTree. On SAP GUI 8.00 (PL14 and PL16 seen) a call
 # that requests Selected fails, and SAP Logon often dies with every session
 # in it (issue #22); every other property read fine on the same screens.
@@ -619,8 +660,96 @@ class SAPGUIControllerBase:
                     "and sap_get_screen_elements to rediscover element IDs. "
                     "Do not retry the same ID."
                 )
+        elif isinstance(exc, FocusNotSetError):
+            result["error_code"] = "focus_not_set"
+            result["focus"] = exc.focus
+            if include_hint:
+                result["hint"] = _FOCUS_NOT_SET_HINT + (
+                    _FOCUS_NOT_SET_HINT_EMBEDDED if self._in_gui_server()
+                    else _FOCUS_NOT_SET_HINT_OTHER
+                )
 
         return result
+
+    def _in_gui_server(self) -> bool:
+        """True when the bound session runs in a GUI server process.
+
+        That is a session embedded in another program, SAP Business Client
+        above all (``host: "sapguiserver"`` in list_connections()), not one
+        SAP Logon started. False when it cannot be told.
+        """
+        application = self._application
+        if application is None:
+            return False
+        return any(
+            engine is application and rot_name != "SAPGUI"
+            for rot_name, engine in self._rot_engines.items()
+        )
+
+    def _focus_after_set(self, element) -> Tuple[Optional[bool], Optional[str]]:
+        """Whether SetFocus() on *element* took, and where the focus is.
+
+        SetFocus() can return without an error and leave the focus where it
+        was, so the active window is asked: GuiFocus is the element with the
+        focus on the frontend, SystemFocus the one the SAP system sees.
+
+        Returns ``(taken, focus)``. *taken* is True when either property
+        names the element or a child of it (a table control passes the focus
+        to a cell, a toolbar to a button), False when neither does and the
+        element is of a type that names itself (_FOCUS_TAKING_TYPES), and
+        None when it cannot be told: another type, or nothing was readable.
+        *focus* is the short ID of the element that has the focus, and None
+        when that is the element itself or no element has it.
+        """
+        try:
+            element_id = element.Id
+            element_type = element.Type
+        except Exception:
+            return None, None
+        if not isinstance(element_id, str) or not element_id:
+            return None, None
+
+        try:
+            window = self._session.ActiveWindow
+        except Exception:
+            return None, None
+        focused: List[str] = []
+        readable = False
+        for name in ("GuiFocus", "SystemFocus"):
+            try:
+                holder = getattr(window, name)
+                holder_id = None if holder is None else holder.Id
+            except Exception:
+                continue
+            if holder_id is None:
+                readable = True
+            elif isinstance(holder_id, str):
+                readable = True
+                focused.append(holder_id)
+        if not readable:
+            return None, None
+
+        if element_id in focused:
+            return True, None
+        inside = next((i for i in focused if i.startswith(element_id + "/")), None)
+        if inside:
+            return True, self._normalize_element_id(inside)
+        where = self._normalize_element_id(focused[0]) if focused else None
+        if isinstance(element_type, str) and element_type in _FOCUS_TAKING_TYPES:
+            return False, where
+        return None, where
+
+    def _require_focus(self, element, not_done: str = "") -> Optional[str]:
+        """Raise FocusNotSetError when SetFocus() on *element* did not take.
+
+        Returns the short ID of the element that has the focus when that is
+        not *element* itself (a child of it, or an element whose focus cannot
+        be judged), else None.
+        """
+        taken, focus = self._focus_after_set(element)
+        if taken is False:
+            raise FocusNotSetError(focus, not_done)
+        return focus
 
     def _require_session(self):
         """Ensure we have an active session that is not busy."""

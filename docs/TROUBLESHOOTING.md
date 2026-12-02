@@ -35,6 +35,18 @@ Element IDs differ between SAP systems, releases and customizing. The assistant 
 
 When SAP GUI cannot find an ID (its error 619), the result says so: the `error` text ends with "no element with this ID on the current screen", `error_code` is `element_not_found`, and a `hint` tells the assistant to read the screen again (`sap_get_screen_info`, `sap_get_screen_elements`) instead of trying the same ID. In `sap_set_batch_fields` the line of that field carries the same text.
 
+## "SAP GUI did not set the focus"
+
+`sap_set_focus` reads the focus back after the call. When SAP GUI left it on another element, the result is an error: `error_code` is `focus_not_set` and `focus` names the element that has the focus. A key sent after it (F2, F4) would act on that other element. `sap_double_click_cell` and `sap_set_current_cell` check the same for a cell of a table control, and the double-click is then not sent.
+
+Seen in SAP Business Client: it ignores a focus call on a field while another application is the active window, and reports no error. That is the usual state while you type in the chat.
+
+The error's hint tells the assistant what helped in our tests: `sap_set_focus` on the status bar (`wnd[0]/sbar`) first, then the same call again. The status bar call gives the SAP screen the keyboard focus back, and focus calls on fields work from then on, until you click into Business Client and away again. It can also bring Business Client to the front: in our tests it did in some runs and not in others, and we do not know what decides that. If it happens while you type, your keystrokes go to SAP.
+
+If the status bar call does not help, click once into the SAP screen and leave Business Client in front while the assistant works, or use SAP GUI for Windows for that step: it sets the focus in the background too. A popup that a tool opens can bring Business Client to the front as well, so the same call can work once and fail later.
+
+The check covers input fields, checkboxes, radio buttons, dropdowns, labels, boxes and buttons. For other elements (a status bar, a tab, a grid) the result is a success, and `focus` says where the focus is when that is another element.
+
 ## SAP Logon exits during a read
 
 A SAP GUI build can fail on the server's one-call reads (`GetObjectTree`). Switch them off per call site with `MCP_SAP_GUI_DISABLE_OBJECT_TREE`, and find the call that fails with `MCP_SAP_GUI_TRACE_FILE`: [Switches for a misbehaving SAP GUI build](SAP_GUI_VERSIONS.md#switches-for-a-misbehaving-sap-gui-build).

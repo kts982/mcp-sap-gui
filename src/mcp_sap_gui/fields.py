@@ -678,17 +678,31 @@ class FieldsMixin:
         """
         Set focus to any screen element.
 
+        SetFocus() can return without an error and leave the focus where it
+        was (SAP Business Client does while another application is the
+        active window), so the focus is read back: see _focus_after_set.
+
         Args:
             element_id: SAP GUI element ID
 
         Returns:
-            Dict with result status
+            Dict with result status. ``focus`` names the element that has
+            the focus when that is not the element itself (a child of it, or
+            an element whose focus cannot be judged). When the focus is not
+            on an input field, checkbox, radio button, dropdown, label, box
+            or button after the call, the result is an error with
+            ``error_code: focus_not_set``.
         """
         self._require_session()
 
         try:
-            self._find_element(element_id).SetFocus()
-            return {"element_id": element_id, "status": "success"}
+            element = self._find_element(element_id)
+            element.SetFocus()
+            focus = self._require_focus(element)
+            result = {"element_id": element_id, "status": "success"}
+            if focus:
+                result["focus"] = focus
+            return result
         except Exception as e:
             return self._error_result(
                 {"element_id": element_id},

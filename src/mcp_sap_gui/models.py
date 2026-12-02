@@ -102,6 +102,23 @@ class SAPGUINotConnectedError(SAPGUIError):
     pass
 
 
+class FocusNotSetError(SAPGUIError):
+    """SetFocus() returned without an error, but the focus is not on the element.
+
+    *focus* is the short ID of the element that has the focus, or None when
+    no element has it. *not_done* says what the caller left out because of
+    it (a key that would have acted on another element).
+    """
+
+    def __init__(self, focus: str | None, not_done: str = ""):
+        self.focus = focus
+        where = f"the focus is on {focus}" if focus else "no element has the focus"
+        text = f"SAP GUI did not set the focus on this element: {where}"
+        if not_done:
+            text = f"{text}. {not_done}"
+        super().__init__(text)
+
+
 # GetToolbarButtonType() returns strings per SAP GUI Scripting API v8.00,
 # but some SAP GUI versions may return numeric values. Handle both.
 _TOOLBAR_BUTTON_TYPES = {

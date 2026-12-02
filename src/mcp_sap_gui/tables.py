@@ -1114,6 +1114,9 @@ class TablesMixin:
                 table.GetAbsoluteRow(row).Selected = True
                 cell = table.GetCell(vis_row, col_idx)
                 cell.SetFocus()
+                # F2 acts where the cursor is: with the focus elsewhere it
+                # would double-click another element.
+                self._require_focus(cell, "The double-click (F2) was not sent.")
                 # Send F2 to the window that owns this table
                 wnd_id = table_id.split("/usr")[0]
                 self._find_window(wnd_id).sendVKey(VKey.F2)
@@ -1196,6 +1199,7 @@ class TablesMixin:
                 col_idx = self._resolve_table_control_column(table, column)
                 cell = table.GetCell(vis_row, col_idx)
                 cell.SetFocus()
+                self._require_focus(cell)
             else:
                 table.SetCurrentCell(row, column)
 

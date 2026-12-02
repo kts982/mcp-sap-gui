@@ -78,7 +78,7 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 | `sap_set_batch_fields` | Set multiple fields in one call, with optional `validate` and `skip_readonly` support for safer form fill. Returns counts and lists only the fields that did not succeed (`verbose=true` lists all). Works on table-control cells via the `cell_id` templates from `sap_read_table(columns_only=true)`, and on dropdowns (key or text) |
 | `sap_read_textedit` | Read a multiline text editor |
 | `sap_set_textedit` | Set a multiline text editor |
-| `sap_set_focus` | Set focus to a screen element |
+| `sap_set_focus` | Set focus to a screen element. The focus is read back: when SAP GUI left it on another element the result is an error with `error_code: focus_not_set` and `focus` (the element that has it), as SAP Business Client does while another application is the active window. A success carries `focus` when another element than the one named has it (a table control passes it to a cell) |
 
 ## Tables And Grids
 
@@ -93,9 +93,9 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 |------|-------------|
 | `sap_read_table` | Read rows and columns from a table or grid. With `columns_only=true` a TableControl also reports each column's `cell_type` and a `cell_id` template (`{row}` = zero-based visible row). Columns of a table without rows are flagged `name_is_title`: no cell exists yet to read the technical name from. A TableControl's `total_rows` counts its empty lines too (SM30 pads the view): the read stops at the first empty row with no data below it and reports its index as `empty_rows_from`, where the data ends. On a TableControl, `start_row` (0 included) scrolls there first; without it the read starts where the table is scrolled now, e.g. after "Position...". An ALV read that cannot scroll (read-only scripting) stops at the rows on screen and reports `unread_from_row`. An ALV read also reports, when set, the grid's `title` and its selection, which toolbar and menu functions act on: `selected_rows` in SAP's form (`"1,2,4-8,10"`) with `selected_row_count`, `selected_cells`, `selected_columns`. When the grid's layout has totals lines, the read reports `totals_lines` (`highest_level`, `above_entries`) and marks each total or subtotal row with `_total_level` (1 = innermost subtotal, the highest = overall total): such a row is a sum, not a record, and `total_rows` counts it; `_collapsed` marks a subtotal whose group is closed, so its records are not in the grid. What could not be read is said: requested column names the table does not have in `unknown_columns` (none known: an error listing the table's names), cells that could not be read as null values listed in `unreadable_cells` (ALV) or `unreadable_rows` (a whole TableControl row), with a `warning` |
 | `sap_select_table_row` | Select a row |
-| `sap_double_click_cell` | Double-click a cell |
+| `sap_double_click_cell` | Double-click a cell. In a table control the cell gets the focus and F2 is sent; when SAP GUI left the focus elsewhere, F2 is not sent and the result is an error with `error_code: focus_not_set` |
 | `sap_modify_cell` | Modify an editable cell. On a TableControl it scrolls to the row first and refuses if the row is still not visible afterwards, instead of writing another row |
-| `sap_set_current_cell` | Set the focused cell |
+| `sap_set_current_cell` | Set the focused cell. In a table control an error with `error_code: focus_not_set` when SAP GUI left the focus elsewhere |
 | `sap_get_column_info` | Get column names, titles, and metadata (ALV: data type and key flag; table control: cell type and cell ID template) |
 | `sap_get_current_cell` | Get the current focused cell |
 | `sap_select_multiple_rows` | Select multiple rows |
