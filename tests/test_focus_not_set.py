@@ -138,7 +138,7 @@ class TestSetFocus:
         assert result["error_code"] == "focus_not_set"
         assert result["focus"] == OTHER
 
-    def test_in_business_client_the_hint_says_what_the_user_can_do(self):
+    def test_in_business_client_the_hint_names_the_status_bar_call_then_the_click(self):
         window = _Window()
         _focus_on(window)
         controller = _controller(window, _Element(window, FIELD, takes="ignored"))
@@ -149,9 +149,13 @@ class TestSetFocus:
         result = controller.set_focus(FIELD)
 
         assert result["error_code"] == "focus_not_set"
-        assert "SAP Business Client does not set the focus" in result["hint"]
-        assert "click into the SAP screen" in result["hint"]
-        assert "sap_get_screen_info" not in result["hint"]
+        hint = result["hint"]
+        assert "SAP Business Client does not set the focus" in hint
+        assert "sap_set_focus on the status bar (wnd[0]/sbar)" in hint
+        assert "click into the SAP screen" in hint
+        # The call the agent can make itself comes before the user's click.
+        assert hint.index("wnd[0]/sbar") < hint.index("click into the SAP screen")
+        assert "sap_get_screen_info" not in hint
 
     def test_a_session_of_sap_logon_gets_the_general_hint(self):
         window = _Window()
@@ -164,6 +168,7 @@ class TestSetFocus:
         result = controller.set_focus(FIELD)
 
         assert "Business Client" not in result["hint"]
+        assert "sbar" not in result["hint"]
 
     @pytest.mark.parametrize("takes", ["system", "gui"])
     def test_either_property_naming_the_element_counts(self, takes):

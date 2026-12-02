@@ -51,7 +51,7 @@ Classic transactions in SAP Business Client run in an embedded SAP GUI for Windo
 - `sap_list_connections` reports Business Client sessions with `host: "sapguiserver"`. The tabs of one Business Client window are sessions of one connection; a second system is a second connection.
 - Business Client connections have no SAP Logon description; the list shows the system and client instead, for example `DEV (100)`.
 - Pressing Back repeatedly closes the tab instead of landing on the SAP Easy Access menu.
-- A focus call is ignored while another application is the active window, so `sap_set_focus` followed by F2 or F4 needs Business Client in front. The tool says so instead of reporting success: [Troubleshooting](TROUBLESHOOTING.md#sap-gui-did-not-set-the-focus).
+- A focus call on a field is ignored while another application is the active window, so `sap_set_focus` followed by F2 or F4 does nothing there. The tool says so instead of reporting success, and its hint names what helped in our tests, a focus call on the status bar first: [Troubleshooting](TROUBLESHOOTING.md#sap-gui-did-not-set-the-focus).
 - A Fiori launchpad connection may show a transaction as SAP GUI for HTML. Such a transaction is invisible to scripting.
 
 ## Licensing
