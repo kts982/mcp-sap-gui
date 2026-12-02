@@ -101,6 +101,46 @@ def test_batch_lookup_failure_does_not_reuse_previous_element():
     assert result["results"] == {missing: "error: Could not set field"}
 
 
+def test_batch_reports_element_not_found(monkeypatch):
+    first = FakeField(max_length=2)
+    c = make_controller({FIELD: first})
+    missing = "wnd[0]/usr/txtNOT-THERE"
+
+    original_find = c._session.findById
+
+    def find_by_id(element_id):
+        if element_id == missing:
+            raise Exception(
+                -2147352567,
+                "Exception occurred.",
+                (
+                    619,
+                    "SAP Frontend Server",
+                    "The control could not be found by id.",
+                    r"C:\secret\sapfront.HLP",
+                    393215,
+                    0,
+                ),
+                None,
+            )
+        return original_find(element_id)
+
+    monkeypatch.setattr(c._session, "findById", find_by_id)
+
+    result = c.set_batch_fields({FIELD: "ab", missing: "abc"})
+
+    assert result["succeeded"] == 1
+    assert result["failed"] == 1
+    assert result["results"] == {
+        missing: (
+            "error: Could not set field: "
+            "no element with this ID on the current screen"
+        ),
+    }
+    assert first.text == "ab"
+    assert "sapfront.HLP" not in str(result)
+
+
 def test_batch_success_path_reads_no_extra_properties():
     class CountingField(FakeField):
         reads = 0

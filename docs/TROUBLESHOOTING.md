@@ -33,6 +33,8 @@
 
 Element IDs differ between SAP systems, releases and customizing. The assistant should discover them on the screen (`sap_get_screen_elements`) instead of guessing; ask it to look at the screen again.
 
+When SAP GUI cannot find an ID (its error 619), the result says so: the `error` text ends with "no element with this ID on the current screen", `error_code` is `element_not_found`, and a `hint` tells the assistant to read the screen again (`sap_get_screen_info`, `sap_get_screen_elements`) instead of trying the same ID. In `sap_set_batch_fields` the line of that field carries the same text.
+
 ## SAP Logon exits during a read
 
 A SAP GUI build can fail on the server's one-call reads (`GetObjectTree`). Switch them off per call site with `MCP_SAP_GUI_DISABLE_OBJECT_TREE`, and find the call that fails with `MCP_SAP_GUI_TRACE_FILE`: [Switches for a misbehaving SAP GUI build](SAP_GUI_VERSIONS.md#switches-for-a-misbehaving-sap-gui-build).

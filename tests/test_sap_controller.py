@@ -2161,6 +2161,93 @@ class TestSensitiveLogging:
 
         assert result["error"] == "Could not read field"
         assert "srv042.internal" not in result["error"]
+        assert "error_code" not in result
+        assert "hint" not in result
+
+    def test_read_field_returns_element_not_found(self):
+        """SAP error 619 should provide actionable diagnostics."""
+        controller = self._make_controller_with_session()
+
+        controller._session.findById.side_effect = Exception(
+            -2147352567,
+            "Exception occurred.",
+            (
+                619,
+                "SAP Frontend Server",
+                "The control could not be found by id.",
+                r"C:\secret\sapfront.HLP",
+                393215,
+                0,
+            ),
+            None,
+        )
+
+        result = controller.read_field("wnd[0]/usr/txtFIELD")
+
+        assert result["error"] == (
+            "Could not read field: "
+            "no element with this ID on the current screen"
+        )
+        assert result["error_code"] == "element_not_found"
+        assert "sap_get_screen_info" in result["hint"]
+        assert "sap_get_screen_elements" in result["hint"]
+        assert "sapfront.HLP" not in str(result)
+        assert "secret" not in str(result)
+
+    def test_get_screen_info_omits_element_not_found_hint(self):
+        """Screen discovery keeps the error code without a recovery hint."""
+        controller = self._make_controller_with_session()
+
+        controller._user_area_ids = MagicMock(
+            side_effect=Exception(
+                -2147352567,
+                "Exception occurred.",
+                (
+                    619,
+                    "SAP Frontend Server",
+                    "The control could not be found by id.",
+                    r"C:\secret\sapfront.HLP",
+                    393215,
+                    0,
+                ),
+                None,
+            )
+        )
+
+        result = controller.get_screen_info()
+
+        assert result["error"] == (
+            "Could not read screen information: "
+            "no element with this ID on the current screen"
+        )
+        assert result["error_code"] == "element_not_found"
+        assert "hint" not in result
+        assert "sapfront.HLP" not in str(result)
+
+    def test_read_field_preserves_other_com_errors(self):
+        """Other SAP COM errors should retain the existing response."""
+        controller = self._make_controller_with_session()
+
+        controller._session.findById.side_effect = Exception(
+            -2147352567,
+            "Exception occurred.",
+            (
+                617,
+                "SAP Frontend Server",
+                "Virtual key is not enabled.",
+                r"C:\secret\sapfront.HLP",
+                393215,
+                0,
+            ),
+            None,
+        )
+
+        result = controller.read_field("wnd[0]/usr/txtFIELD")
+
+        assert result["error"] == "Could not read field"
+        assert "error_code" not in result
+        assert "hint" not in result
+        assert "sapfront.HLP" not in str(result)
 
 
 class TestTreeParentKeyFix:

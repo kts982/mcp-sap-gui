@@ -80,6 +80,10 @@ _ALL_SITES_VALUES = frozenset({"1", "true", "yes", "on", "all"})
 _DISP_E_UNKNOWNNAME = -2147352570
 _DISP_E_MEMBERNOTFOUND = -2147352573
 _NOT_SUPPORTED_HRESULTS = frozenset({_DISP_E_UNKNOWNNAME, _DISP_E_MEMBERNOTFOUND})
+_DISP_E_EXCEPTION = -2147352567  # 0x80020009
+
+# SAP GUI Scripting API, section 1.4.2 (GuiErrorType).
+_GUI_ERR_FIND_BY_ID = 619
 # Never asked of GetObjectTree. On SAP GUI 8.00 (PL14 and PL16 seen) a call
 # that requests Selected fails, and SAP Logon often dies with every session
 # in it (issue #22); every other property read fine on the same screens.
@@ -126,6 +130,27 @@ def _hresult(exc: BaseException) -> Optional[int]:
     args = getattr(exc, "args", ())
     if args and isinstance(args[0], int):
         return args[0]
+    return None
+
+
+def _sap_error_code(exc: BaseException) -> Optional[int]:
+    """Return the SAP GUI error code from COM exception info, else None."""
+    if _hresult(exc) != _DISP_E_EXCEPTION:
+        return None
+
+    excepinfo = getattr(exc, "excepinfo", None)
+    args = getattr(exc, "args", ())
+
+    if excepinfo is None and len(args) >= 3:
+        excepinfo = args[2]
+
+    if (
+        isinstance(excepinfo, tuple)
+        and len(excepinfo) == 6
+        and type(excepinfo[0]) is int
+    ):
+        return excepinfo[0]
+
     return None
 
 
@@ -541,6 +566,9 @@ class SAPGUIControllerBase:
 
     def _sanitize_error_message(self, exc: Exception, fallback: str) -> str:
         """Return a client-safe error message without raw COM details."""
+        if _sap_error_code(exc) == _GUI_ERR_FIND_BY_ID:
+            return f"{fallback}: no element with this ID on the current screen"
+
         message = str(exc).strip()
         if isinstance(exc, SAPGUINotAvailableError):
             return _NOT_AVAILABLE_MESSAGE + " and SAP GUI Scripting is enabled."
@@ -571,6 +599,7 @@ class SAPGUIControllerBase:
 
     def _error_result(
         self, context: Dict[str, Any], exc: Exception, fallback: str,
+        *, include_hint: bool = True,
     ) -> Dict[str, Any]:
         """Log full error details server-side and return a safe client payload."""
         logger.warning(
@@ -581,6 +610,16 @@ class SAPGUIControllerBase:
         )
         result = dict(context)
         result["error"] = self._sanitize_error_message(exc, fallback)
+
+        if _sap_error_code(exc) == _GUI_ERR_FIND_BY_ID:
+            result["error_code"] = "element_not_found"
+            if include_hint:
+                result["hint"] = (
+                    "Use sap_get_screen_info to check the active window "
+                    "and sap_get_screen_elements to rediscover element IDs. "
+                    "Do not retry the same ID."
+                )
+
         return result
 
     def _require_session(self):
@@ -1425,7 +1464,10 @@ class SAPGUIControllerBase:
 
             return result
         except Exception as e:
-            return self._error_result({}, e, "Could not read screen information")
+            return self._error_result(
+                {}, e, "Could not read screen information",
+                include_hint=False,
+            )
 
     def _user_area_ids(self, window_id: str) -> Tuple[List[str], List[str]]:
         """The window's sub-screens and pushbutton IDs, in one walk.

@@ -4,6 +4,10 @@ Every release and what changed for someone running the server. The [GitHub relea
 
 ## Unreleased
 
+### Added
+
+- **An element that cannot be found now tells the assistant how to recover** ([#80](https://github.com/kts982/mcp-sap-gui/pull/80), [issue #72](https://github.com/kts982/mcp-sap-gui/issues/72)). SAP GUI error 619 (`Gui_Err_FindById`) now carries `error_code: element_not_found` and a `hint` to inspect the current screen with `sap_get_screen_info` and `sap_get_screen_elements`, then retry with the correct ID. The screen info tool itself returns the error code without the hint. Batch field results keep their existing format but explain why the element could not be found. Other errors and the COM retry policy are unchanged. Not covered yet: `sap_get_screen_elements` still answers a container that is not on the screen with a plain error.
+
 ### Dependencies
 
 - `fastmcp` 4.1.4 → 4.2.6 ([#78](https://github.com/kts982/mcp-sap-gui/pull/78)); the accepted range is now `>=4.1.3,<4.3`. Nothing changes in what the server does: the tests pass on both protocol versions, and a live run over stdio (the attach notice, a refused save, `--client-approves save`, a tool hidden by `--profile`) gave the same results as on 4.1.4. Two things changed inside FastMCP that the server follows. A tool an MCP App may call is also reachable under a hashed name, whose form is now `__<hash>_<name>`; the confirmation gate reads it with FastMCP's own parser, so such a call is still gated under the tool's own name. The resource of the `sap_preview` card is now `ui://prefab/renderer/...`. With the update `authlib` is no longer installed and `uncalled-for` goes from 0.4.1 to 0.6.3. FastMCP 4.2 needs Python 3.11, which the server already requires.
