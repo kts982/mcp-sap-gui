@@ -6,7 +6,7 @@ Every release and what changed for someone running the server. The [GitHub relea
 
 ### Added
 
-- **An element that cannot be found now tells the assistant how to recover** ([issue #72](https://github.com/kts982/mcp-sap-gui/issues/72)). SAP GUI error 619 (`Gui_Err_FindById`) now carries `error_code: element_not_found` and a `hint` to inspect the current screen with `sap_get_screen_info` and `sap_get_screen_elements`, then retry with the correct ID. The screen info tool itself returns the error code without the hint. Batch field results keep their existing format but explain why the element could not be found. Other errors and the COM retry policy are unchanged.
+- **An element that cannot be found now tells the assistant how to recover** ([#80](https://github.com/kts982/mcp-sap-gui/pull/80), [issue #72](https://github.com/kts982/mcp-sap-gui/issues/72)). SAP GUI error 619 (`Gui_Err_FindById`) now carries `error_code: element_not_found` and a `hint` to inspect the current screen with `sap_get_screen_info` and `sap_get_screen_elements`, then retry with the correct ID. The screen info tool itself returns the error code without the hint. Batch field results keep their existing format but explain why the element could not be found. Other errors and the COM retry policy are unchanged. Not covered yet: `sap_get_screen_elements` still answers a container that is not on the screen with a plain error.
 
 ### Dependencies
 

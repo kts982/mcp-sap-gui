@@ -33,13 +33,7 @@
 
 Element IDs differ between SAP systems, releases and customizing. The assistant should discover them on the screen (`sap_get_screen_elements`) instead of guessing; ask it to look at the screen again.
 
-SAP GUI error 619 (`Gui_Err_FindById`) means that the control could not be found by its ID. The result carries `error_code: element_not_found` and a `hint` to inspect the current screen with `sap_get_screen_info` and `sap_get_screen_elements`, then retry with the correct element ID.
-
-In batch field operations, the individual field result says `error: Could not set field: no element with this ID on the current screen`. The batch result format is unchanged.
-
-The server does not automatically retry this error. Rediscover the element on the current screen before retrying.
-
-The screen info tool itself returns the error code without the hint, because it takes no element ID from the caller.
+When SAP GUI cannot find an ID (its error 619), the result says so: the `error` text ends with "no element with this ID on the current screen", `error_code` is `element_not_found`, and a `hint` tells the assistant to read the screen again (`sap_get_screen_info`, `sap_get_screen_elements`) instead of trying the same ID. In `sap_set_batch_fields` the line of that field carries the same text.
 
 ## SAP Logon exits during a read
 
