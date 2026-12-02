@@ -1917,7 +1917,13 @@ async def sap_set_focus(element_id: str, ctx: Context) -> dict:
 
     Some SAP actions require focus on a specific element before they work
     (e.g., F4 search help on a field). Use this to set focus before
-    sending keys with sap_send_key."""
+    sending keys with sap_send_key.
+
+    The focus is read back. If SAP GUI left it elsewhere, the result is an
+    error with error_code `focus_not_set` and `focus` names the element that
+    has it: do not send the key then, it would act there. On success `focus`
+    is given only when another element than the one named has the focus (a
+    table control passes it to a cell, a toolbar to a button)."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.set_focus(element_id))
@@ -2060,7 +2066,11 @@ async def sap_double_click_cell(table_id: str, row: int, column: str, ctx: Conte
     """Double-click a cell in a table/grid (often opens details or drills down).
 
     Row is zero-based. Column is the column name (from sap_read_table
-    or sap_get_column_info). Works on both ALV and TableControl."""
+    or sap_get_column_info). Works on both ALV and TableControl.
+
+    In a table control the cell gets the focus and F2 is sent. If SAP GUI
+    left the focus elsewhere, F2 is not sent and the result is an error with
+    error_code `focus_not_set`."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(
@@ -2083,7 +2093,9 @@ async def sap_modify_cell(grid_id: str, row: int, column: str, value: str, ctx: 
 async def sap_set_current_cell(grid_id: str, row: int, column: str, ctx: Context) -> dict:
     """Set the current (focused) cell in an ALV grid or table control.
 
-    Useful before pressing toolbar buttons that act on the current cell."""
+    Useful before pressing toolbar buttons that act on the current cell.
+    In a table control the result is an error with error_code
+    `focus_not_set` when SAP GUI left the focus elsewhere."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.set_current_cell(grid_id, row, column))
