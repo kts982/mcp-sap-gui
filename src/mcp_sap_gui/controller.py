@@ -108,14 +108,18 @@ _FOCUS_NOT_SET_HINT = (
 # Business Client loses the keyboard focus inside its own thread when the
 # user clicks into another application, and ignores a focus call on a field
 # from then on. A focus call on the status bar gives the SAP screen that
-# focus back and leaves Business Client in the background; the focus call on
-# the field worked after it in 4 of 4 runs (SAP GUI 8.10 PL1, issue #79).
-# One machine and one patch level, so it is a hint and not a silent retry.
+# focus back; the focus call on the field worked after it in 7 of 7 runs
+# (SAP GUI 8.10 PL1, issue #79). In four of them Business Client stayed
+# behind, in three it also became the active window, and what decides that
+# is not known, so the hint says that it can. One machine and one patch
+# level, and a window that may come to the front while the user types: a
+# hint for the agent, not a silent retry here.
 _FOCUS_NOT_SET_HINT_EMBEDDED = (
     "SAP Business Client does not set the focus on a field while another "
     "application is the active window. Call sap_set_focus on the status bar "
-    "(wnd[0]/sbar), then repeat this call. If the focus is still not set, "
-    "the user can click into the SAP screen and leave it in front."
+    "(wnd[0]/sbar), then repeat this call; that can bring Business Client "
+    "to the front. If the focus is still not set, the user can click into "
+    "the SAP screen and leave it in front."
 )
 _FOCUS_NOT_SET_HINT_OTHER = (
     "Use sap_get_screen_info to check which window is active, then repeat "

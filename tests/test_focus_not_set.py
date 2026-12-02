@@ -152,6 +152,7 @@ class TestSetFocus:
         hint = result["hint"]
         assert "SAP Business Client does not set the focus" in hint
         assert "sap_set_focus on the status bar (wnd[0]/sbar)" in hint
+        assert "can bring Business Client to the front" in hint
         assert "click into the SAP screen" in hint
         # The call the agent can make itself comes before the user's click.
         assert hint.index("wnd[0]/sbar") < hint.index("click into the SAP screen")
