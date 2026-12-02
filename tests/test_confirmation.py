@@ -748,8 +748,14 @@ class TestTagLookupFailsClosed:
         assert await _confirm_mod._tool_tags(ctx, "no_such_tool") == {"write"}
 
     def test_a_hashed_name_is_gated_under_the_tools_own_name(self):
-        # FastMCP 4 also routes a tool an MCP App may call as <hash>_<name>.
-        assert _confirm_mod._local_name("0123456789ab_sap_set_field") == "sap_set_field"
+        # FastMCP 4 also routes a tool an MCP App may call under a hashed
+        # name. Built by FastMCP itself: the form changed in 4.2
+        # (<hash>_<name> became __<hash>_<name>).
+        from fastmcp.server.providers.addressing import hashed_backend_name
+
+        hashed = hashed_backend_name("some-app", "sap_set_field")
+        assert hashed != "sap_set_field"
+        assert _confirm_mod._local_name(hashed) == "sap_set_field"
         assert _confirm_mod._local_name("sap_set_field") == "sap_set_field"
 
     async def test_all_writes_still_prompts_when_the_lookup_raises(self, srv):
