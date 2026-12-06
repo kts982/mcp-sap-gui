@@ -146,24 +146,27 @@ async def test_save_button_is_not_pressed_after_the_screen_changed(default_confi
     controller.press_button.assert_not_called()
 
 
-def _slow_answer_round(controller):
+def _slow_answer_round(controller, clock):
     """check_vkey takes 300 ms when the answer round reads SAP again."""
     calls = []
 
     def check_vkey(*args, **kwargs):
         calls.append(1)
         if len(calls) > 1:
-            time.sleep(0.3)
+            clock.advance(0.3)
 
     controller.check_vkey.side_effect = check_vkey
 
 
-async def test_a_yes_is_timed_without_the_servers_own_work(default_config, monkeypatch):
+async def test_a_yes_is_timed_without_the_servers_own_work(
+        default_config, monkeypatch, frozen_clock):
     # The client answers at once; only the server's SAP reads in the answer
-    # round take time. That must not make the yes look like a person's.
+    # round take time. That must not make the yes look like a person's. The
+    # clock stands still but for those 300 ms, so the test does not depend on
+    # how fast the answer travels on this machine.
     monkeypatch.setattr(confirmation, "NO_DIALOG_MS", 250.0)
     controller = _save_controller(["Maintain User Profile"] * 2)
-    _slow_answer_round(controller)
+    _slow_answer_round(controller, frozen_clock)
     with patch.multiple(server, _ctrl=MagicMock(return_value=controller), _com=_inline):
         async with Client(server.mcp, elicitation_handler=_accept) as client:
             _, done = await _rounds(client.session, "sap_send_key", {"key": "F11"}, YES)
