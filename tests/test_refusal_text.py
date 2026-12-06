@@ -49,7 +49,9 @@ modern_only = pytest.mark.skipif(MCP_TEST_ERA == "legacy", reason="MCP 2026-07-2
 
 
 @pytest.fixture
-def real_threshold(monkeypatch):
+def real_threshold(monkeypatch, frozen_clock):
+    """The real threshold, and a clock that stands still: an answer given at
+    once takes 0 ms however slow the machine is."""
     monkeypatch.setattr(confirmation, "NO_DIALOG_MS", 250.0)
 
 

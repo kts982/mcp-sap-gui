@@ -1,6 +1,7 @@
 """Shared test fixtures."""
 
 import os
+import time
 from unittest.mock import MagicMock, patch
 
 import fastmcp
@@ -79,3 +80,41 @@ def answers_count_as_human(monkeypatch):
     set the threshold themselves (tests/test_no_dialog.py)."""
     from mcp_sap_gui import confirmation
     monkeypatch.setattr(confirmation, "NO_DIALOG_MS", 0.0)
+
+
+class FrozenClock:
+    """The clock mcp_sap_gui.confirmation reads, standing still.
+
+    The server times the answer to its question, and a yes or no faster than
+    confirmation.NO_DIALOG_MS did not come from a person. A test that needs
+    an answer given at once to count as that fast must not time the machine
+    it runs on: on a busy CI runner such an answer took 250 ms or more
+    through the in-memory client, and a test for "a fast yes is refused" saw
+    the yes go through (first CI run of PR #84, two of four jobs). With this
+    clock an answer takes 0 ms, or what the test adds with advance().
+    """
+
+    def __init__(self) -> None:
+        self._now = time.time()
+
+    def time(self) -> float:
+        return self._now
+
+    def perf_counter(self) -> float:
+        return self._now
+
+    def advance(self, seconds: float) -> None:
+        self._now += seconds
+
+
+@pytest.fixture
+def frozen_clock(monkeypatch):
+    """Answers take 0 ms, on any machine, unless the test advances the clock.
+
+    Only the confirmation module sees it; asyncio, the audit log and the
+    tests' own sleeps keep the real clock.
+    """
+    from mcp_sap_gui import confirmation
+    clock = FrozenClock()
+    monkeypatch.setattr(confirmation, "time", clock)
+    return clock

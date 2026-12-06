@@ -24,7 +24,10 @@ REAL_THRESHOLD = 250.0
 
 
 @pytest.fixture
-def real_threshold(monkeypatch):
+def real_threshold(monkeypatch, frozen_clock):
+    """The real threshold, and a clock that stands still: an answer given at
+    once takes 0 ms however slow the machine is. The tests for a slow answer
+    wait for real, against a lower threshold."""
     monkeypatch.setattr(confirmation, "NO_DIALOG_MS", REAL_THRESHOLD)
 
 
