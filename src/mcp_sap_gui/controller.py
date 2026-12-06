@@ -125,6 +125,21 @@ _FOCUS_NOT_SET_HINT_OTHER = (
     "Use sap_get_screen_info to check which window is active, then repeat "
     "the call."
 )
+# The transaction SAP Easy Access reports after logon. In SAP Business
+# Client a bare /n sent from there takes the session to S000, and Business
+# Client takes that as the end of the tab: "Do you want to exit?" came within
+# half a second, Cancel leads to a new logon and the old session stays alive
+# behind it. From inside a transaction /n lands on SESSION_MANAGER and does
+# no harm. Seen on SAP GUI 8.10 PL1. Not looked at: a start screen that
+# reports S000 (SAP Easy Access switched off). S000 is also what a session
+# reports that a hotspot opened inside an application, so it is no sign of a
+# start screen by itself.
+_EASY_ACCESS_TRANSACTION = "SESSION_MANAGER"
+_LEAVE_NOT_SENT_NOTE = (
+    "/n was not sent: the session is already on the SAP Easy Access start "
+    "screen. In SAP Business Client a /n sent there ends the tab (Business "
+    "Client asks \"Do you want to exit?\")."
+)
 # Never asked of GetObjectTree. On SAP GUI 8.00 (PL14 and PL16 seen) a call
 # that requests Selected fails, and SAP Logon often dies with every session
 # in it (issue #22); every other property read fine on the same screens.
@@ -685,6 +700,21 @@ class SAPGUIControllerBase:
             engine is application and rot_name != "SAPGUI"
             for rot_name, engine in self._rot_engines.items()
         )
+
+    def _on_embedded_start_screen(self) -> bool:
+        """True when a bare /n would end the tab the session runs in.
+
+        That is a session in a GUI server process (SAP Business Client) that
+        is on SAP Easy Access as the logon left it. False for a session of
+        SAP Logon, inside a transaction, and when it cannot be told.
+        """
+        if not self._in_gui_server():
+            return False
+        try:
+            transaction = self._session.Info.Transaction
+        except Exception:
+            return False
+        return transaction == _EASY_ACCESS_TRANSACTION
 
     def _focus_after_set(self, element) -> Tuple[Optional[bool], Optional[str]]:
         """Whether SetFocus() on *element* took, and where the focus is.
@@ -1331,6 +1361,17 @@ class SAPGUIControllerBase:
             # A bare /n leaves the current transaction; StartTransaction("")
             # has nothing to start, so it goes through the command field too.
             leaves_transaction = upper.strip() == "/N"
+
+            # In Business Client a /n on the start screen ends the tab
+            # (_EASY_ACCESS_TRANSACTION). There is no transaction to leave
+            # there, so nothing is sent and the result says so.
+            if leaves_transaction and self._on_embedded_start_screen():
+                logger.info("Bare /n not sent: the embedded session is on its start screen")
+                return {
+                    "transaction": _strip_tcode_prefix(tcode),
+                    "screen": self.get_screen_info(),
+                    "note": _LEAVE_NOT_SENT_NOTE,
+                }
 
             if opens_new_session or leaves_transaction or upper.startswith("/*"):
                 self._session.findById("wnd[0]/tbar[0]/okcd").text = tcode
