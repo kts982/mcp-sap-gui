@@ -231,7 +231,9 @@ class TestTheFolder:
         assert resolve_policy_file(None) is None
         assert not default_policy_path().startswith(str(decoy))
 
-    def test_a_named_file_needs_no_folder(self, tmp_path, monkeypatch):
+    def test_naming_a_file_does_not_ask_for_the_folder(self, tmp_path, monkeypatch):
+        # The lookup of the policy file alone. The server still needs the
+        # folder for the rules per system (TestTheServerStart).
         def no_answer():
             raise PolicyError("Cannot find the user's folder: test")
 
@@ -253,11 +255,15 @@ class TestTheFolder:
         with pytest.raises(PolicyError) as caught:
             resolve_policy_file(None)
 
-        # The way out is part of the message.
+        # A named policy file is no way out and is not offered: it does not
+        # replace the folder, the rules per system are read from it as well.
+        # What helps is the folder itself.
         assert str(caught.value) == (
-            "Cannot find the user's folder: test. To start without the "
-            "per-user policy file, name one with --policy-file or "
-            "MCP_SAP_GUI_POLICY_FILE")
+            "Cannot find the user's folder: test. The server reads the "
+            "user's own rules from that folder (policy.json, systems.json) "
+            "and does not start without it. Start it from an account whose "
+            "AppData folder can be reached: log on to Windows again when it "
+            "gave a temporary profile, or reconnect a redirected folder")
 
 
 class TestTheServerStart:
@@ -282,7 +288,30 @@ class TestTheServerStart:
         assert stopped.value.code == 2
         message = capsys.readouterr().err
         assert "transaction policy: Cannot find the user's folder" in message
-        assert "--policy-file or MCP_SAP_GUI_POLICY_FILE" in message
+        assert "does not start without it" in message
+
+    def test_a_named_policy_file_does_not_start_it_either(
+            self, tmp_path, monkeypatch, capsys):
+        """systems.json has no option and no variable for its place. Without
+        the folder the server cannot tell whether the user wrote rules per
+        system, and it does not go on as if there were none."""
+        def no_answer():
+            raise PolicyError("Cannot find the user's folder: test")
+
+        monkeypatch.setattr(policy, "_account_appdata", no_answer)
+        named = tmp_path / "policy.json"
+        named.write_text("{}", encoding="utf-8")
+
+        for option in (["--policy-file", str(named)], []):
+            if not option:
+                monkeypatch.setenv("MCP_SAP_GUI_POLICY_FILE", str(named))
+            with pytest.raises(SystemExit) as stopped:
+                self._main(monkeypatch, *option)
+
+            assert stopped.value.code == 2
+            message = capsys.readouterr().err
+            assert "rules per system: Cannot find the user's folder" in message
+            assert "does not start without it" in message
 
     def test_the_per_user_file_is_read_whatever_the_variable_says(
             self, user_appdata, tmp_path, monkeypatch):

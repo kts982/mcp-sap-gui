@@ -30,6 +30,7 @@ tool body on the single-threaded COM executor.
 from __future__ import annotations
 
 import contextvars
+import inspect
 import json
 import logging
 import time
@@ -956,7 +957,11 @@ class ConfirmationMiddleware(Middleware):
         # Ordering fix: this middleware runs upstream of the tool body, so a
         # call that read-only mode or the transaction policy would reject must
         # be rejected here — never prompt for a call that cannot run.
-        self._precheck(tool_name, args, ctx)
+        # The precheck may be a coroutine function: with rules per SAP
+        # system it reads the system of the session first, a COM call.
+        checked = self._precheck(tool_name, args, ctx)
+        if inspect.isawaitable(checked):
+            await checked
 
         answer = await ask_user(
             ctx,

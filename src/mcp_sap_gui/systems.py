@@ -30,6 +30,11 @@ This module only reads a file and answers what it says for one system. How
 the user's file, the machine-wide file and the launch options count together
 is decided where the rules are enforced.
 
+The user's file is ``systems.json`` in the user's own folder
+(``policy.user_folder``). No option and no variable names another place: a
+launch option can come from a project file that an assistant may edit, the
+user's own folder cannot.
+
 A file that cannot be read as intended raises PolicyError with the file and
 the line: startup must stop rather than fall back to something looser.
 
@@ -41,6 +46,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from bisect import bisect_left
 from dataclasses import dataclass, field
@@ -48,12 +54,17 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .policy import (
     DEFAULT_PRESET,
+    NO_FOLDER_NO_START,
     SYSTEM_PRESETS,
     PolicyError,
     TransactionPolicy,
     normalize_pattern,
     preset_policy,
+    user_folder,
 )
+
+# The user's own file, in the user's folder.
+USER_FILE_NAME = "systems.json"
 
 # Whose file it is. The user's file may loosen, so its loose values have to
 # name system and client; the machine-wide file can only tighten, so every
@@ -148,6 +159,44 @@ class SystemsFile:
                     set_in[key] = place
                     break
         return RuleInForce(system=name, set_in=set_in, **values)
+
+    def places_that_set(self, key: str) -> List[Tuple[str, int]]:
+        """The entries that set *key*, each with its line: ``default`` first,
+        then the systems as written. Empty when no entry sets it."""
+        if key not in ENTRY_KEYS:
+            raise ValueError(f"Unknown key of an entry: {key!r}")
+        return [
+            (name, rule.line)
+            for name, rule in [("default", self.default), *self.systems.items()]
+            if getattr(rule, key) is not None
+        ]
+
+
+def load_user_systems_file(
+    normalize_code: Callable[[str], str],
+) -> Optional[SystemsFile]:
+    """Read the user's own ``systems.json``. None when there is no such file.
+
+    Only a file that is not there counts as none. A file that is there and
+    cannot be read (no access, a folder of that name) raises, as does a
+    user's folder that cannot be found: going on without the file could be
+    looser than the file.
+    """
+    try:
+        folder = user_folder()
+    except PolicyError as exc:
+        raise PolicyError(f"{exc}. {NO_FOLDER_NO_START}") from exc
+    path = os.path.join(folder, USER_FILE_NAME)
+    try:
+        # Opened once and read: asking first whether the file exists would
+        # leave a moment in which it can change.
+        with open(path, "rb") as handle:
+            raw = handle.read()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise PolicyError(f"Cannot read {path!r}: {exc}") from exc
+    return parse_systems_file(raw, path, normalize_code, kind=USER)
 
 
 def load_systems_file(

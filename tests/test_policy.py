@@ -24,6 +24,7 @@ from mcp_sap_gui.policy import (
     resolve_policy_file,
 )
 from mcp_sap_gui.session_manager import SessionManager
+from tests.stdio_launcher import server_args
 
 normalize_code = srv_mod._normalize_transaction_code
 
@@ -400,24 +401,29 @@ class TestServerIntegration:
 
 
 class TestStartupFailsClosed:
-    def _run(self, *args):
-        # Every case names --policy-file, so the child does not look into
-        # the user's folder of this PC. A case that names none has to start
-        # the server through tests/stdio_launcher.py.
+    def _run(self, *args, tmp_path):
+        # Through the launcher, with an empty folder as the user's: the
+        # server reads systems.json from the user's folder whatever policy
+        # file is named, and must not find the one of this PC.
+        appdata = tmp_path / "appdata"
+        appdata.mkdir()
         return subprocess.run(
-            [sys.executable, "-m", "mcp_sap_gui.server", *args],
+            [sys.executable, *server_args(appdata, *args)],
             capture_output=True, text=True, timeout=60,
         )
 
     def test_missing_policy_file_stops_the_server(self, tmp_path):
-        result = self._run("--policy-file", str(tmp_path / "missing.json"))
+        result = self._run(
+            "--policy-file", str(tmp_path / "missing.json"), tmp_path=tmp_path)
 
         assert result.returncode == 2
         assert "transaction policy" in result.stderr
         assert "not found" in result.stderr
 
     def test_invalid_policy_file_stops_the_server(self, tmp_path):
-        result = self._run("--policy-file", _write(tmp_path, {"block": "SU01"}))
+        result = self._run(
+            "--policy-file", _write(tmp_path, {"block": "SU01"}),
+            tmp_path=tmp_path)
 
         assert result.returncode == 2
         assert "must be a list" in result.stderr
