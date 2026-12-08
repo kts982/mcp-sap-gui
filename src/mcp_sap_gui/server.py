@@ -841,14 +841,18 @@ def precheck_before_confirmation(tool_name: str, args,
             if isinstance(tcode, str):
                 _enforce_transaction_policy(tcode)
         elif tool_name == "sap_set_field":
-            _check_okcode_bypass(get("field_id"), get("value"))
+            # A value that is no text never reaches the body: the call
+            # fails its validation there, and here it is left to that.
+            if isinstance(get("value"), str):
+                _check_okcode_bypass(get("field_id"), get("value"))
         elif tool_name == "sap_set_batch_fields":
             fields = get("fields")
             if isinstance(fields, dict):
                 for fid, val in fields.items():
-                    _check_okcode_bypass(fid, str(val))
+                    _check_okcode_bypass(fid, val)
         elif tool_name == "sap_set_textedit":
-            _check_okcode_bypass(get("textedit_id"), get("text"))
+            if isinstance(get("text"), str):
+                _check_okcode_bypass(get("textedit_id"), get("text"))
     except ValueError as exc:
         raise ToolError(f"Error calling tool '{tool_name}': {exc}") from exc
 
@@ -948,19 +952,31 @@ def _is_okcode_field(field_id: str) -> bool:
 def _okcode_start_token(value: object) -> str | None:
     """Return the code a command-field value tries to start, or None.
 
-    Only for values the normalizer could not parse. A value that starts with
-    /n, /o, /* or * (after any leading '=') starts a transaction; the code is
-    the first token after the prefix, up to whitespace or ';'. Anything else
-    (``%PC``, ``&ALL``) is a function code and returns None, as does a bare
-    prefix, which names no code.
+    Only for values the normalizer could not parse as a whole. The code is
+    the first word of the value: SAP ends it at the first space, with a
+    prefix and without one (seen on SAP GUI 8.10: ``SE11 X`` and
+    ``/nSE11 X`` start SE11; what follows the space does not count).
+
+    - A value that starts with /n, /o, /* or * (after any leading '=')
+      starts a transaction. The word behind the prefixes is returned
+      whatever it is, so that the caller can refuse what it cannot check.
+      Where that word is empty and text follows (``/n;SU01``), the text up
+      to the next space is returned, which is the name SAP looks up; it is
+      no code, so the caller refuses it. Only a bare prefix returns None.
+    - A value without a prefix (``SU01 X``) returns its first word when that
+      is a transaction code. Anything else (``%PC X``, ``&ALL``) is a
+      function code and returns None.
+
+    The word ends at whitespace or ';'. SAP ends it at a space only and
+    reads ``SU01;X`` as one name, which it does not know. Ending it in more
+    places checks more than SAP starts, never less.
     """
     if not isinstance(value, str):
         return None
     text = value.strip()
     lead = _LEADING_EQUALS_RE.match(text)
     pos = lead.end() if lead else 0
-    if not _OKCODE_ONE_PREFIX_RE.match(text, pos):
-        return None
+    has_prefix = _OKCODE_ONE_PREFIX_RE.match(text, pos) is not None
     # Prefixes come off one at a time, and a code in a namespace is where it
     # stops, also when the namespace starts with N or O
     # (/*/OPT/VIM_WP FIELD=VALUE names /OPT/VIM_WP, not PT/VIM_WP). By
@@ -971,11 +987,17 @@ def _okcode_start_token(value: object) -> str | None:
             stop = _OKCODE_TOKEN_END_RE.search(text, pos)
             end = stop.start() if stop else len(text)
         if _is_namespaced_code(text, pos, end):
-            return text[pos:end]
+            break
         one = _OKCODE_ONE_PREFIX_RE.match(text, pos)
         if not one:
-            return text[pos:end] or None
+            break
         pos = one.end()
+    token = text[pos:end]
+    if has_prefix:
+        return token or text[pos:].split(" ", 1)[0] or None
+    if _normalize_transaction_code(token, strict=False) is None:
+        return None
+    return token
 
 
 def _command_field_code(value: object) -> str | None:
@@ -984,25 +1006,26 @@ def _command_field_code(value: object) -> str | None:
     The command field takes one prefix off whatever follows, also off a code
     in a namespace that was typed without a prefix: there ``/OPT/VIM_WP`` is
     ``/o`` and the code ``PT/VIM_WP`` (seen on SAP GUI 8.10: it opens a
-    session that answers "Transaction PT/XX01 is unknown"). With field
-    values behind the code (``/*XD03 KUNNR=1``) it is the first token. None
-    when what is left is not a code.
+    session that answers "Transaction PT/XX01 is unknown"). The code is the
+    first word of what is left (``/*XD03 KUNNR=1``, ``SE11 X``). None when
+    that word is not a code.
+
+    Behind a leading ``=`` no prefix comes off: ``=/OPT/VIM_WP`` is the code
+    ``/OPT/VIM_WP``, and ``=/nSE11`` is the name ``/NSE11``, which SAP does
+    not know (both seen on SAP GUI 8.10).
     """
     if not isinstance(value, str):
         return None
     text = value.strip().upper()
     lead = _LEADING_EQUALS_RE.match(text)
     if lead:
-        text = text[lead.end():]
-    match = _OKCODE_ONE_PREFIX_RE.match(text)
-    rest = text[match.end():].strip() if match else text
+        rest = text[lead.end():]
+    else:
+        match = _OKCODE_ONE_PREFIX_RE.match(text)
+        rest = text[match.end():].strip() if match else text
     if _SESSION_CLOSE_RE.fullmatch(rest):
         return "/I"
-    if _TRANSACTION_CODE_RE.fullmatch(rest):
-        return rest
-    if not match:
-        return None
-    token = re.split(r"[\s;]", rest, maxsplit=1)[0]
+    token = _OKCODE_TOKEN_END_RE.split(rest, maxsplit=1)[0]
     return token if _TRANSACTION_CODE_RE.fullmatch(token) else None
 
 
@@ -1010,11 +1033,23 @@ def _check_okcode_bypass(field_id: str, value: str):
     """Block attempts to execute blocked transactions via the OK-code field."""
     if not _is_okcode_field(field_id):
         return
+    if not isinstance(value, str):
+        # sap_set_batch_fields takes any JSON value. SAP GUI converts one
+        # that is no text its own way (100.0 arrives as 100, 1.5 as 1,5,
+        # true as -1), so the text checked here would not be the text SAP
+        # reads.
+        raise ValueError(
+            f"The value for the command field {field_id!r} is no text "
+            f"({type(value).__name__}). SAP GUI would convert it its own "
+            "way, and the security policy could not check what SAP then "
+            "reads; refused. Send the value as text."
+        )
     candidate = _normalize_transaction_code(value, strict=False)
     if candidate is None:
-        # Fail closed for values that start a transaction but do not parse
-        # as a whole (/*SU01 FIELD=VALUE, *SU01): check the code they name,
-        # and refuse when there is no code the policy can check.
+        # A value that does not parse as a whole (/*SU01 FIELD=VALUE,
+        # SU01 X, *SU01): check the code it names, its first word. Fail
+        # closed when a prefix says that a transaction starts and there is
+        # no code the policy can check.
         token = _okcode_start_token(value)
         if token is None:
             return
@@ -1034,10 +1069,13 @@ def _check_okcode_bypass(field_id: str, value: str):
     if typed is None or typed == candidate:
         return
     if not _is_transaction_allowed(typed)[0]:
+        reason = ("the transaction policy does not permit"
+                  if not config.policy.permits(typed)
+                  else "the allowed transaction list does not have")
         raise ValueError(
             f"Command field value {value.strip()!r} is blocked by security "
             f"policy: SAP reads it as a prefix and the code {typed}, not as "
-            f"{candidate}, and the transaction policy does not permit "
+            f"{candidate}, and {reason} "
             f"{typed}. Write /n{candidate} to start {candidate}."
         )
 
@@ -1944,7 +1982,7 @@ async def sap_set_batch_fields(
     """
     _check_write(ctx)
     for fid, val in fields.items():
-        _check_okcode_bypass(fid, str(val))
+        _check_okcode_bypass(fid, val)
     c = _ctrl(ctx)
     return await _com(
         lambda: c.set_batch_fields(

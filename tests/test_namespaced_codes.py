@@ -676,7 +676,7 @@ class TestCommandField:
         with pytest.raises(ValueError, match=re.escape(f"{code} is blocked")):
             srv._check_okcode_bypass(OKCD, value)
 
-    @pytest.mark.parametrize("value", ["%PC", "&ALL", "BACK X", "/n", "/n  ",
+    @pytest.mark.parametrize("value", ["%PC", "&ALL", "%PC X", "/n", "/n  ",
                                        "", "=", 7, None])
     def test_what_starts_no_transaction_names_no_code(self, srv, value):
         assert srv._okcode_start_token(value) is None
