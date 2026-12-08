@@ -38,6 +38,7 @@ from mcp_types import InputRequiredResult
 from pydantic import BaseModel, ConfigDict
 
 from . import __version__
+from .arguments import ArgumentMiddleware
 from .audit import AuditMiddleware
 from .confirmation import (
     APPROVERS,
@@ -592,6 +593,9 @@ mcp.add_middleware(AuditMiddleware(identity=lambda ctx: _sap_identity(ctx)))
 # error) is already in the result it flags. The lambda reads the running
 # module's config at call time, because main() rebinds it.
 mcp.add_middleware(StrictErrorMiddleware(enabled=lambda: config.strict_errors))
+# Inside audit, so that the refusal is logged, and outside the confirmation
+# gate, so that nobody is asked about a call that will not run.
+mcp.add_middleware(ArgumentMiddleware())
 # ConfirmationMiddleware is registered further down, after its injected
 # helpers are defined. add_middleware is outermost-first, so audit (added
 # here) stays outside the confirmation gate and blocked calls keep their
@@ -2729,7 +2733,7 @@ async def sap_get_screen_elements(
     response lists them as docking_containers; discover them with that id,
     or pass container_id='wnd[0]' (max_depth=1) for all top-level areas."""
     c = _ctrl(ctx)
-    usr_window = re.search(r"(wnd\[\d+\])/usr$", container_id.strip())
+    usr_window = re.search(r"(wnd\[[0-9]+\])/usr$", container_id.strip())
 
     def _discover():
         lists: list = []

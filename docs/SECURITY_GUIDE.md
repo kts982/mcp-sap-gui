@@ -14,7 +14,7 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | [Profiles](CONFIGURATION.md#profiles) | Which tools the assistant sees at all | `--profile` |
 | [Audit log](#audit-log) | Every call, question and answer as JSON lines | `--audit-log` |
 | Credentials | Passwords are never a tool parameter and never reach the client, its history or the audit log | logon in SAP Logon, or `SAP_*` variables |
-| Element ID checks | IDs the assistant passes are validated before they reach SAP GUI; full session paths are shortened to `wnd[0]/...` | always on |
+| Element ID checks | IDs the assistant passes are validated before they reach SAP GUI: visible ASCII characters only, and the element SAP GUI finds must report the ID that was asked for. Full session paths are shortened to `wnd[0]/...`. A call with a NUL character in any argument is refused | always on |
 | [HTTP checks](CONFIGURATION.md#http-transport) | Over HTTP, requests for another host name or from another web origin are refused (DNS rebinding) | `--allowed-host`, `--allowed-origin` |
 
 Every tool is tagged `read` or `write` and carries the MCP hints `readOnlyHint` and `destructiveHint`, so a client can show what a call may do before it runs.

@@ -230,7 +230,7 @@ class FieldsMixin:
 
         try:
             element_id = self._validate_element_id(button_id)
-            element = self._session.findById(element_id)
+            element = self._find_by_id(element_id)
             if element_id.endswith("/sbar"):
                 # GuiStatusbar has no press(); DoubleClick opens the long text
                 # (a list popup with Diagnosis / Procedure, or the docked

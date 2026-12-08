@@ -881,8 +881,11 @@ class DiscoveryMixin:
         a button outside wnd[0]; presses nothing.
         """
         self._require_session()
-        element_id = self._normalize_element_id(button_id)
-        match = re.match(r"(wnd\[(\d+)\])/", element_id)
+        try:
+            element_id = self._validate_element_id(button_id)
+        except ValueError:
+            return None  # no button: press_button refuses the ID
+        match = re.match(r"(wnd\[([0-9]+)\])/", element_id)
         if not match or match.group(2) == "0":
             return None
         popup = self.get_popup_window()
@@ -2047,11 +2050,11 @@ class DiscoveryMixin:
 
     def _require_within(self, box: tuple, element_id: str, window_id: str) -> None:
         """Refuse a box outside the user area (or, for the rest, the window) it belongs to."""
-        found = re.match(r"(.*?wnd\[\d+\])(/usr)?(?:/|$)", element_id)
+        found = re.match(r"(.*?wnd\[[0-9]+\])(/usr)?(?:/|$)", element_id)
         if not found:
             raise SAPGUIError(f"Cannot tell which window {element_id!r} is in")
         container_id = found.group(1) + (found.group(2) or "")
-        shown, own = (re.search(r"wnd\[\d+\]", i).group() for i in (window_id, container_id))
+        shown, own = (re.search(r"wnd\[[0-9]+\]", i).group() for i in (window_id, container_id))
         if shown != own:
             raise SAPGUIError(
                 f"{element_id!r} is in {own}, but the capture is {shown} "

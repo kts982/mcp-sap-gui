@@ -82,6 +82,41 @@ def answers_count_as_human(monkeypatch):
     monkeypatch.setattr(confirmation, "NO_DIALOG_MS", 0.0)
 
 
+@pytest.fixture(autouse=True)
+def fakes_without_an_id_are_the_element_asked_for(monkeypatch):
+    """Most fake elements report no ID (a MagicMock, a class without ``Id``).
+
+    The controller acts only on an element that reports the ID it was asked
+    for (``_require_id``), and an ID that cannot be read counts as another
+    one. Here a fake whose ``Id`` is no text counts as the one asked for; a
+    fake that has a text ``Id`` is checked as in production.
+    ``tests/test_ids_as_sap_reads_them.py`` takes this fixture back out
+    (``real_id_check``) and tests the check itself.
+    """
+    from mcp_sap_gui.controller import SAPGUIControllerBase
+    real = SAPGUIControllerBase._require_id
+
+    def only_a_fake_that_has_one(self, element, short_id):
+        try:
+            modelled = isinstance(element.Id, str)
+        except Exception:
+            modelled = False
+        if modelled:
+            real(self, element, short_id)
+
+    only_a_fake_that_has_one.real = real
+    monkeypatch.setattr(SAPGUIControllerBase, "_require_id",
+                        only_a_fake_that_has_one)
+
+
+@pytest.fixture
+def real_id_check(monkeypatch):
+    """The controller's own ``_require_id``, as the server runs it."""
+    from mcp_sap_gui.controller import SAPGUIControllerBase
+    monkeypatch.setattr(SAPGUIControllerBase, "_require_id",
+                        SAPGUIControllerBase._require_id.real)
+
+
 class FrozenClock:
     """The clock mcp_sap_gui.confirmation reads, standing still.
 
