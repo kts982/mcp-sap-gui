@@ -383,7 +383,7 @@ class TestLooseValuesNeedSystemAndClient:
 class TestSystemKeys:
     @pytest.mark.parametrize("key,name", [
         ("DEV/100", "DEV/100"), ("dev/100", "DEV/100"), ("Dev/001", "DEV/001"),
-        ("DEV", "DEV"), ("dev", "DEV"), ("S4H/000", "S4H/000"), ("a4h", "A4H"),
+        ("DEV", "DEV"), ("dev", "DEV"), ("T01/000", "T01/000"), ("qa2", "QA2"),
     ])
     def test_accepted_keys(self, key, name):
         rules = read({"systems": {key: {"save": "deny"}}})
