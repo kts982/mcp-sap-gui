@@ -90,6 +90,36 @@ A rollout where every save is refused and two groups of transactions do not star
 - **What a refusal says.** That the machine-wide rules file blocked, with the entry, and that only an administrator can change it. It does not say where the file is: the path is in the server's start log and in the audit log.
 - **Not yet enforced.** `attach`, as in `systems.json`: a file that sets it stops the server.
 
+### Checking the rules
+
+`--show-policy` prints what a start with the same options and files would run with, and exits. Nothing is started and nothing is written to the audit log. With a system (system ID and client) it also says what counts there:
+
+```powershell
+uvx mcp-sap-gui --show-policy DEV/100
+```
+
+```text
+mcp-sap-gui 0.7.0: the rules a start with these options and files runs with. Nothing was started.
+
+Transaction policy: preset 'default' (built in, no policy file)
+Machine-wide rules file: none (nothing names one in the registry: HKEY_LOCAL_MACHINE\SOFTWARE\Policies\mcp-sap-gui, value SystemsFile)
+The user's rules file: C:\Users\you\AppData\Roaming\mcp-sap-gui\systems.json
+  SHA-256 68c22e46a0cdbc1e3dcfed86e9d9b00cf565821e97a150de1c694b1cb0d64850
+  "DEV/100": transactions preset 'open'
+  "PRD": save deny
+
+On DEV/100, a transaction starts when each of these permits it:
+  - systems.json, entry "DEV/100": preset 'open'
+On DEV/100, a save is asked about ("ask", no rule sets it).
+A save is what the server recognises as one: F11, the Save button and a popup answer that may save.
+The session commands (/nex, /nend, /i) start only where a policy names them in its allow list.
+```
+
+- **A way to test a file before a restart.** The files are read as at a start. One that cannot be used stops the check with the message a start would give, the file and the line.
+- **Give it the options of the server entry.** `--policy-preset`, `--policy-file` and `--allowed-transactions` count in the answer, and so does `MCP_SAP_GUI_POLICY_FILE` in the environment the check runs in. A check without them answers for a start without them.
+- **Every layer is listed.** A transaction has to pass each line under the system: the machine-wide rules file, a policy named by a launch option, your entry for the system or the general policy, and `--allowed-transactions`. "I wrote `open` and it is still blocked" has its answer in that list.
+- The system is the one you name. The server itself goes by what the SAP session reports.
+
 How the policy holds:
 
 - It is read once at startup and written to the audit log with the file's SHA-256. No tool can change it, and a policy file that cannot be read stops the server instead of falling back to something more permissive.

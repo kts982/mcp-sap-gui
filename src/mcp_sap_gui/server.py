@@ -86,6 +86,7 @@ from .policy import (
     POLICY_FILE_ENV,
     PRESETS,
     SESSION_COMMANDS,
+    SYSTEM_PRESETS,
     PolicyError,
     TransactionPolicy,
     default_policy_path,
@@ -116,6 +117,7 @@ from .session_manager import SessionManager
 from .strict import STRICT_ERRORS_ENV, StrictErrorMiddleware, strict_errors_from_env
 from .systems import (
     MACHINE,
+    MACHINE_VALUE_SHOWN,
     SAVE_VALUES,
     USER,
     USER_FILE_NAME,
@@ -4007,6 +4009,151 @@ def _rules_file_event(rules: SystemsFile) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# The rules of a start, as a report (--show-policy)
+# ---------------------------------------------------------------------------
+
+def _transaction_layers(system) -> list[dict]:
+    """Every layer a transaction has to pass on *system*, in the order
+    ``_transaction_refusal`` asks them. For the report only: the check is
+    ``_transaction_refusal``, and a test holds the two together."""
+    machine, rule = _system_rules(system)
+    layers: list[dict] = []
+    if machine is not None and machine.transactions is not None:
+        layers.append({"layer": "machine", "policy": machine.transactions,
+                       "entry": machine.set_in["transactions"]})
+    by_system = rule.transactions if rule is not None else None
+    if by_system is None or config.policy_from_launch:
+        layers.append({
+            "layer": "launch" if config.policy_from_launch else "general",
+            "policy": config.policy})
+    if by_system is not None:
+        layers.append({"layer": "system", "policy": by_system,
+                       "entry": rule.set_in["transactions"]})
+    if config.allowed_transactions is not None:
+        layers.append({"layer": "allowlist",
+                       "codes": list(config.allowed_transactions)})
+    return layers
+
+
+def _policy_words(policy: TransactionPolicy) -> str:
+    """A policy in a line: its preset, and what its lists add to it."""
+    preset = SYSTEM_PRESETS.get(policy.preset, {"block": [], "allow": []})
+    more_block = [code for code in policy.block if code not in preset["block"]]
+    more_allow = [code for code in policy.allow if code not in preset["allow"]]
+    words = f"preset '{policy.preset}'"
+    if more_block:
+        words += ", also blocks " + ", ".join(more_block)
+    if more_allow:
+        words += ", also allows " + ", ".join(more_allow)
+    return words
+
+
+_SAVE_WORDS = {
+    SAVE_DENY: "refused",
+    SAVE_ASK_USER: "asked about, and only a person's yes counts",
+    SAVE_ASK: "asked about",
+}
+
+
+def _rules_file_lines(title: str, rules: Optional[SystemsFile],
+                      none: str) -> list[str]:
+    if rules is None:
+        return [f"{title}: none ({none})"]
+    lines = [f"{title}: {rules.path}", f"  SHA-256 {rules.sha256}"]
+    entries = [("default", rules.default), *rules.systems.items()]
+    said = False
+    for name, rule in entries:
+        parts = []
+        if rule.transactions is not None:
+            parts.append(f"transactions {_policy_words(rule.transactions)}")
+        if rule.save is not None:
+            parts.append(f"save {rule.save}")
+        if rule.attach is not None:
+            parts.append(f"attach {rule.attach}")
+        if parts:
+            said = True
+            lines.append(f"  \"{name}\": " + "; ".join(parts))
+    if not said:
+        lines.append("  It sets nothing.")
+    return lines
+
+
+def _policy_report(system: Optional[str]) -> str:
+    """What ``--show-policy`` prints: the policy and the rules files of this
+    start, and for *system* (``DEV/100``) what counts there.
+
+    It reads the configuration in force, so it says what the checks would
+    do. It is for the person at the command line: it shows where the files
+    are, which no refusal does.
+    """
+    lines = [
+        f"mcp-sap-gui {__version__}: the rules a start with these options "
+        "and files runs with. Nothing was started.",
+        "",
+        "Transaction policy: " + _policy_words(config.policy)
+        + (" (built in, no policy file)" if config.policy.source == "preset"
+           else f" (from {config.policy.source})")
+        + (". A launch option names it: it counts on every system"
+           if config.policy_from_launch else ""),
+    ]
+    if config.allowed_transactions is not None:
+        lines.append(
+            "--allowed-transactions: only "
+            + (", ".join(config.allowed_transactions) or "nothing") + " may start")
+    lines += _rules_file_lines(
+        "Machine-wide rules file", config.machine_rules,
+        f"nothing names one in the registry: {MACHINE_VALUE_SHOWN}")
+    lines += _rules_file_lines(
+        "The user's rules file", config.user_rules,
+        f"no {USER_FILE_NAME} beside the per-user policy.json, in "
+        f"{os.path.dirname(default_policy_path())}")
+    if system is None:
+        lines += ["", "Name a system to see what counts there: "
+                      "--show-policy DEV/100"]
+        return "\n".join(lines)
+
+    sid, client = _parse_system(system)
+    if client is None:
+        raise ValueError(
+            f"{system!r} names no client. A rule is looked up by system ID "
+            "and client: write both, such as DEV/100")
+    name = f"{sid}/{client}"
+    lines += ["", f"On {name}, a transaction starts when each of these "
+                  "permits it:"]
+    for layer in _transaction_layers((sid, client)):
+        if layer["layer"] == "allowlist":
+            lines.append("  - --allowed-transactions: "
+                         + (", ".join(layer["codes"]) or "nothing"))
+            continue
+        where = {
+            "machine": lambda: "the machine-wide rules file, entry "
+                               f"\"{layer['entry']}\"",
+            "system": lambda: f"{USER_FILE_NAME}, entry \"{layer['entry']}\"",
+            "launch": lambda: "the policy of the launch options",
+            "general": lambda: "the general policy (no entry of "
+                               f"{USER_FILE_NAME} stands in for it there)"
+                               if config.user_sets_transactions
+                               else "the general policy",
+        }[layer["layer"]]()
+        lines.append(f"  - {where}: {_policy_words(layer['policy'])}")
+    rule = _save_rule((sid, client))
+    by = {
+        MACHINE: f"set by the machine-wide rules file, entry \"{rule.entry}\"",
+        USER: f"set by {USER_FILE_NAME}, entry \"{rule.entry}\"",
+    }.get(rule.layer, "no rule sets it")
+    lines.append(f"On {name}, a save is {_SAVE_WORDS[rule.mode]} "
+                 f"(\"{rule.mode}\", {by}).")
+    lines.append(
+        # What the rule reaches, so that "refused" does not read as a lock.
+        "A save is what the server recognises as one: F11, the Save button "
+        "and a popup answer that may save.")
+    lines.append(
+        "The session commands (/nex, /nend, /i) start only where a policy "
+        "names them in its allow list.")
+    return "\n".join(lines)
+
+
 def http_guard_kwargs(allowed_hosts=(), allowed_origins=()) -> dict:
     """Host and Origin checks for the HTTP transport (DNS rebinding).
 
@@ -4103,6 +4250,14 @@ def main():
                              "'error' themselves")
     parser.add_argument("--audit-log", metavar="FILE",
                         help="Write audit log to FILE (JSON lines)")
+    parser.add_argument("--show-policy", nargs="?", const="", metavar="SYSTEM",
+                        help="Print the rules this start would run with and "
+                             "exit without starting the server: the "
+                             "transaction policy, the rules files read, and "
+                             "for SYSTEM (system ID and client, such as "
+                             "DEV/100) what counts there. A file that cannot "
+                             "be used stops it with the message a start "
+                             "gives: the way to test a file before a restart")
     parser.add_argument("--code-mode", action="store_true",
                         help="EXPERIMENTAL: replace the tool catalog with "
                              "search/get_schema/tags/execute meta-tools; agents "
@@ -4199,6 +4354,15 @@ def main():
         detach_on_exit=args.detach_on_exit,
         strict_errors=args.strict_errors or strict_errors_from_env(os.environ),
     )
+    if args.show_policy is not None:
+        # A check, not a run: nothing is started and nothing goes to the
+        # audit log. The files were read as at a start, so a file that
+        # cannot be used has stopped it above with its message.
+        try:
+            print(_policy_report(args.show_policy or None))
+        except ValueError as exc:
+            parser.error(f"--show-policy: {exc}")
+        return
     if config.strict_errors:
         logger.info("Strict errors: failed results are returned with isError")
 
