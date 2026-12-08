@@ -41,6 +41,7 @@ from . import __version__
 from .arguments import ArgumentMiddleware
 from .audit import AuditMiddleware
 from .confirmation import (
+    APPROVED_BY_USER,
     APPROVERS,
     ATTACH_POINT,
     CANNOT_ASK,
@@ -113,13 +114,23 @@ from .prompts import (
 from .sap_controller import VKey
 from .session_manager import SessionManager
 from .strict import STRICT_ERRORS_ENV, StrictErrorMiddleware, strict_errors_from_env
-from .systems import USER_FILE_NAME, RuleInForce, SystemsFile, load_user_systems_file
+from .systems import (
+    SAVE_VALUES,
+    USER_FILE_NAME,
+    RuleInForce,
+    SystemsFile,
+    load_user_systems_file,
+)
 
 logger = logging.getLogger(__name__)
 
 
 # Kept under this name for callers and tests; the presets live in policy.py.
 _DEFAULT_BLOCKED_TRANSACTIONS = list(PRESETS[DEFAULT_PRESET]["block"])
+
+# What a rule per system says about a save, from strict to loose:
+# refused; asked, and only a person's yes counts; asked as without rules.
+SAVE_DENY, SAVE_ASK_USER, SAVE_ASK = SAVE_VALUES
 
 # A code starts with a letter, a digit or '_' (a namespace puts /NAME/ in
 # front); after that come the characters policy.CODE_CHAR describes: F-02,
@@ -254,8 +265,8 @@ class ServerConfig:
     # Only used to say so in a refusal.
     policy_lists_from_user_file: bool = False
     # The user's rules per SAP system (systems.json in the user's folder);
-    # None when there is no such file. Of its keys only "transactions" is
-    # enforced so far: main() refuses a file that sets another one.
+    # None when there is no such file. Of its keys "transactions" and "save"
+    # are enforced so far: main() refuses a file that sets "attach".
     user_rules: Optional[SystemsFile] = None
     # Server-level policy profile (--profile): the tools every chat can list
     # and call. Modelled on --read-only: no runtime mutator exists.
@@ -304,6 +315,16 @@ class ServerConfig:
         self.transactions_by_system = bool(
             self.user_rules is not None
             and self.user_rules.places_that_set("transactions")
+        )
+        # A save depends on the system only when an entry says something
+        # other than the built-in "ask": then the system is read for every
+        # save (_save_rule). A file of "ask" alone changes nothing.
+        self.save_by_system = bool(
+            self.user_rules is not None and any(
+                rule.save not in (None, SAVE_ASK)
+                for rule in (self.user_rules.default,
+                             *self.user_rules.systems.values())
+            )
         )
         unknown = sorted(set(self.confirmation_floor) - set(SETTABLE_POINTS))
         if unknown:
@@ -986,6 +1007,147 @@ def _user_rule(system) -> Optional[RuleInForce]:
 
 
 @dataclass(frozen=True)
+class _SaveRule:
+    """What the rules per system say about a save on one system.
+
+    Without rules that depend on the system it is ``ask`` with no system:
+    the save is asked about as it always was.
+    """
+
+    mode: str = SAVE_ASK
+    # The system the rule was looked up by (DEV/100) and the entry of the
+    # file that set "save" (DEV/100, DEV or default); empty where none did.
+    system: str = ""
+    entry: str = ""
+
+
+def _save_rule(system) -> _SaveRule:
+    """The rule for a save on the system of the session.
+
+    *system* is system ID and client as the session reports them. With a
+    rule that depends on the system and no system there is nothing to look
+    the rule up by. That is a refusal, never "no entry matches": the entry
+    that does match may be the one that says deny.
+    """
+    if not config.save_by_system:
+        return _SaveRule()
+    try:
+        sid, client = system
+        rule = config.user_rules.rule_for(sid, client)
+    except (TypeError, ValueError):
+        shown = repr(system)
+        if len(shown) > 60:
+            shown = shown[:57] + "..."
+        raise ValueError(
+            "What happens at a save depends on the SAP system here (rules "
+            f"per system in {USER_FILE_NAME}), and this session reports no "
+            f"system ID and client to look the rule up by (got {shown}). "
+            "Nothing was sent to SAP. A session that is not logged on has "
+            "no client yet, whatever its logon screen shows."
+        ) from None
+    if rule.save is None:
+        return _SaveRule(system=rule.system)
+    return _SaveRule(rule.save, rule.system, rule.set_in["save"])
+
+
+def _set_by(rule: _SaveRule) -> str:
+    return (f"rules per system: \"save\": \"{rule.mode}\" in the entry "
+            f"\"{rule.entry}\" of {USER_FILE_NAME}")
+
+
+def _save_denied(rule: _SaveRule, tool: str, *, popup: bool = False) -> ValueError:
+    """The refusal of a save on a system whose rule says deny.
+
+    It is a refusal by rule, not a person's no, so it is an error like a
+    blocked transaction and has its own audit line. The save question is
+    not asked.
+
+    The text says what the rule is and no more: the server refuses the
+    saves it recognises (the key, the Save button, a popup answer), so it
+    does not say that nothing can be saved there. It tells the assistant
+    to leave every save on that system to the user.
+    """
+    log_confirmation_event(SAVE_POINT, tool, "denied_by_rule")
+    if popup:
+        start = ("Popup button not pressed: this press may save, and a "
+                 f"save is refused on {rule.system}")
+        end = (". Nothing was pressed. Only the user can change this, in "
+               "that file, with a restart of the server." + _NOT_FROM_INSIDE
+               + f" The popup is on the screen: leave every save on "
+               f"{rule.system} to the user, who can answer it in SAP GUI.")
+    else:
+        start = f"Save not sent: a save is refused on {rule.system}"
+        end = (". Nothing was sent. Only the user can change this, in that "
+               "file, with a restart of the server." + _NOT_FROM_INSIDE
+               + f" The entries are on the screen: leave every save on "
+               f"{rule.system} to the user, who can press Save in SAP GUI.")
+    return ValueError(f"{start} ({_set_by(rule)}){end}")
+
+
+def _person_only(rule: _SaveRule) -> str:
+    """The sentence for a save that no person approved where the rule
+    says ask-user; empty for every other rule."""
+    if rule.mode != SAVE_ASK_USER:
+        return ""
+    return (f" On {rule.system} only a person's yes counts for a save "
+            f"({_set_by(rule)}).")
+
+
+def _not_a_person(rule: _SaveRule, subject: dict, tool: str, *,
+                  popup: bool = False) -> dict:
+    """The refusal when a yes that is not a person's reaches a save on a
+    system whose rule says ask-user. ask_user has logged the yes as
+    accepted, so the refusal gets its own audit line.
+
+    A second line of defence: where the rule says ask-user the question is
+    asked without the launch points (_elicit_save), so ask_user itself
+    refuses a yes that came too fast for a person and logs it as declined.
+    Nothing reaches this refusal unless that changes."""
+    log_confirmation_event(SAVE_POINT, tool, "not_a_person")
+    return {
+        "status": "cancelled",
+        "action": "not_a_person",
+        **subject,
+        "reason": "The approval was not a person's",
+        "error": (
+            ("Popup button not pressed" if popup else "Save not sent")
+            + ": the approval was not a person's." + _person_only(rule)
+            + (" Nothing was pressed." if popup else " Nothing was sent.")
+        ),
+    }
+
+
+def _system_of_target(target) -> Optional[tuple]:
+    """System ID and client of a save target (``save_target``), by the
+    rule of ``session_system``: without a user there is no client. A logon
+    screen reports one that the logon does not lead to. The target holds
+    every value as text, and nothing where SAP gave none."""
+    if not isinstance(target, dict):
+        return None
+    return (target.get("system"),
+            target.get("client") if target.get("user") else None)
+
+
+def _system_for_save(c):
+    """On the COM thread: system ID and client of the session, for the rule
+    of a save; None where no rule depends on the system (nothing is read)."""
+    return c.session_system() if config.save_by_system else None
+
+
+def _system_moved(c, system) -> Optional[str]:
+    """On the COM thread, in the job that presses: why the press must not
+    go out, or None. The rule for a save was looked up by *system*; a
+    session that reports another one now is under another rule."""
+    if not config.save_by_system:
+        return None
+    now = c.session_system()
+    if now == system:
+        return None
+    return ("The session reports another SAP system now than when the "
+            "press was checked. Nothing was pressed; read the popup again.")
+
+
+@dataclass(frozen=True)
 class _Refusal:
     """Why a transaction does not start: the layer that said no.
 
@@ -1421,9 +1583,13 @@ async def _elicit_save(ctx: Context, message: str,
                        tool: str = "sap_send_key",
                        shown: object = None,
                        title: str = "Yes, save",
-                       remedy: str = REMEDY_SAVE) -> tuple[str, str] | Ask | str:
+                       remedy: str = REMEDY_SAVE,
+                       *, rule: _SaveRule) -> tuple[str, str] | Ask | str:
     """Ask the user to confirm a save. *title* labels the yes box, and
     *remedy* says what the user can do when no person saw the question.
+    *rule* is the rule for a save on the system of the session: only where
+    it says ``ask`` can the launch option answer. It has no default: a
+    caller that forgot it would ask as if no rule stood.
 
     Returns who approved (``user``, or ``launch`` under
     ``--client-approves save``) if the save may go ahead, an ``Ask`` to
@@ -1435,13 +1601,22 @@ async def _elicit_save(ctx: Context, message: str,
     answer = await ask_user(ctx, points=SAVE_POINT, tool=tool,
                             message=message, response_title=title,
                             gate="save", can_ask=True, shown=shown,
-                            launch_points=config.client_approves,
+                            launch_points=(config.client_approves
+                                           if rule.mode == SAVE_ASK else ()),
                             remedy=remedy)
     if isinstance(answer, Ask):
         return answer
     if answer.yes:
         return answer.approved_by  # proceed
-    return answer.action, answer.note
+    note = answer.note
+    if (note and answer.action != "changed" and rule.mode == SAVE_ASK_USER
+            and SAVE_POINT in config.client_approves):
+        # No person answered, on a system where only a person's yes counts,
+        # under a launch option that answers a save elsewhere: the text
+        # says why the yes did nothing here. ("changed" has a note too, and
+        # there a person may well have answered.)
+        note += _person_only(rule)
+    return answer.action, note
 
 
 def _where(target: object) -> str:
@@ -1460,7 +1635,8 @@ def _where(target: object) -> str:
 
 async def _confirm_save(ctx: Context, what: str, target: object = None, *,
                         tool: str = "sap_send_key",
-                        subject: dict | None = None) -> dict | Ask | str:
+                        subject: dict | None = None,
+                        rule: _SaveRule) -> dict | Ask | str:
     """Ask the user before a save; *what* says what is about to be sent and
     *target* (``save_target``) where.
 
@@ -1476,7 +1652,7 @@ async def _confirm_save(ctx: Context, what: str, target: object = None, *,
         "database."
         + (f" It goes to {where}." if where else "")
         + " Do you want to proceed?"
-    ), tool, shown=target)
+    ), tool, shown=target, rule=rule)
     if isinstance(declined, (str, Ask)):
         return declined
     action, note = declined
@@ -1560,13 +1736,24 @@ async def _gated_save(ctx: Context, c, *, tool: str, what: str,
     another call in between keeps the save from reaching another screen. On
     MCP 2026-07-28 the answer round also compares with the question round
     (``ask_user``'s ``shown``).
+
+    With rules per system the rule is looked up by the system and client of
+    that same read, so the save can only reach the system whose rule was
+    applied: where it says ``deny`` the save question is not asked and
+    nothing is sent, where it says ``ask-user`` only a person's yes sends it.
     """
     target = await _com(c.save_target)
-    approved = await _confirm_save(ctx, what, target, tool=tool, subject=subject)
+    rule = _save_rule(_system_of_target(target))
+    if rule.mode == SAVE_DENY:
+        raise _save_denied(rule, tool)
+    approved = await _confirm_save(ctx, what, target, tool=tool,
+                                   subject=subject, rule=rule)
     if isinstance(approved, Ask):
         return approved.result
     if approved not in APPROVERS:  # only a known approver sends the save
         return approved if isinstance(approved, dict) else _no_approver(subject, tool)
+    if rule.mode == SAVE_ASK_USER and approved != APPROVED_BY_USER:
+        return _not_a_person(rule, subject, tool)
 
     def recheck_and_send():
         now = c.save_target()
@@ -1597,9 +1784,17 @@ def _popup_shown(plan: dict) -> dict:
 
 
 async def _confirm_popup_save(ctx: Context, plan: dict,
-                              tool: str = "sap_handle_popup") -> dict | Ask | str:
+                              tool: str = "sap_handle_popup",
+                              *, rule: _SaveRule,
+                              system=None) -> dict | Ask | str:
     """The Save key's confirmation, for a press on a save-shaped popup or
     an answer to a popup question the tool cannot read.
+
+    *rule* is the rule for a save on *system*, the system read with the
+    popup (None where no rule depends on the system). On MCP 2026-07-28
+    the answer round reads both again and looks the rule up anew: the yes
+    was given for the system of the question round, so it counts only if
+    the session still reports that one.
 
     Returns who approved (``user`` or ``launch``) if the press may go
     ahead, an ``Ask`` to return on MCP 2026-07-28, else the popup read with
@@ -1625,10 +1820,13 @@ async def _confirm_popup_save(ctx: Context, plan: dict,
             + ", which may save changes to the database. "
             "Do you want to proceed?"
         )
+    shown = _popup_shown(plan)
+    if config.save_by_system:
+        shown["system"] = system
     # The box names the button: "Yes, save" would be wrong for No.
-    declined = await _elicit_save(ctx, message, tool, shown=_popup_shown(plan),
+    declined = await _elicit_save(ctx, message, tool, shown=shown,
                                   title=f"Yes, press '{label[:40]}'",
-                                  remedy=REMEDY_POPUP)
+                                  remedy=REMEDY_POPUP, rule=rule)
     if isinstance(declined, (str, Ask)):
         return declined
     action, note = declined
@@ -2152,30 +2350,44 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
 
     def plan_or_press():
         # One COM job, as before, unless the button answers a popup that
-        # needs the user: then stop after the read.
+        # needs the user: then stop after the read. With a rule for saves
+        # per system, the system is read in the same job.
         plan = c.plan_popup_button(button_id)
         if plan is not None:
-            return plan, None
-        return None, c.press_button(button_id)
+            return plan, None, _system_for_save(c)
+        return None, c.press_button(button_id), None
 
-    plan, result = await _com(plan_or_press)
+    plan, result, system = await _com(plan_or_press)
     if result is not None:
         return result
-    approved = await _confirm_popup_save(ctx, plan, "sap_press_button")
+    rule = _save_rule(system)
+    if rule.mode == SAVE_DENY:
+        raise _save_denied(rule, "sap_press_button", popup=True)
+    approved = await _confirm_popup_save(ctx, plan, "sap_press_button",
+                                         rule=rule, system=system)
     if isinstance(approved, Ask):
         return approved.result
     if approved not in APPROVERS:  # only a known approver presses
         return (approved if isinstance(approved, dict)
                 else _no_approver({"button_id": button_id}, "sap_press_button",
                                   popup=True))
+    if rule.mode == SAVE_ASK_USER and approved != APPROVED_BY_USER:
+        return _not_a_person(rule, {"button_id": button_id},
+                             "sap_press_button", popup=True)
 
     def recheck_and_press():
+        moved = _system_moved(c, system)
+        if moved is not None:
+            return {"button_id": button_id, "error": moved}, True
         changed = c.popup_changed(plan["popup"])
         if changed is not None:
-            return {"button_id": button_id, "error": changed}
-        return c.press_button(button_id)
+            return {"button_id": button_id, "error": changed}, False
+        return c.press_button(button_id), False
 
-    result = await _com(recheck_and_press)
+    result, moved = await _com(recheck_and_press)
+    if moved:
+        # The yes is in the audit log as accepted: say what became of it.
+        log_confirmation_event(SAVE_POINT, "sap_press_button", "changed")
     if "error" not in result:
         result[confirmed_key(approved)] = True
     return result
@@ -2745,20 +2957,40 @@ async def sap_handle_popup(
         # after the read and ask the user before pressing.
         plan = c.plan_popup_action(action, button_text)
         if plan.get("save_risk"):
-            return plan, None
-        return plan, c.apply_popup_plan(plan)
+            # With a rule for saves per system, the system is read in the
+            # same job as the popup.
+            return plan, None, _system_for_save(c)
+        return plan, c.apply_popup_plan(plan), None
 
-    plan, result = await _com(plan_or_handle)
+    plan, result, system = await _com(plan_or_handle)
     if result is not None:
         return result
-    approved = await _confirm_popup_save(ctx, plan)
+    rule = _save_rule(system)
+    if rule.mode == SAVE_DENY:
+        raise _save_denied(rule, "sap_handle_popup", popup=True)
+    approved = await _confirm_popup_save(ctx, plan, rule=rule, system=system)
     if isinstance(approved, Ask):
         return approved.result
+    button = {"button": (plan.get("button") or {}).get("text")}
     if approved not in APPROVERS:  # only a known approver presses
         return (approved if isinstance(approved, dict)
-                else _no_approver({"button": (plan.get("button") or {}).get("text")},
-                                  "sap_handle_popup", popup=True))
-    result = await _com(lambda: c.apply_popup_plan(plan, recheck=True))
+                else _no_approver(button, "sap_handle_popup", popup=True))
+    if rule.mode == SAVE_ASK_USER and approved != APPROVED_BY_USER:
+        return _not_a_person(rule, button, "sap_handle_popup", popup=True)
+
+    def recheck_and_apply():
+        moved = _system_moved(c, system)
+        if moved is not None:
+            popup = plan["popup"]
+            popup["action"] = "error"
+            popup["error"] = moved
+            return popup, True
+        return c.apply_popup_plan(plan, recheck=True), False
+
+    result, moved = await _com(recheck_and_apply)
+    if moved:
+        # The yes is in the audit log as accepted: say what became of it.
+        log_confirmation_event(SAVE_POINT, "sap_handle_popup", "changed")
     if result.get("action") != "error":
         result[confirmed_key(approved)] = True
     return result
@@ -3586,7 +3818,7 @@ def _settings_event(args, config: "ServerConfig", ts: str) -> dict:
 # The keys of an entry of systems.json this server enforces. The format has
 # three; a file that sets one of the others stops the start, because a rule
 # that is written and not enforced is looser than the file reads.
-_ENFORCED_RULE_KEYS = ("transactions",)
+_ENFORCED_RULE_KEYS = ("transactions", "save")
 
 
 def user_rules_at_start() -> Optional[SystemsFile]:
@@ -3610,7 +3842,7 @@ def user_rules_at_start() -> Optional[SystemsFile]:
             raise PolicyError(
                 f"{rules.path}, line {line}: the entry \"{name}\" sets "
                 f"\"{key}\". This version of the server enforces only "
-                + ", ".join(f'"{enforced}"' for enforced in _ENFORCED_RULE_KEYS)
+                + " and ".join(f'"{enforced}"' for enforced in _ENFORCED_RULE_KEYS)
                 + " from this file and does not start with a rule it would "
                 f"not enforce. Remove \"{key}\" from the file."
             )
@@ -3845,13 +4077,20 @@ def main():
                            "every transaction is refused")
     if user_rules is not None:
         # The file and its hash, so that a changed file shows after the
-        # fact, and where it sets the one key that is enforced.
+        # fact, and where it sets the keys that are enforced.
         by_system = [name for name, _ in
                      user_rules.places_that_set("transactions")]
+        save_by = {
+            name: rule.save
+            for name, rule in [("default", user_rules.default),
+                               *user_rules.systems.items()]
+            if rule.save is not None
+        }
         policy_event["systems_file"] = {
             "path": user_rules.path,
             "sha256": user_rules.sha256,
             "transactions_set_in": by_system,
+            "save_set_in": save_by,
         }
         policy_event["policy_from_launch"] = config.policy_from_launch
         if by_system:
@@ -3864,6 +4103,18 @@ def main():
         else:
             logger.info("Rules per system: %s sets no transactions",
                         user_rules.path)
+        if save_by:
+            logger.info(
+                "Rules per system: %s sets save: %s. Where no entry sets it "
+                "a save is asked about as before",
+                user_rules.path,
+                ", ".join(f"{name} {value}" for name, value in save_by.items()))
+        if config.save_by_system and config.client_approves:
+            logger.warning(
+                "--client-approves counts only where the rule for a save is "
+                "'ask': on a system whose rule is 'ask-user' only a person's "
+                "yes sends a save, and on one whose rule is 'deny' nothing "
+                "does.")
     logging.getLogger("mcp_sap_gui.audit").info(json.dumps(policy_event))
     if object_tree["disabled_sites"] or object_tree["trace_file"]:
         logger.info("GetObjectTree: disabled for %s (%s); trace file %s",

@@ -37,7 +37,7 @@ Options go after the package name in the client's server configuration, for exam
 | `--code-mode` | Experimental. See [Code mode](#code-mode-experimental) |
 | `--debug` | Debug logging (to stderr) |
 
-The transaction policy, the presets and the policy file are described in the [Security guide](SECURITY_GUIDE.md#transaction-policy), and so is `systems.json`, the [policy for one SAP system](SECURITY_GUIDE.md#a-policy-for-one-sap-system).
+The transaction policy, the presets and the policy file are described in the [Security guide](SECURITY_GUIDE.md#transaction-policy), and so is `systems.json`, the [policy for one SAP system](SECURITY_GUIDE.md#a-policy-for-one-sap-system): its transactions, and what happens at a save there.
 
 ## Environment variables
 

@@ -9,6 +9,8 @@ Some actions wait for your answer before they reach SAP. The server asks the que
 - `F11` / the Save key, and the Save button in the toolbar (`wnd[0]/tbar[0]/btn[11]`);
 - on a popup: a Save button, Yes or OK on a popup about saving, and any answer except Cancel to a popup whose question the server cannot read (SAP shows some questions in a browser control that scripting cannot read: the question then tells you to check the SAP window).
 
+For single SAP systems you can make this stricter with `save` in [`systems.json`](SECURITY_GUIDE.md#a-policy-for-one-sap-system): `deny` refuses these saves on a system (the save question is not asked, the assistant gets an error and tells you, and you save in SAP GUI yourself), `ask-user` takes only a person's yes there.
+
 **Confirmation points** add more. Switch them on in the chat (*"ask me before every field write"*), or for every chat with the `--confirm` option:
 
 | Point | What asks |
@@ -58,7 +60,7 @@ Ask the assistant to *"show me the values first"*: `sap_preview` shows the curre
 
 ## In the audit log
 
-With `--audit-log`, every question and answer gets a `confirmation` line: the point, the tool, the outcome (`asked`, `accepted`, `declined`, `changed`, `replayed`, `unsolicited_answer`, `invalid_answer`, `unsupported_client`, `script_call`, `no_approver`), and `elapsed_ms`, how long the answer took. An answer faster than a person also has `no_dialog: true`, and a refused yes `client_answer: "accept"`. An accepted answer says who approved it: `approved_by: "user"` for a person, `"launch"` under `--client-approves` ([Scripted clients](#scripted-clients)). The other audit lines: [Security guide](SECURITY_GUIDE.md#audit-log).
+With `--audit-log`, every question and answer gets a `confirmation` line: the point, the tool, the outcome (`asked`, `accepted`, `declined`, `changed`, `replayed`, `unsolicited_answer`, `invalid_answer`, `unsupported_client`, `script_call`, `no_approver`, and for a save under a rule of `systems.json` `denied_by_rule` and `not_a_person`), and `elapsed_ms`, how long the answer took. An answer faster than a person also has `no_dialog: true`, and a refused yes `client_answer: "accept"`. An accepted answer says who approved it: `approved_by: "user"` for a person, `"launch"` under `--client-approves` ([Scripted clients](#scripted-clients)). `changed`: the save or the popup press was not sent, because the screen, the popup or the SAP system was another when the answer arrived or when it was to be sent. `denied_by_rule`: the system's entry says `deny`, and the save question was not asked. `not_a_person` is a second check behind `ask-user` that no path leads to today: under `ask-user` a yes that came too fast is refused as on any system, and reads `declined` with `client_answer: "accept"` and `no_dialog: true`. The other audit lines: [Security guide](SECURITY_GUIDE.md#audit-log).
 
 ## Scripted clients
 
@@ -67,6 +69,7 @@ This section is for programs, not for chat clients. A reviewed script that a per
 - The question is still asked, and the script has to answer it. A no still counts.
 - Every yes to a save counts as the launcher's, a slow one too: with the option on, the server cannot tell a person's yes from the program's. The result carries `confirmed_by_launch: true` instead of `confirmed_by_user: true`, and the audit line `approved_by: "launch"`. It never carries both: when a person approved a confirmation point of the same call, the save is still marked as the launcher's only.
 - Only `save` can be named. Confirmation points, the session picker of `attach` and the question that turns a point off still need a person.
+- Not on a system whose entry in [`systems.json`](SECURITY_GUIDE.md#a-policy-for-one-sap-system) says `"save": "ask-user"` or `"deny"`: there a yes given at once is refused as no person's, or the save is refused outright. The server logs a WARNING at start-up when the option meets such a file.
 - `save` means every save question ([What asks](#what-asks)), so the option also approves the answer to a popup whose question the server cannot read. That can be the standard "Save ... first?" popup (seen on SAP GUI 8.10), and such an answer may save, delete or discard data: the script has to know which popup it answers.
 - Over stdio only: the server refuses to start with `--transport http` or with `--code-mode`. It logs a WARNING at start-up that names the option and its points, and the `settings` line of the audit log lists them under `client_approves`.
 - The option is set on the command line only; no tool can set or clear it.

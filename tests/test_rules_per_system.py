@@ -15,9 +15,9 @@ is tested here, from the accepted format:
 - A session that reports no system ID and client is refused, never read as
   "no entry matches".
 - The check and the action run in one call on the COM thread.
-- A file that sets ``attach`` or ``save`` stops the start until those keys
-  are enforced, and so does ``default`` with ``transactions`` beside a
-  per-user ``policy.json``.
+- A file that sets ``attach`` stops the start until that key is enforced,
+  and so does ``default`` with ``transactions`` beside a per-user
+  ``policy.json``. ``save`` is enforced: tests/test_save_per_system.py.
 
 The tables of expected verdicts below are written out by hand; nothing in
 them is computed by the server.
@@ -1178,10 +1178,11 @@ class TestTheUsersFile:
 
 class TestWhatStopsTheStart:
     @pytest.mark.parametrize("content,key,name,line", [
-        ('{"default": {"save": "deny"}}', "save", "default", 1),
+        ('{"default": {"attach": "deny"}}', "attach", "default", 1),
         ('{"systems": {\n "DEV/100": {"transactions": "open"},\n'
          ' "PRD": {"attach": "deny"}}}', "attach", "PRD", 3),
-        ('{"systems": {\n "DEV/100": {"save": "ask"}}}', "save", "DEV/100", 2),
+        ('{"systems": {\n "DEV/100": {"save": "ask", "attach": "allow"}}}',
+         "attach", "DEV/100", 2),
         ('{"systems": {"PRD": {"attach": "allow"}}}', "attach", "PRD", 1),
     ])
     def test_a_key_that_is_not_enforced_yet(
@@ -1195,9 +1196,22 @@ class TestWhatStopsTheStart:
 
         assert str(refused.value) == (
             f'{path}, line {line}: the entry "{name}" sets "{key}". This '
-            'version of the server enforces only "transactions" from this '
-            "file and does not start with a rule it would not enforce. "
-            f'Remove "{key}" from the file.')
+            'version of the server enforces only "transactions" and "save" '
+            "from this file and does not start with a rule it would not "
+            f'enforce. Remove "{key}" from the file.')
+
+    @pytest.mark.parametrize("content", [
+        '{"default": {"save": "deny"}}',
+        '{"systems": {"DEV/100": {"save": "ask"}, "PRD": {"save": "ask-user"}}}',
+        '{"default": {"save": "ask-user"},'
+        ' "systems": {"DEV/100": {"transactions": "open", "save": "ask"}}}',
+    ])
+    def test_save_is_enforced_and_stops_nothing(self, user_appdata, content):
+        _write_rules(user_appdata, content)
+
+        rules = srv_mod.user_rules_at_start()
+
+        assert rules is not None and rules.places_that_set("save")
 
     def test_default_with_transactions_beside_a_policy_file(self, user_appdata):
         path = _write_rules(
@@ -1276,9 +1290,62 @@ class TestTheServerStart:
             "path": str(path),
             "sha256": srv_mod.config.user_rules.sha256,
             "transactions_set_in": ["DEV/100", "DEV", "QAS/200"],
+            "save_set_in": {},
         }
         assert len(event["systems_file"]["sha256"]) == 64
         assert event["policy_from_launch"] is False
+        assert srv_mod.config.save_by_system is False
+
+    def test_the_rules_for_a_save_are_in_force_and_in_the_audit_log(
+            self, user_appdata, monkeypatch, tmp_path, caplog):
+        _write_rules(user_appdata, {
+            "default": {"save": "ask-user"},
+            "systems": {"PRD": {"save": "deny"}, "DEV/100": {"save": "ask"},
+                        "QAS/200": {"transactions": "open"}},
+        })
+
+        with caplog.at_level("INFO", logger="mcp_sap_gui.server"):
+            event = self._main(monkeypatch, tmp_path)
+
+        assert srv_mod.config.save_by_system is True
+        assert srv_mod._save_rule(("PRD", "100")).mode == "deny"
+        assert srv_mod._save_rule(("DEV", "100")).mode == "ask"
+        assert srv_mod._save_rule(("QAS", "200")).mode == "ask-user"
+        assert event["systems_file"]["save_set_in"] == {
+            "default": "ask-user", "PRD": "deny", "DEV/100": "ask"}
+        assert event["systems_file"]["transactions_set_in"] == ["QAS/200"]
+        said = " ".join(record.getMessage() for record in caplog.records)
+        assert "sets save: default ask-user, PRD deny, DEV/100 ask" in said
+        assert "--client-approves" not in said
+
+    @pytest.mark.parametrize("rules", [
+        {"systems": {"PRD": {"save": "deny"}}},
+        {"systems": {"PRD": {"save": "ask-user"}}},
+        {"default": {"save": "ask-user"}},
+    ], ids=["deny", "ask-user", "ask-user by default"])
+    def test_the_launch_approval_beside_such_rules_is_said_at_the_start(
+            self, user_appdata, monkeypatch, tmp_path, caplog, rules):
+        _write_rules(user_appdata, rules)
+
+        with caplog.at_level("INFO", logger="mcp_sap_gui.server"):
+            self._main(monkeypatch, tmp_path, "--client-approves", "save")
+
+        warnings = [record.getMessage() for record in caplog.records
+                    if record.levelname == "WARNING"]
+        assert any(
+            "--client-approves counts only where the rule for a save is "
+            "'ask'" in message for message in warnings)
+
+    def test_and_not_beside_a_file_that_says_ask_alone(
+            self, user_appdata, monkeypatch, tmp_path, caplog):
+        _write_rules(user_appdata, {"default": {"save": "ask"}})
+
+        with caplog.at_level("INFO", logger="mcp_sap_gui.server"):
+            self._main(monkeypatch, tmp_path, "--client-approves", "save")
+
+        assert srv_mod.config.save_by_system is False
+        assert not any("counts only where the rule" in record.getMessage()
+                       for record in caplog.records)
 
     def test_a_per_user_policy_file_is_no_launch_option(
             self, user_appdata, monkeypatch, tmp_path):
@@ -1361,7 +1428,8 @@ class TestTheServerStart:
         ('{"systems": {"DEV": {"transactions": "open"}}}',
          "only in an entry for one client"),
         ('{"systems": {"PRD": {"attach": "deny"}}}', 'sets "attach"'),
-        ('{"default": {"save": "deny"}}', 'sets "save"'),
+        ('{"default": {"save": "deny", "attach": "deny"}}', 'sets "attach"'),
+        ('{"default": {"save": "never"}}', '"save" is "never"'),
         ('{"sytems": {}}', "unknown key"),
     ])
     def test_a_file_that_cannot_be_used_stops_it(
@@ -1431,7 +1499,7 @@ class TestARealServer:
         assert "blocked by security policy" not in await self._refusal(with_rules)
 
     def test_a_key_that_is_not_enforced_stops_the_process(self, tmp_path):
-        appdata = _appdata_with_rules(tmp_path, '{"default": {"save": "deny"}}')
+        appdata = _appdata_with_rules(tmp_path, '{"default": {"attach": "deny"}}')
 
         result = subprocess.run(
             [sys.executable, *server_args(appdata)],
@@ -1440,4 +1508,4 @@ class TestARealServer:
 
         assert result.returncode == 2
         assert 'rules per system: ' in result.stderr
-        assert 'sets "save"' in result.stderr
+        assert 'sets "attach"' in result.stderr

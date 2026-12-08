@@ -272,7 +272,8 @@ def test_declined_popup_answer_carries_error():
                       "texts": ["Save changes?"]},
             "button": {"text": "Yes"}}
 
-    result = asyncio.run(server._confirm_popup_save(DeclineCtx(), plan))
+    result = asyncio.run(server._confirm_popup_save(
+        DeclineCtx(), plan, rule=server._SaveRule()))
 
     assert result["status"] == "cancelled"
     assert result["action"] == "none"
