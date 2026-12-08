@@ -38,6 +38,7 @@ from mcp_types import InputRequiredResult
 from pydantic import BaseModel, ConfigDict
 
 from . import __version__
+from .arguments import ArgumentMiddleware
 from .audit import AuditMiddleware
 from .confirmation import (
     APPROVERS,
@@ -592,6 +593,9 @@ mcp.add_middleware(AuditMiddleware(identity=lambda ctx: _sap_identity(ctx)))
 # error) is already in the result it flags. The lambda reads the running
 # module's config at call time, because main() rebinds it.
 mcp.add_middleware(StrictErrorMiddleware(enabled=lambda: config.strict_errors))
+# Inside audit, so that the refusal is logged, and outside the confirmation
+# gate, so that nobody is asked about a call that will not run.
+mcp.add_middleware(ArgumentMiddleware())
 # ConfirmationMiddleware is registered further down, after its injected
 # helpers are defined. add_middleware is outermost-first, so audit (added
 # here) stays outside the confirmation gate and blocked calls keep their
@@ -1043,6 +1047,25 @@ def _check_okcode_bypass(field_id: str, value: str):
             f"({type(value).__name__}). SAP GUI would convert it its own "
             "way, and the security policy could not check what SAP then "
             "reads; refused. Send the value as text."
+        )
+    if not value.isprintable():
+        # The second layer behind ArgumentMiddleware, which refuses a NUL
+        # in any argument: SAP GUI stops reading a text there, so SU01 with
+        # a NUL and anything behind it is SU01 for SAP and a function code
+        # for a check that reads the whole text. No command needs a
+        # character that cannot be seen (a control character, a tab, a line
+        # break, a zero-width or no-break space), so none gets through:
+        # what SAP makes of each of them is not something to find out one
+        # by one. Visible characters outside ASCII pass. SAP looks a code
+        # up as it is written (seen on SAP GUI 8.10 with a Unicode system:
+        # full-width "SU01" is an unknown transaction, not SU01).
+        raise ValueError(
+            f"The value for the command field {field_id!r} holds a "
+            "character that cannot be seen (a control character, a tab, a "
+            "line break, or a space other than the plain one). SAP GUI may "
+            "read such a text another way than it is written, and the "
+            "security policy could not check what SAP then reads; refused. "
+            "Send the text without it."
         )
     candidate = _normalize_transaction_code(value, strict=False)
     if candidate is None:
@@ -2729,7 +2752,7 @@ async def sap_get_screen_elements(
     response lists them as docking_containers; discover them with that id,
     or pass container_id='wnd[0]' (max_depth=1) for all top-level areas."""
     c = _ctrl(ctx)
-    usr_window = re.search(r"(wnd\[\d+\])/usr$", container_id.strip())
+    usr_window = re.search(r"(wnd\[[0-9]+\])/usr$", container_id.strip())
 
     def _discover():
         lists: list = []

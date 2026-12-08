@@ -99,7 +99,7 @@ class TestTheFirstWordIsTheCode:
         "SU01 X", "SU01 X=1", "su01  x", "SU01 /nMM03", "SU01 %PC",
         "=SU01 X", "= SU01 X", "/nSU01 X", "/*SU01 USR02-BNAME=X",
         # Ended in more places than SAP ends it: checks more, never less.
-        "SU01\tX", "SU01\nX", "SU01;X", "SU01 X",
+        "SU01;X",
     ])
     def test_a_blocked_code_with_a_tail_is_refused(self, srv, value):
         with pytest.raises(ValueError) as caught:
@@ -107,6 +107,37 @@ class TestTheFirstWordIsTheCode:
 
         assert "Transaction SU01 is blocked by security policy" in str(caught.value)
         assert "attempted via command field" in str(caught.value)
+
+    @pytest.mark.parametrize("value", [
+        "SU01\tX", "SU01\nX", "SU01\u00a0X", "SU01\u2003X", "\tSU01",
+        " \n SU01 X", "SU01\u200b", "SU01\u00adX", "SU01\x00", "SU01\x00X",
+        "SU01\x1a", "SU01\x7f", "SU01\x85X", "MM03\tX", "%PC\t",
+    ])
+    def test_a_value_with_a_character_that_cannot_be_seen_is_refused(
+            self, srv, value):
+        """A tab, a line break, a control character, a space other than the
+        plain one. SAP GUI stops reading at a NUL, and what it makes of the
+        others is not found out one by one: no command needs them. Also
+        with a code that may start, and with a function code."""
+        with pytest.raises(ValueError) as caught:
+            srv._check_okcode_bypass(OKCD, value)
+
+        assert "holds a character that cannot be seen" in str(caught.value)
+        # The value is not in the text: it is not what it looks like.
+        assert "SU01" not in str(caught.value)
+
+    @pytest.mark.parametrize("value", [
+        "\uff33\uff35\uff10\uff11",       # full-width SU01
+        "\uff0f\uff4eSU01",               # full-width slash and n
+        "S\u00dc01", "\u00a7X", "%PC \u00e4",
+    ])
+    def test_visible_characters_outside_ascii_pass_as_what_they_are(
+            self, srv, value):
+        """SAP looks a code up as it is written (seen on SAP GUI 8.10 with a
+        Unicode system: full-width SU01 is "Transaction ... is unknown", and
+        a slash with a full-width n is "function is not possible"). So such
+        a value is no code and no prefix, here as there."""
+        srv._check_okcode_bypass(OKCD, value)
 
     @pytest.mark.parametrize("value", [
         "MM03 X", "MM03 RMMG1-MATNR=4711", "mm03  x y", "=MM03 X",
@@ -249,7 +280,9 @@ class TestCheckedIsStarted:
         that."""
         srv.config = srv.ServerConfig(blocked_transactions=[code.upper()])
 
-        with pytest.raises(ValueError, match="blocked"):
+        # A tail behind a tab is refused for the tab.
+        refusal = "cannot be seen" if "\t" in value else "blocked"
+        with pytest.raises(ValueError, match=refusal):
             srv._check_okcode_bypass(OKCD, value)
 
 
@@ -285,7 +318,7 @@ class TestFromTheReview:
         )
 
     @pytest.mark.parametrize("value", [
-        " SU01", " SU01 X", "   /nSU01", "  =SU01 X", "\tSU01", " \n SU01 X",
+        " SU01", " SU01 X", "   /nSU01", "  =SU01 X",
     ])
     def test_spaces_in_front_do_not_hide_the_code(self, srv, value):
         with pytest.raises(ValueError, match="Transaction SU01 is blocked"):

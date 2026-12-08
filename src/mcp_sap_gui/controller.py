@@ -32,8 +32,19 @@ logger = logging.getLogger(__name__)
 _tree_logger = logging.getLogger("mcp_sap_gui.object_tree")
 
 
-_WINDOW_ID_RE = re.compile(r"^wnd\[(\d+)\]$")
-_NORMALIZED_WND_PATH_RE = re.compile(r"(?:^|/)(wnd\[\d+\].*)$")
+# The ID patterns take ASCII only: [0-9], never \d, which in Python matches
+# every Unicode digit. SAP GUI converts an ID to the PC's ANSI code page
+# before it looks the element up, with the Windows "best fit" mapping, so on
+# code page 1252 'wnd[0]/tbar[\uff10]/btn[11]', with a full-width zero, is
+# the Save button, and 'okcd' in full-width letters is the command field
+# (seen on SAP GUI 8.10). A check that reads the ID as written would take
+# them for some other element.
+_WINDOW_ID_RE = re.compile(r"^wnd\[([0-9]+)\]$")
+# DOTALL: the first "wnd[n]" takes the rest of the text, line breaks
+# included, and the grammar then refuses such a rest. Without it the search
+# went on to every later "wnd[n]" of a text with a line break in it, each
+# time to the end: 45 seconds for 400 KB, on the one COM thread.
+_NORMALIZED_WND_PATH_RE = re.compile(r"(?:^|/)(wnd\[[0-9]+\].*)$", re.DOTALL)
 # SAP GUI 8.x runs sessions in sapguiserver.exe processes. Each registers a
 # process-specific ROT entry "SAPGUISERVER-<hexPID>" (SAP Business Client,
 # ABAP in Eclipse, direct sapgui.exe) plus an unsuffixed "SAPGUISERVER" that
@@ -62,12 +73,16 @@ _DEAD_SESSION_HRESULTS = frozenset({_HRESULT_DISCONNECTED, _HRESULT_SERVER_UNAVA
 # and a screen name is not just letters and digits: %#AUTOTEXT001 (unnamed
 # elements, e.g. SO23's btn%#AUTOTEXT005), *DY_1000-CLIF (SE24),
 # DYNPROLOGIC=>DYNPFIELDS-SELECTED_CHECKS (SLIN), <FILTER>-FIELD_LABEL, and
-# + & ' ! ? " ( ) { in other standard screens. So a segment is anything but
-# whitespace and the separators / [ ]; discovery returns the IDs as they are.
+# + & ' ! ? " ( ) { in other standard screens. So a segment is any visible
+# ASCII character but the separators / [ ]; discovery returns the IDs as
+# they are. Nothing outside visible ASCII: no control character (SAP GUI
+# stops reading an ID at a NUL character, so 'wnd[0]/tbar[0]/okcd\x00x' is
+# the command field) and no other script (see _WINDOW_ID_RE).
+_ID_NAME_CHAR = r"[!-.0-Z\\^-~]"  # '!' to '~' without / [ ]
 _ELEMENT_ID_RE = re.compile(
-    r"^wnd\[(\d+)\]"
-    r"(?:/(?:usr|mbar|sbar|titl|tbar\[\d+\]|shellcont(?:\[\d+\])?)"
-    r"(?:/[^\s/\[\]]+(?:\[[A-Za-z0-9_,]+\])*)*)$"
+    r"^wnd\[([0-9]+)\]"
+    r"(?:/(?:usr|mbar|sbar|titl|tbar\[[0-9]+\]|shellcont(?:\[[0-9]+\])?)"
+    r"(?:/" + _ID_NAME_CHAR + r"+(?:\[[A-Za-z0-9_,]+\])*)*)$"
 )
 
 # The callers of GuiSession.GetObjectTree, as named in
@@ -528,15 +543,54 @@ class SAPGUIControllerBase:
             return normalized
         return self._validate_element_id(container_id)
 
+    def _find_by_id(self, short_id: str):
+        """findById for a validated ID: the element with exactly that ID.
+
+        The Save question, the transaction policy and the popup checks
+        decide by the ID a caller wrote, before the element is looked up.
+        That holds only while SAP GUI finds the element the ID names. It
+        has been seen to find another one (a NUL character ends the ID,
+        look-alike characters are mapped to ASCII), and the validation
+        refuses those spellings. This is the check behind it, for a
+        spelling nobody has seen yet: the element found must report the ID
+        that was asked for, or nothing is done with it.
+        """
+        element = self._session.findById(short_id)
+        self._require_id(element, short_id)
+        return element
+
+    def _require_id(self, element: Any, short_id: str) -> None:
+        """Raise unless *element* reports *short_id* as its own ID.
+
+        An ID that cannot be read, or is no text, counts as another one.
+        """
+        try:
+            found = element.Id
+        except Exception as exc:
+            # Not the COM error's own text: it can carry paths of the PC.
+            raise ValueError(
+                f"SAP GUI found an element for {short_id!r} that does not "
+                "report its ID, so it cannot be checked that it is the one "
+                "asked for. Nothing was done."
+            ) from exc
+        if isinstance(found, str):
+            found = self._normalize_element_id(found)  # the short form
+        if not isinstance(found, str) or found != short_id:
+            raise ValueError(
+                f"SAP GUI resolved the ID {short_id!r} to another element, "
+                f"{found!r}. Nothing was done. Use the ID as "
+                "sap_get_screen_elements or sap_get_toolbar_buttons returns it."
+            )
+
     def _find_window(self, window_id: Any):
         """Validate and resolve an SAP window by short ID."""
         normalized = self._validate_window_id(window_id)
-        return self._session.findById(normalized)
+        return self._find_by_id(normalized)
 
     def _find_element(self, element_id: Any):
         """Validate and resolve an SAP element by short ID."""
         normalized = self._validate_element_id(element_id)
-        return self._session.findById(normalized)
+        return self._find_by_id(normalized)
 
     def _object_tree(self, root_id: str, props: List[str], *,
                      site: str) -> Optional[Dict[str, Any]]:
