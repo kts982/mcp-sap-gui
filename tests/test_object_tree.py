@@ -254,7 +254,7 @@ class TestServerStartup:
             server._object_tree_settings()
 
     def _isolate_main(self, server, tmp_path, monkeypatch, argv):
-        monkeypatch.setenv("APPDATA", str(tmp_path))  # no per-user policy.json
+        # No per-user policy.json: conftest replaces the folder lookup.
         monkeypatch.delenv("MCP_SAP_GUI_POLICY_FILE", raising=False)
         monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
         monkeypatch.setattr(sys, "argv", ["mcp-sap-gui", *argv])

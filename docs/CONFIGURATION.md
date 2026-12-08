@@ -45,7 +45,7 @@ Set them in the client's server configuration (`env`, as in the example above).
 
 | Variable | What it does |
 |---|---|
-| `MCP_SAP_GUI_POLICY_FILE` | The policy file, when `--policy-file` is not given. Without either, the server reads `%APPDATA%\mcp-sap-gui\policy.json` if it exists |
+| `MCP_SAP_GUI_POLICY_FILE` | The policy file, when `--policy-file` is not given. Without either, the server reads `%APPDATA%\mcp-sap-gui\policy.json` if it exists. That folder is the one Windows gives for the account the server runs as; setting `APPDATA` or `USERPROFILE` in the client's server entry does not move it |
 | `MCP_SAP_GUI_STRICT_ERRORS=1` | The same as `--strict-errors` |
 | `MCP_SAP_GUI_DISABLE_OBJECT_TREE`, `MCP_SAP_GUI_TRACE_FILE` | Switches for a SAP GUI build that misbehaves on one-call reads: [SAP GUI versions](SAP_GUI_VERSIONS.md#switches-for-a-misbehaving-sap-gui-build) |
 | `PREFAB_BUNDLED_RENDERER=1` | Builds the preview card without loading its renderer from a CDN: [Preview cards](#preview-cards) |

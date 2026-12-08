@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from typing import Any, Callable, Dict, List, Optional
@@ -225,12 +226,120 @@ class TransactionPolicy:
         )
 
 
+def _account_appdata() -> str:
+    """The roaming AppData folder of the Windows account the server runs as.
+
+    Asked from Windows for the account of this process, not read from the
+    APPDATA variable. A client starts the server with the environment it
+    chooses, and the ``env`` block of a server entry can sit in a project
+    file that an assistant may edit; a folder taken from the variable could
+    be moved to a place where a repository supplies its own "per-user"
+    rules.
+
+    ``CreateEnvironmentBlock`` builds the environment a new process of the
+    account would get, not the one this process was started with. Seen on
+    Windows 11: a child process started with APPDATA, LOCALAPPDATA,
+    USERPROFILE and the HOME variables pointing elsewhere still gets the
+    account's real folder. Two variables of this process do reach the block,
+    SystemRoot and SystemDrive (windir and ProgramData follow them there);
+    APPDATA did not follow them.
+
+    This takes the folder variables out of a client's hands. It is no
+    defence against a server entry that makes Python run other code
+    (PYTHONPATH and the like): such an entry has the whole server.
+
+    When Windows gives no usable answer this raises: without the folder the
+    server cannot tell whether a rules file exists, and going on without the
+    file could be looser than the file. The same when the folder is not
+    there (a redirected folder that is offline) and when the account is
+    logged on with a temporary profile: the user's own files cannot be seen
+    then.
+    """
+    if sys.platform != "win32":
+        # The server runs on Windows only; the test suite runs anywhere.
+        return os.path.join(os.path.expanduser("~"), ".config")
+    try:
+        import win32api
+        import win32profile
+        import win32security
+
+        # Both rights, as Microsoft documents for a primary token. With
+        # TOKEN_QUERY alone the call gave a block without USERNAME and
+        # USERDOMAIN, and no error.
+        token = win32security.OpenProcessToken(
+            win32api.GetCurrentProcess(),
+            win32security.TOKEN_QUERY | win32security.TOKEN_DUPLICATE)
+        try:
+            block = win32profile.CreateEnvironmentBlock(token, False)
+        finally:
+            token.Close()
+        # Windows does not tell the names of variables apart by case.
+        named = [value for name, value in block.items()
+                 if isinstance(name, str) and name.upper() == "APPDATA"]
+        temporary = _has_temporary_profile(win32profile)
+    except Exception as exc:  # noqa: BLE001 - whatever fails, the answer is no
+        raise PolicyError(
+            "Cannot find the user's folder: Windows did not give the AppData "
+            f"folder of the account the server runs as ({_windows_reason(exc)})"
+        ) from exc
+    folder = named[0] if len(named) == 1 else None
+    # A drive or a share in front: "isabs" alone takes a path that starts
+    # with one backslash as absolute on Python 3.12, and such a path hangs
+    # on the drive of the working directory, which the client chooses.
+    if (not isinstance(folder, str) or not os.path.isabs(folder)
+            or not os.path.splitdrive(folder)[0]):
+        raise PolicyError(
+            "Cannot find the user's folder: Windows named no usable AppData "
+            f"folder for the account the server runs as (got {folder!r})"
+        )
+    if temporary:
+        raise PolicyError(
+            "Cannot find the user's folder: Windows logged the account on "
+            "with a temporary profile, so the user's own files are not there"
+        )
+    if not os.path.isdir(folder):
+        raise PolicyError(
+            f"Cannot find the user's folder: the AppData folder {folder} of "
+            "the account the server runs as cannot be reached"
+        )
+    return folder
+
+
+def _has_temporary_profile(win32profile) -> bool:
+    """True when Windows logged the account on with a temporary profile.
+
+    Windows does that when it cannot load the real profile; AppData is then
+    a new, empty folder. When the question itself fails the answer is no:
+    the folder has been named by then, and it is checked for being there.
+    """
+    try:
+        return bool(win32profile.GetProfileType() & win32profile.PT_TEMPORARY)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _windows_reason(exc: BaseException) -> str:
+    """An error of a Windows call as "function: text"; anything else as it is."""
+    function = getattr(exc, "funcname", None)
+    text = getattr(exc, "strerror", None)
+    if isinstance(function, str) and isinstance(text, str):
+        return f"{function}: {text}"
+    return str(exc)
+
+
+def user_folder() -> str:
+    """The user's own folder for this server's files: mcp-sap-gui in AppData.
+
+    Outside any project workspace, and found from the Windows account
+    (``_account_appdata``), so the folder variables of a client's server
+    entry (APPDATA, USERPROFILE, the HOME variables) do not move it.
+    """
+    return os.path.join(_account_appdata(), "mcp-sap-gui")
+
+
 def default_policy_path() -> str:
     """Per-user policy file, outside any project workspace."""
-    base = os.environ.get("APPDATA") or os.path.join(
-        os.path.expanduser("~"), ".config"
-    )
-    return os.path.join(base, "mcp-sap-gui", "policy.json")
+    return os.path.join(user_folder(), "policy.json")
 
 
 def resolve_policy_file(cli_path: Optional[str]) -> Optional[str]:
@@ -242,7 +351,13 @@ def resolve_policy_file(cli_path: Optional[str]) -> Optional[str]:
         if not os.path.isfile(path):
             raise PolicyError(f"Policy file not found: {path}")
         return path
-    default = default_policy_path()
+    try:
+        default = default_policy_path()
+    except PolicyError as exc:
+        raise PolicyError(
+            f"{exc}. To start without the per-user policy file, name one "
+            f"with --policy-file or {POLICY_FILE_ENV}"
+        ) from exc
     return default if os.path.isfile(default) else None
 
 
