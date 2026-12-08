@@ -33,7 +33,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from mcp_sap_gui import server
-from mcp_sap_gui.arguments import ArgumentMiddleware, nul_in
+from mcp_sap_gui.arguments import ArgumentMiddleware, not_json_in, nul_in
 from mcp_sap_gui.audit import AuditMiddleware
 from mcp_sap_gui.confirmation import ConfirmationMiddleware, is_save_button
 from mcp_sap_gui.controller import (
@@ -716,3 +716,243 @@ def test_the_middleware_passes_a_call_on_only_without_the_character():
         asyncio.run(middleware.on_call_tool(
             context("any_tool", {"x": "\x00"}), call_next))
     assert passed == ["sap_read_field", "sap_get_screen_info"]
+
+
+# ---------------------------------------------------------------------------
+# From the review of the two checks
+# ---------------------------------------------------------------------------
+
+class _ComError(Exception):
+    """An error as pywin32 raises it: its text names a file of the PC."""
+
+
+@pytest.mark.parametrize("raised", [
+    # pywin32 raises AttributeError for a member an object does not have.
+    AttributeError("Id"),
+    _ComError(r"C:\Users\TESTUSER\AppData\x.dll: the object invoked has gone"),
+    RuntimeError("gone"),
+])
+def test_an_element_that_reports_no_id_is_refused_without_the_error_text(
+        controller, raised):
+    with pytest.raises(ValueError) as refusal:
+        controller._require_id(_Reports(raised), SAVE)
+
+    text = str(refusal.value)
+    assert "does not report its ID" in text and "Nothing was done" in text
+    # The text goes to the client as it is: not the COM error's own words.
+    assert str(raised) not in text
+    assert "TESTUSER" not in text
+
+
+def test_a_tuple_is_read_like_a_list():
+    assert nul_in({"rows": (0, ("a", "b\x00"))}) == "rows[1][1]"
+    assert nul_in({"rows": (0, ("a", "b"))}) is None
+
+
+def test_the_refusal_of_a_call_never_shows_a_value(monkeypatch, caplog):
+    """Not in the text for the client and not in the audit line, whose
+    arguments are masked by the field's name."""
+    monkeypatch.setattr(server, "_ctrl", lambda ctx: _Untouched())
+    monkeypatch.setattr(server, "config", server.ServerConfig())
+    with caplog.at_level(logging.INFO, logger="mcp_sap_gui.audit"):
+        result = _call("sap_set_field", {
+            "field_id": "wnd[0]/usr/pwdRSYST-BCODE", "value": "s3cret\x00"}, [])
+
+    assert result.is_error
+    assert "s3cret" not in result.content[0].text
+    (line,) = _audit(caplog)
+    assert "s3cret" not in json.dumps(line)
+
+
+@pytest.mark.parametrize("arguments, where", [
+    ({"value": b"SU01\x00"}, "value (bytes)"),
+    ({"value": bytearray(b"SU01")}, "value (bytearray)"),
+    ({"fields": {OKCD: b"SU01\x00"}}, f"fields[{OKCD!r}] (bytes)"),
+    ({"rows": {"a", "b"}}, "rows (set)"),
+    ({"rows": frozenset({"a"})}, "rows (frozenset)"),
+    ({"rows": [0, [1, b"x"]]}, "rows[1][1] (bytes)"),
+    ({"rows": (0, memoryview(b"x"))}, "rows[1] (memoryview)"),
+    ({"fields": {1: "x"}}, "a key of fields (int)"),
+    ({"fields": {b"k": "x"}}, "a key of fields (bytes)"),
+    ({b"field_id": "x"}, "an argument name (bytes)"),
+    ({"value": object()}, "value (object)"),
+    ({"value": SimpleNamespace(a=1)}, "value (SimpleNamespace)"),
+])
+def test_where_a_value_is_that_json_does_not_have(arguments, where):
+    assert not_json_in(arguments) == where
+
+
+@pytest.mark.parametrize("arguments", [
+    {}, {"field_id": OKCD, "value": "SU01"},
+    {"n": 0, "flag": False, "nothing": None, "ratio": 0.5},
+    {"fields": {FIELD: "", OKCD: 5}}, {"rows": [0, 1, [2, {"a": None}]]},
+    {"rows": (0, (1, "a"))},
+])
+def test_what_json_has_passes(arguments):
+    assert not_json_in(arguments) is None
+
+
+def test_the_place_of_such_a_value_never_shows_it():
+    place = not_json_in({"fields": {"wnd[0]/usr/pwdRSYST-BCODE": b"s3cret"}})
+    assert "s3cret" not in place
+
+
+def test_the_middleware_refuses_a_value_json_does_not_have():
+    """A client cannot send one. A script in code mode can: the validation
+    of a tool would turn b"SU01\\x00" into the text SU01 and a NUL after
+    this check has looked at it."""
+    middleware = ArgumentMiddleware()
+    passed = []
+
+    async def call_next(context):
+        passed.append(context.message.name)
+        return "result"
+
+    def context(name, arguments):
+        return SimpleNamespace(message=SimpleNamespace(name=name, arguments=arguments))
+
+    for arguments in ({"field_id": OKCD, "value": b"SU01\x00"},
+                      {"fields": {OKCD: b"SU01"}}, {"rows": {"a"}}):
+        with pytest.raises(ToolError, match="is not a value a tool takes") as refusal:
+            asyncio.run(middleware.on_call_tool(
+                context("sap_set_field", arguments), call_next))
+        assert "SU01" not in str(refusal.value)
+        assert "Nothing was done" in str(refusal.value)
+    assert passed == []
+
+
+@pytest.fixture
+def code_mode():
+    pytest.importorskip("pydantic_monty", reason="code-mode extra not installed")
+    transform = server._build_code_mode_transform()
+    server.mcp.add_transform(transform)
+    yield
+    server.mcp._transforms.remove(transform)  # do not leak into other tests
+
+
+class _Recorder:
+    scripting_read_only = False
+
+    def __init__(self) -> None:
+        self.reached: list = []
+
+    def set_field(self, field_id, value):
+        self.reached.append(("set_field", field_id, value))
+        return {"field_id": field_id, "status": "success"}
+
+    def set_batch_fields(self, fields, **kwargs):
+        self.reached.append(("set_batch_fields", dict(fields)))
+        return {"total": len(fields), "succeeded": len(fields), "failed": 0}
+
+    def set_textedit(self, textedit_id, text):
+        self.reached.append(("set_textedit", textedit_id, text))
+        return {"status": "success"}
+
+
+SCRIPTS = [
+    ('call_tool("sap_set_field", {"field_id": OKCD, "value": b"SU01\\x00"})',
+     "value (bytes) is not a value a tool takes"),
+    ('call_tool("sap_set_field", {"field_id": OKCD, "value": b"/nSU01\\x00"})',
+     "value (bytes) is not a value a tool takes"),
+    ('call_tool("sap_set_textedit", {"textedit_id": OKCD, "text": b"SU01\\x00"})',
+     "text (bytes) is not a value a tool takes"),
+    ('call_tool("sap_set_batch_fields", {"fields": {OKCD: b"SU01\\x00"}})',
+     "(bytes) is not a value a tool takes"),
+    ('call_tool("sap_set_field", {"field_id": b"wnd[0]/tbar[0]/okcd\\x00x", '
+     '"value": "SU01"})', "field_id (bytes) is not a value a tool takes"),
+    ('call_tool("sap_set_field", {"field_id": OKCD, "value": "SU01\\x00"})',
+     "value holds a NUL character"),
+    # The control: without the NUL it is the transaction policy that refuses.
+    ('call_tool("sap_set_field", {"field_id": OKCD, "value": "SU01"})',
+     "Transaction SU01 is blocked by security policy"),
+]
+
+
+@pytest.mark.parametrize("call, refusal", SCRIPTS)
+def test_a_script_in_code_mode_gets_no_text_past_the_check(
+        monkeypatch, code_mode, call, refusal):
+    """Seen before this check: sap_set_field with b"SU01\\x00" for the
+    command field reached the controller as the text SU01 and a NUL, which
+    SAP reads as SU01, with SU01 blocked."""
+    recorder = _Recorder()
+
+    async def com(fn):
+        return fn()
+
+    monkeypatch.setattr(server, "_com", com)
+    monkeypatch.setattr(server, "_ctrl", lambda ctx: recorder)
+    monkeypatch.setattr(server, "_session_mgr", None)
+    monkeypatch.setattr(server, "config", server.ServerConfig())
+    script = f'OKCD = "{OKCD}"\nreturn await {call}'
+
+    result = _call("execute", {"code": script}, [])
+
+    text = " ".join(getattr(c, "text", "") for c in result.content)
+    assert result.is_error
+    assert refusal in text
+    assert recorder.reached == []
+
+
+@pytest.mark.parametrize("value", [
+    "SU01\x00", "SU01\x00X", "/nSU01\x00", "SU01\x00 MM03", "\x00SU01",
+])
+def test_the_command_field_check_refuses_the_character_on_its_own(tools, value):
+    """The second layer: were a text with a NUL to get past the middleware
+    (as the bytes of a script did), the check of the command field refuses
+    it too. It read SU01 and a NUL as a function code before."""
+    with pytest.raises(ValueError, match="holds a character that cannot be seen"):
+        server._check_okcode_bypass(OKCD, value)
+
+
+def test_a_long_id_with_line_breaks_is_refused_at_once(controller):
+    """The search for "wnd[n]" started again at every "/wnd[0]" of such a
+    text and ran to the end each time: 45 seconds for 400 KB, on the one
+    COM thread. 2 MB take well under a second now."""
+    import time
+
+    written = "/wnd[0]" * 300_000 + "\nx"
+    started = time.perf_counter()
+    with pytest.raises(ValueError, match="Invalid SAP element ID"):
+        controller._validate_element_id(written)
+
+    assert time.perf_counter() - started < 5.0
+
+
+@pytest.mark.parametrize("written, valid", [
+    ("x\n/wnd[0]/usr/txtA", True),           # junk and a line break in front
+    ("/app/con[0]/ses[0]/wnd[0]/usr/txtA", True),
+    ("wnd[0]/usr/a\n/wnd[0]/usr/txtA", False),   # a second window: the first counts
+    ("wnd[0]/usr/txtA\nwnd[0]/tbar[0]/btn[11]", False),
+])
+def test_the_first_window_of_a_text_takes_all_that_follows(
+        controller, written, valid):
+    if valid:
+        assert controller._validate_element_id(written) == "wnd[0]/usr/txtA"
+    else:
+        with pytest.raises(ValueError, match="Invalid SAP element ID"):
+            controller._validate_element_id(written)
+
+
+@pytest.mark.parametrize("name", [
+    "wnd[0]/usr/" + fullwidth("pwd") + "RSYST-" + fullwidth("BCODE"),
+    "wnd[0]/usr/p\u0175dRSYST-BCODE",        # an accented w
+    "wnd[0]/usr/pwd\x00x", "wnd[0]/usr/p\u200bwdX", fullwidth("PASSWORD"),
+])
+def test_the_audit_log_masks_a_value_for_a_look_alike_of_a_password_field(name):
+    """The call is refused, but its audit line is written first: the name
+    is read there as SAP GUI would read it."""
+    from mcp_sap_gui.audit import _mask_secrets
+
+    assert _mask_secrets({"field_id": name, "value": "s3cret"})["value"] == "***"
+    assert _mask_secrets({"fields": {name: "s3cret"}})["fields"][name] == "***"
+    assert _mask_secrets({"field_id": FIELD, "value": "TESTUSER"})["value"] == "TESTUSER"
+
+
+def test_the_preview_masks_the_same_names():
+    """A key of sap_preview's pending fields comes from the caller as well."""
+    from mcp_sap_gui.preview import _is_sensitive
+
+    assert _is_sensitive("wnd[0]/usr/" + fullwidth("pwd") + "RSYST-BCODE")
+    assert _is_sensitive(fullwidth("Password"))
+    assert _is_sensitive("wnd[0]/usr/pwdRSYST-BCODE")
+    assert not _is_sensitive(FIELD)

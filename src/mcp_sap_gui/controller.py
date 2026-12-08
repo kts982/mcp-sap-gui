@@ -40,7 +40,11 @@ _tree_logger = logging.getLogger("mcp_sap_gui.object_tree")
 # (seen on SAP GUI 8.10). A check that reads the ID as written would take
 # them for some other element.
 _WINDOW_ID_RE = re.compile(r"^wnd\[([0-9]+)\]$")
-_NORMALIZED_WND_PATH_RE = re.compile(r"(?:^|/)(wnd\[[0-9]+\].*)$")
+# DOTALL: the first "wnd[n]" takes the rest of the text, line breaks
+# included, and the grammar then refuses such a rest. Without it the search
+# went on to every later "wnd[n]" of a text with a line break in it, each
+# time to the end: 45 seconds for 400 KB, on the one COM thread.
+_NORMALIZED_WND_PATH_RE = re.compile(r"(?:^|/)(wnd\[[0-9]+\].*)$", re.DOTALL)
 # SAP GUI 8.x runs sessions in sapguiserver.exe processes. Each registers a
 # process-specific ROT entry "SAPGUISERVER-<hexPID>" (SAP Business Client,
 # ABAP in Eclipse, direct sapgui.exe) plus an unsuffixed "SAPGUISERVER" that

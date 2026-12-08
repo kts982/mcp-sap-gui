@@ -1048,6 +1048,25 @@ def _check_okcode_bypass(field_id: str, value: str):
             "way, and the security policy could not check what SAP then "
             "reads; refused. Send the value as text."
         )
+    if not value.isprintable():
+        # The second layer behind ArgumentMiddleware, which refuses a NUL
+        # in any argument: SAP GUI stops reading a text there, so SU01 with
+        # a NUL and anything behind it is SU01 for SAP and a function code
+        # for a check that reads the whole text. No command needs a
+        # character that cannot be seen (a control character, a tab, a line
+        # break, a zero-width or no-break space), so none gets through:
+        # what SAP makes of each of them is not something to find out one
+        # by one. Visible characters outside ASCII pass. SAP looks a code
+        # up as it is written (seen on SAP GUI 8.10 with a Unicode system:
+        # full-width "SU01" is an unknown transaction, not SU01).
+        raise ValueError(
+            f"The value for the command field {field_id!r} holds a "
+            "character that cannot be seen (a control character, a tab, a "
+            "line break, or a space other than the plain one). SAP GUI may "
+            "read such a text another way than it is written, and the "
+            "security policy could not check what SAP then reads; refused. "
+            "Send the text without it."
+        )
     candidate = _normalize_transaction_code(value, strict=False)
     if candidate is None:
         # A value that does not parse as a whole (/*SU01 FIELD=VALUE,
