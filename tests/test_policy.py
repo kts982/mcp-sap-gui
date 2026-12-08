@@ -89,6 +89,101 @@ class TestNormalizePattern:
             normalize_pattern(entry, normalize_code)
 
 
+class TestPatternWithACommandPrefix:
+    """A pattern is matched as written. With /n, /o or /* in front it would
+    match nothing its author meant, and a block entry that matches nothing is
+    not noticed, so the entry is refused."""
+
+    @pytest.mark.parametrize("entry,written,rest", [
+        ("/*se38", "/*", "SE38"),
+        ("/*SE38", "/*", "SE38"),
+        ("/*mm*", "/*", "MM*"),
+        ("/*f-*", "/*", "F-*"),
+        ("/*_x?", "/*", "_X?"),
+        ("/*/scwm/mon", "/*", "/SCWM/MON"),
+        ("/*/scwm/*", "/*", "/SCWM/*"),
+        ("/n/scwm/*", "/n", "/SCWM/*"),
+        ("/N/SCWM/*", "/n", "/SCWM/*"),
+        ("/n/scwm/r?", "/n", "/SCWM/R?"),
+        ("/o/scwm/*", "/o", "/SCWM/*"),
+        ("/n/*", "/n", "/*"),
+        ("/o/*/mon", "/o", "/*/MON"),
+        ("/n/n/scwm/*", "/n", "/SCWM/*"),
+        ("/n/*/scwm/*", "/n", "/SCWM/*"),
+        (" /*se38 ", "/*", "SE38"),
+    ])
+    def test_refused_with_the_entry_to_write(self, entry, written, rest):
+        with pytest.raises(PolicyError) as caught:
+            normalize_pattern(entry, normalize_code)
+
+        message = str(caught.value)
+        assert f"Invalid policy entry {entry!r}" in message
+        assert f"it starts with the command prefix '{written}'" in message
+        assert f"Write {rest!r}, without the prefix." in message
+        # The entry it tells the author to write is accepted.
+        assert normalize_pattern(rest, normalize_code) == rest
+
+    @pytest.mark.parametrize("entry,expected", [
+        # Codes in a namespace, with and without a prefix.
+        ("/scwm/mon", "/SCWM/MON"),
+        ("/n/scwm/mon", "/SCWM/MON"),
+        ("/o/scwm/mon", "/SCWM/MON"),
+        ("/1bcdwb/x", "/1BCDWB/X"),
+        ("/nse38", "SE38"),
+        # Patterns for a namespace.
+        ("/scwm/*", "/SCWM/*"),
+        ("/scwm/r*", "/SCWM/R*"),
+        ("/scwm/??n", "/SCWM/??N"),
+        ("/s*/mon", "/S*/MON"),
+        ("/?cwm/*", "/?CWM/*"),
+        ("/ui5/*", "/UI5/*"),
+        # A namespace whose name starts with N or O is not the prefix.
+        ("/opt/*", "/OPT/*"),
+        ("/nfm/*", "/NFM/*"),
+        ("/n*", "/N*"),
+        ("/o?", "/O?"),
+        # Every namespace.
+        ("/*", "/*"),
+        ("/**", "/**"),
+        ("/*?", "/*?"),
+        ("/*/mon", "/*/MON"),
+        ("/*/*", "/*/*"),
+        # A wildcard at the start is no prefix.
+        ("*se38", "*SE38"),
+        ("*/mon", "*/MON"),
+        ("?e38", "?E38"),
+    ])
+    def test_entries_for_a_namespace_are_read_as_before(self, entry, expected):
+        assert normalize_pattern(entry, normalize_code) == expected
+
+    def test_the_patterns_for_a_namespace_match_its_codes(self):
+        policy = TransactionPolicy(
+            block=[normalize_pattern(entry, normalize_code)
+                   for entry in ("/scwm/r*", "/*/mon", "/ui5/*")],
+            allow=[normalize_pattern("/scwm/rfui", normalize_code)],
+        )
+
+        assert policy.permits("/SCWM/RFUI") is True
+        assert policy.permits("/SCWM/RDOCK") is False
+        assert policy.permits("/SCWM/MON") is False
+        assert policy.permits("/SAPAPO/MON") is False
+        assert policy.permits("/UI5/APP_INDEX") is False
+        assert policy.permits("/SCWM/PRDI") is True
+        assert policy.permits("MON") is True
+
+    @pytest.mark.parametrize("key", ["block", "allow"])
+    def test_a_policy_file_with_such_an_entry_stops(self, tmp_path, key):
+        path = _write(tmp_path, {key: ["MM03", "/*se38"]})
+
+        with pytest.raises(PolicyError, match="starts with the command prefix"):
+            load_policy(normalize_code, policy_file=path)
+
+    def test_a_code_with_the_prefix_and_field_values_was_refused_already(self):
+        # "/*mm03 matnr=1" has a space: it never was a valid entry.
+        with pytest.raises(PolicyError, match="Invalid transaction pattern"):
+            normalize_pattern("/*mm03 matnr=1", normalize_code)
+
+
 # ===========================================================================
 # Presets
 # ===========================================================================

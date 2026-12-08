@@ -90,6 +90,16 @@ CODE_CHAR = r"(?:(?![*/;])[!-~])"
 
 _GLOB_CHARS = "*?"
 _PATTERN_RE = re.compile(rf"^(?:{CODE_CHAR}|[*/])+$")
+# A pattern that starts with a command prefix (/n, /o, /*). A plain code loses
+# its prefix in the transaction normalizer; a pattern is matched as written, so
+# with the prefix it does not match what its author meant:
+# - "/*SE38": the prefix /* before a code. As a pattern it matches codes in a
+#   namespace that end in SE38, not SE38.
+# - "/N/SCWM/*", "/O/...": no namespace is named N or O.
+# - "/*/SCWM/MON": a code has one namespace, so nothing has three parts.
+# "/*", "/*/MON" and "/OPT/*" are patterns and stay: the second part of the
+# expression needs a slash right after the letter.
+_PREFIXED_PATTERN_RE = re.compile(r"^/(?:\*[^/*?]|[NO]/|\*/[^/]*/)")
 
 
 class PolicyError(ValueError):
@@ -123,6 +133,22 @@ def normalize_pattern(entry: Any, normalize_code: Callable[[str], str]) -> str:
             f"Invalid transaction pattern {entry!r}: use the characters of a "
             "transaction code, '/', and the wildcards '*' and '?' (no spaces, "
             "no ';')."
+        )
+    if _PREFIXED_PATTERN_RE.match(value):
+        # Like ']' above: it would match nothing its author meant, and a
+        # block entry that matches nothing is not noticed.
+        rest = value[2:]
+        while _PREFIXED_PATTERN_RE.match(rest):
+            rest = rest[2:]
+        raise PolicyError(
+            f"Invalid policy entry {entry!r}: it starts with the command "
+            f"prefix '{value[:2].lower()}'. A pattern is matched as written, "
+            f"so with the prefix it does not match {rest}. Write {rest!r}, "
+            "without the prefix."
+            + (
+                " (A pattern for every namespace starts with '/*/', such as "
+                "'/*/MON'.)" if value[2] != "/" else ""
+            )
         )
     return value
 
