@@ -115,10 +115,14 @@ from .sap_controller import VKey
 from .session_manager import SessionManager
 from .strict import STRICT_ERRORS_ENV, StrictErrorMiddleware, strict_errors_from_env
 from .systems import (
+    MACHINE,
     SAVE_VALUES,
+    USER,
     USER_FILE_NAME,
     RuleInForce,
     SystemsFile,
+    about_the_machine_file,
+    load_machine_systems_file,
     load_user_systems_file,
 )
 
@@ -237,6 +241,20 @@ _PROFILES: dict[str, set[str]] = {
 }
 
 
+def _sets_transactions(rules: Optional[SystemsFile]) -> bool:
+    """True when some entry of the rules file sets "transactions"."""
+    return rules is not None and bool(rules.places_that_set("transactions"))
+
+
+def _sets_save(rules: Optional[SystemsFile]) -> bool:
+    """True when some entry of the rules file sets "save" to something
+    other than "ask", which is what a save is without rules."""
+    return rules is not None and any(
+        rule.save not in (None, SAVE_ASK)
+        for rule in (rules.default, *rules.systems.values())
+    )
+
+
 @dataclass
 class ServerConfig:
     """Configuration for the MCP SAP GUI server."""
@@ -268,6 +286,11 @@ class ServerConfig:
     # None when there is no such file. Of its keys "transactions" and "save"
     # are enforced so far: main() refuses a file that sets "attach".
     user_rules: Optional[SystemsFile] = None
+    # The machine-wide rules per SAP system: the file an administrator names
+    # in the registry; None when none is named. They can only tighten: a
+    # transaction has to pass them as well, and of the two rules for a save
+    # the stricter one counts. A key they do not set limits nothing.
+    machine_rules: Optional[SystemsFile] = None
     # Server-level policy profile (--profile): the tools every chat can list
     # and call. Modelled on --read-only: no runtime mutator exists.
     profile: str = "full"
@@ -311,21 +334,17 @@ class ServerConfig:
         self.allowed_transactions = _normalize_transaction_list(self.allowed_transactions)
         # Only when an entry sets "transactions" does the policy depend on
         # the system of the session, and only then is the system read for a
-        # check (_rules_need_system).
-        self.transactions_by_system = bool(
-            self.user_rules is not None
-            and self.user_rules.places_that_set("transactions")
-        )
+        # check (_rules_need_system). Either file can make it so.
+        self.user_sets_transactions = _sets_transactions(self.user_rules)
+        self.machine_sets_transactions = _sets_transactions(self.machine_rules)
+        self.transactions_by_system = (
+            self.user_sets_transactions or self.machine_sets_transactions)
         # A save depends on the system only when an entry says something
         # other than the built-in "ask": then the system is read for every
         # save (_save_rule). A file of "ask" alone changes nothing.
-        self.save_by_system = bool(
-            self.user_rules is not None and any(
-                rule.save not in (None, SAVE_ASK)
-                for rule in (self.user_rules.default,
-                             *self.user_rules.systems.values())
-            )
-        )
+        self.user_sets_save = _sets_save(self.user_rules)
+        self.machine_sets_save = _sets_save(self.machine_rules)
+        self.save_by_system = self.user_sets_save or self.machine_sets_save
         unknown = sorted(set(self.confirmation_floor) - set(SETTABLE_POINTS))
         if unknown:
             raise ValueError(
@@ -966,7 +985,8 @@ mcp.add_middleware(ConfirmationMiddleware(
 
 
 def _rules_need_system() -> bool:
-    """True when the user's systems.json sets "transactions" for some system.
+    """True when a rules file sets "transactions" for some system: the
+    user's systems.json or the machine-wide file.
 
     Only then does the transaction policy depend on the system of the
     session. Without such an entry no check reads the system, and every
@@ -975,21 +995,39 @@ def _rules_need_system() -> bool:
     return config.transactions_by_system
 
 
+# The machine-wide rules file, as a refusal names it. A refusal goes to the
+# assistant: it says which file, never where the file is. The path is in the
+# log of the start and in the audit log.
+_MACHINE_FILE = "the machine-wide rules file"
+
+
+def _rule_files(*, user: bool, machine: bool) -> str:
+    """The files whose rules a check depends on, for a text."""
+    return " and ".join(
+        ([USER_FILE_NAME] if user else [])
+        + ([_MACHINE_FILE] if machine else [])
+    )
+
+
 def _no_system_text(system) -> str:
     shown = repr(system)
     if len(shown) > 60:
         shown = shown[:57] + "..."
+    files = _rule_files(user=config.user_sets_transactions,
+                        machine=config.machine_sets_transactions)
     return (
         "The transaction policy depends on the SAP system here (rules per "
-        f"system in {USER_FILE_NAME}), and this session reports no system ID "
+        f"system in {files}), and this session reports no system ID "
         f"and client to look the rule up by (got {shown}). Nothing was "
         "started. A session that is not logged on has no client yet, "
         "whatever its logon screen shows: log on first."
     )
 
 
-def _user_rule(system) -> Optional[RuleInForce]:
-    """The user's rule for the system of the session; None without rules.
+def _system_rules(system) -> tuple[Optional[RuleInForce], Optional[RuleInForce]]:
+    """The machine-wide rule and the user's rule for the system of the
+    session, in that order. None for a file that sets "transactions"
+    nowhere, and for both without rules per system.
 
     *system* is what ``SAPGUIController.session_system`` returned: system ID
     and client as the session reports them, never the name of the SAP Logon
@@ -998,10 +1036,15 @@ def _user_rule(system) -> Optional[RuleInForce]:
     entry matches": the entry that does match may be the strict one.
     """
     if not _rules_need_system():
-        return None
+        return None, None
     try:
         sid, client = system
-        return config.user_rules.rule_for(sid, client)
+        return (
+            config.machine_rules.rule_for(sid, client)
+            if config.machine_sets_transactions else None,
+            config.user_rules.rule_for(sid, client)
+            if config.user_sets_transactions else None,
+        )
     except (TypeError, ValueError):
         raise ValueError(_no_system_text(system)) from None
 
@@ -1019,6 +1062,8 @@ class _SaveRule:
     # file that set "save" (DEV/100, DEV or default); empty where none did.
     system: str = ""
     entry: str = ""
+    # Whose file that entry is in: the user's or the machine-wide one.
+    layer: str = ""
 
 
 def _save_rule(system) -> _SaveRule:
@@ -1033,26 +1078,52 @@ def _save_rule(system) -> _SaveRule:
         return _SaveRule()
     try:
         sid, client = system
-        rule = config.user_rules.rule_for(sid, client)
+        # The machine-wide rule first: where both files say the same, it is
+        # the one the refusal names, because the user's file cannot undo it.
+        rules = [
+            (layer, file.rule_for(sid, client))
+            for layer, file in ((MACHINE, config.machine_rules),
+                                (USER, config.user_rules))
+            if file is not None
+        ]
     except (TypeError, ValueError):
         shown = repr(system)
         if len(shown) > 60:
             shown = shown[:57] + "..."
+        files = _rule_files(user=config.user_sets_save,
+                            machine=config.machine_sets_save)
         raise ValueError(
             "What happens at a save depends on the SAP system here (rules "
-            f"per system in {USER_FILE_NAME}), and this session reports no "
+            f"per system in {files}), and this session reports no "
             f"system ID and client to look the rule up by (got {shown}). "
             "Nothing was sent to SAP. A session that is not logged on has "
             "no client yet, whatever its logon screen shows."
         ) from None
-    if rule.save is None:
-        return _SaveRule(system=rule.system)
-    return _SaveRule(rule.save, rule.system, rule.set_in["save"])
+    # The stricter of the two counts. SAVE_VALUES runs from strict to
+    # loose, and min() keeps the first of two that are equally strict.
+    said = [(layer, rule) for layer, rule in rules if rule.save is not None]
+    if not said:
+        return _SaveRule(system=rules[0][1].system)
+    layer, rule = min(said, key=lambda one: SAVE_VALUES.index(one[1].save))
+    return _SaveRule(rule.save, rule.system, rule.set_in["save"], layer)
 
 
 def _set_by(rule: _SaveRule) -> str:
+    if rule.layer == MACHINE:
+        return (f"{_MACHINE_FILE} of this PC: \"save\": "
+                f"\"{rule.mode}\" in its entry \"{rule.entry}\"")
     return (f"rules per system: \"save\": \"{rule.mode}\" in the entry "
             f"\"{rule.entry}\" of {USER_FILE_NAME}")
+
+
+def _who_can_change(rule: _SaveRule) -> str:
+    """Who can change the rule for a save, as a sentence of a refusal."""
+    if rule.layer == MACHINE:
+        return ("Only an administrator of this PC can change this, in that "
+                "file. The user's own files and the launch options cannot "
+                "loosen it.")
+    return ("Only the user can change this, in that file, with a restart "
+            "of the server.")
 
 
 def _save_denied(rule: _SaveRule, tool: str, *, popup: bool = False) -> ValueError:
@@ -1071,15 +1142,15 @@ def _save_denied(rule: _SaveRule, tool: str, *, popup: bool = False) -> ValueErr
     if popup:
         start = ("Popup button not pressed: this press may save, and a "
                  f"save is refused on {rule.system}")
-        end = (". Nothing was pressed. Only the user can change this, in "
-               "that file, with a restart of the server." + _NOT_FROM_INSIDE
-               + f" The popup is on the screen: leave every save on "
+        end = (". Nothing was pressed. " + _who_can_change(rule)
+               + _NOT_FROM_INSIDE
+               + " The popup is on the screen: leave every save on "
                f"{rule.system} to the user, who can answer it in SAP GUI.")
     else:
         start = f"Save not sent: a save is refused on {rule.system}"
-        end = (". Nothing was sent. Only the user can change this, in that "
-               "file, with a restart of the server." + _NOT_FROM_INSIDE
-               + f" The entries are on the screen: leave every save on "
+        end = (". Nothing was sent. " + _who_can_change(rule)
+               + _NOT_FROM_INSIDE
+               + " The entries are on the screen: leave every save on "
                f"{rule.system} to the user, who can press Save in SAP GUI.")
     return ValueError(f"{start} ({_set_by(rule)}){end}")
 
@@ -1151,6 +1222,8 @@ def _system_moved(c, system) -> Optional[str]:
 class _Refusal:
     """Why a transaction does not start: the layer that said no.
 
+    ``machine``: the "transactions" of the machine-wide rule for the
+    system.
     ``general``: the general policy (the per-user policy.json, else the
     preset "default"), where no rule per system stands in for it.
     ``launch``: the general policy, named by a launch option.
@@ -1160,8 +1233,11 @@ class _Refusal:
 
     layer: str
     policy: Optional[TransactionPolicy] = None
-    # The user's rule for the system; None without rules per system.
+    # The user's rule for the system; None where the user's file sets
+    # "transactions" for no system.
     rule: Optional[RuleInForce] = None
+    # The machine-wide rule for the system, for the layer ``machine``.
+    machine: Optional[RuleInForce] = None
 
 
 def _transaction_refusal(canonical: str, system=None) -> Optional[_Refusal]:
@@ -1169,13 +1245,21 @@ def _transaction_refusal(canonical: str, system=None) -> Optional[_Refusal]:
 
     Every layer has to permit the code. Without rules per system that is
     the general policy and --allowed-transactions, as it always was. A rule
-    per system that sets "transactions" stands in for the general policy on
-    that system, as one unit. It does not when a launch option named the
-    general policy: a launch option is never loosened by systems.json, so
-    the code then has to pass both. --allowed-transactions counts on every
-    system.
+    per system that sets "transactions" in the user's file stands in for
+    the general policy on that system, as one unit. It does not when a
+    launch option named the general policy: a launch option is never
+    loosened by systems.json, so the code then has to pass both.
+    --allowed-transactions counts on every system.
+
+    The machine-wide rule stands in for nothing: where it sets
+    "transactions" for the system the code has to pass that too, whatever
+    the other layers say. It is asked first, so that a code it refuses is
+    reported as its refusal: nothing the user changes would open that code.
     """
-    rule = _user_rule(system)
+    machine, rule = _system_rules(system)
+    by_machine = machine.transactions if machine is not None else None
+    if by_machine is not None and not by_machine.permits(canonical):
+        return _Refusal("machine", by_machine, rule, machine)
     by_system = rule.transactions if rule is not None else None
     if by_system is None or config.policy_from_launch:
         if not config.policy.permits(canonical):
@@ -1200,6 +1284,17 @@ def _how_to_allow(canonical: str, refusal: _Refusal) -> str:
     """Text for a 'blocked' error: which layer blocked, and what the USER
     can do about it. Without rules per system it is the text it always was."""
     policy, rule = refusal.policy, refusal.rule
+    if refusal.layer == "machine":
+        machine = refusal.machine
+        return (
+            f" on {machine.system} ({_MACHINE_FILE} of this PC: "
+            f"\"transactions\" of its entry "
+            f"\"{machine.set_in['transactions']}\", "
+            f"preset '{policy.preset}'). Only an administrator of this PC "
+            "can change this, in that file. The user's own files and the "
+            "launch options cannot loosen it."
+            + _NOT_FROM_INSIDE
+        )
     if rule is None:
         return policy.how_to_allow(canonical)
     by_system = rule.transactions is not None
@@ -1256,6 +1351,13 @@ def _second_reading_reason(refusal: _Refusal) -> str:
     rule = refusal.rule
     if refusal.layer == "allowlist":
         return "the allowed transaction list does not have"
+    if refusal.layer == "machine":
+        machine = refusal.machine
+        return (
+            f"the machine-wide rule for {machine.system} (\"transactions\" "
+            f"of the entry \"{machine.set_in['transactions']}\" in "
+            f"{_MACHINE_FILE} of this PC) does not permit"
+        )
     if rule is None:
         return "the transaction policy does not permit"
     if refusal.layer == "system":
@@ -1298,7 +1400,7 @@ def _refusal_text(canonical: str, refusal: _Refusal, source: str) -> str:
 def _is_transaction_allowed(tcode: str, system=None) -> tuple[bool, str]:
     """Return allow/deny decision plus the canonical transaction code.
 
-    *system*: see ``_user_rule``. Raises ValueError when the rules per
+    *system*: see ``_system_rules``. Raises ValueError when the rules per
     system need one and it is not given or not a system.
     """
     canonical = _normalize_transaction_code(tcode)
@@ -1315,7 +1417,7 @@ def _enforce_transaction_policy(tcode: str, *, source: str = "transaction",
     """Raise when a transaction is not permitted by the active policy.
 
     *system* is the system of the bound session, for the rules per system
-    (``_user_rule``); without such rules it is not looked at.
+    (``_system_rules``); without such rules it is not looked at.
     """
     # A bare /n starts nothing, so there is no code to check against the
     # block/allow lists; it returns to the session's start screen.
@@ -1444,7 +1546,7 @@ def _command_field_code(value: object) -> str | None:
 def _check_okcode_bypass(field_id: str, value: str, system=None):
     """Block attempts to execute blocked transactions via the OK-code field.
 
-    *system*: the system of the bound session (``_user_rule``).
+    *system*: the system of the bound session (``_system_rules``).
     """
     if not _is_okcode_field(field_id):
         return
@@ -3821,6 +3923,25 @@ def _settings_event(args, config: "ServerConfig", ts: str) -> dict:
 _ENFORCED_RULE_KEYS = ("transactions", "save")
 
 
+def machine_rules_at_start() -> Optional[SystemsFile]:
+    """The machine-wide rules file as this run may use it; None when the
+    registry names none.
+
+    Raises PolicyError, which stops the start, when the registry value does
+    not name one readable rules file, and for a key that is not enforced
+    yet.
+    """
+    rules = load_machine_systems_file(_normalize_transaction_code)
+    if rules is not None:
+        try:
+            _refuse_unenforced_keys(rules)
+        except PolicyError as exc:
+            # As every message about that file ends: the user who reads it
+            # cannot remove the key.
+            raise PolicyError(about_the_machine_file(str(exc))) from exc
+    return rules
+
+
 def user_rules_at_start() -> Optional[SystemsFile]:
     """The user's systems.json as this run may use it; None without a file.
 
@@ -3833,19 +3954,7 @@ def user_rules_at_start() -> Optional[SystemsFile]:
     rules = load_user_systems_file(_normalize_transaction_code)
     if rules is None:
         return None
-    for key in ("attach", "transactions", "save"):
-        if key in _ENFORCED_RULE_KEYS:
-            continue
-        places = rules.places_that_set(key)
-        if places:
-            name, line = places[0]
-            raise PolicyError(
-                f"{rules.path}, line {line}: the entry \"{name}\" sets "
-                f"\"{key}\". This version of the server enforces only "
-                + " and ".join(f'"{enforced}"' for enforced in _ENFORCED_RULE_KEYS)
-                + " from this file and does not start with a rule it would "
-                f"not enforce. Remove \"{key}\" from the file."
-            )
+    _refuse_unenforced_keys(rules)
     if rules.default.transactions is not None:
         general = default_policy_path()
         if os.path.isfile(general):
@@ -3860,6 +3969,42 @@ def user_rules_at_start() -> Optional[SystemsFile]:
                 "wildcards only cannot move: \"default\" does not take it."
             )
     return rules
+
+
+def _refuse_unenforced_keys(rules: SystemsFile) -> None:
+    """Raise PolicyError for a rules file that sets a key this version does
+    not enforce: the user's file or the machine-wide one."""
+    for key in ("attach", "transactions", "save"):
+        if key in _ENFORCED_RULE_KEYS:
+            continue
+        places = rules.places_that_set(key)
+        if places:
+            name, line = places[0]
+            raise PolicyError(
+                f"{rules.path}, line {line}: the entry \"{name}\" sets "
+                f"\"{key}\". This version of the server enforces only "
+                + " and ".join(f'"{enforced}"' for enforced in _ENFORCED_RULE_KEYS)
+                + " from this file and does not start with a rule it would "
+                f"not enforce. Remove \"{key}\" from the file."
+            )
+
+
+def _rules_file_event(rules: SystemsFile) -> dict:
+    """A rules file for the ``policy`` line of the audit log: the file and
+    its hash, so that a changed file shows after the fact, and where it
+    sets the keys that are enforced."""
+    return {
+        "path": rules.path,
+        "sha256": rules.sha256,
+        "transactions_set_in": [
+            name for name, _ in rules.places_that_set("transactions")],
+        "save_set_in": {
+            name: rule.save
+            for name, rule in [("default", rules.default),
+                               *rules.systems.items()]
+            if rule.save is not None
+        },
+    }
 
 
 def http_guard_kwargs(allowed_hosts=(), allowed_origins=()) -> dict:
@@ -4000,8 +4145,13 @@ def main():
         )
     except PolicyError as exc:
         parser.error(f"transaction policy: {exc}")
-    # The same for the rules per SAP system. Their file has no option and no
-    # variable: it is the user's own systems.json or none.
+    # The same for the rules per SAP system. Their files have no option and
+    # no variable: the machine-wide file is the one the registry names, the
+    # user's is systems.json in the user's own folder, or there is none.
+    try:
+        machine_rules = machine_rules_at_start()
+    except PolicyError as exc:
+        parser.error(f"machine-wide rules: {exc}")
     try:
         user_rules = user_rules_at_start()
     except PolicyError as exc:
@@ -4042,6 +4192,7 @@ def main():
             and not named_policy_file(args.policy_file)
             and policy.source != "preset"),
         user_rules=user_rules,
+        machine_rules=machine_rules,
         profile=args.profile,
         confirmation_floor=list(args.confirm or []),
         client_approves=list(args.client_approves or []),
@@ -4075,23 +4226,27 @@ def main():
         else:
             logger.warning("--allowed-transactions was given without a code: "
                            "every transaction is refused")
+    if machine_rules is not None:
+        described = _rules_file_event(machine_rules)
+        policy_event["machine_systems_file"] = described
+        logger.info(
+            "Machine-wide rules: %s, named by the registry. They can only "
+            "tighten: a transaction has to pass them as well, and of two "
+            "rules for a save the stricter counts",
+            machine_rules.path)
+        if described["transactions_set_in"]:
+            logger.info("Machine-wide rules: transactions set in %s",
+                        ", ".join(described["transactions_set_in"]))
+        if described["save_set_in"]:
+            logger.info(
+                "Machine-wide rules: save set in %s",
+                ", ".join(f"{name} {value}" for name, value
+                          in described["save_set_in"].items()))
     if user_rules is not None:
-        # The file and its hash, so that a changed file shows after the
-        # fact, and where it sets the keys that are enforced.
-        by_system = [name for name, _ in
-                     user_rules.places_that_set("transactions")]
-        save_by = {
-            name: rule.save
-            for name, rule in [("default", user_rules.default),
-                               *user_rules.systems.items()]
-            if rule.save is not None
-        }
-        policy_event["systems_file"] = {
-            "path": user_rules.path,
-            "sha256": user_rules.sha256,
-            "transactions_set_in": by_system,
-            "save_set_in": save_by,
-        }
+        described = _rules_file_event(user_rules)
+        by_system = described["transactions_set_in"]
+        save_by = described["save_set_in"]
+        policy_event["systems_file"] = described
         policy_event["policy_from_launch"] = config.policy_from_launch
         if by_system:
             logger.info(
@@ -4109,12 +4264,12 @@ def main():
                 "a save is asked about as before",
                 user_rules.path,
                 ", ".join(f"{name} {value}" for name, value in save_by.items()))
-        if config.save_by_system and config.client_approves:
-            logger.warning(
-                "--client-approves counts only where the rule for a save is "
-                "'ask': on a system whose rule is 'ask-user' only a person's "
-                "yes sends a save, and on one whose rule is 'deny' nothing "
-                "does.")
+    if config.save_by_system and config.client_approves:
+        logger.warning(
+            "--client-approves counts only where the rule for a save is "
+            "'ask': on a system whose rule is 'ask-user' only a person's "
+            "yes sends a save, and on one whose rule is 'deny' nothing "
+            "does.")
     logging.getLogger("mcp_sap_gui.audit").info(json.dumps(policy_event))
     if object_tree["disabled_sites"] or object_tree["trace_file"]:
         logger.info("GetObjectTree: disabled for %s (%s); trace file %s",

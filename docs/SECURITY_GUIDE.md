@@ -8,8 +8,8 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 
 | Safeguard | What it does | Set with |
 |---|---|---|
-| [Transaction policy](#transaction-policy) | Which transactions the assistant may start | `--policy-preset`, `--policy-file`, and `systems.json` for single SAP systems |
-| [Confirmations](CONFIRMATIONS.md) | Saves always wait for your yes, unless a script started the server with `--client-approves save` ([Scripted clients](CONFIRMATIONS.md#scripted-clients)); on single SAP systems `systems.json` can refuse them, or take only a person's yes; confirmation points add more | `--confirm`, or in the chat; `save` in `systems.json` |
+| [Transaction policy](#transaction-policy) | Which transactions the assistant may start | `--policy-preset`, `--policy-file`, `systems.json` for single SAP systems, and a [rules file for the whole PC](#rules-for-every-user-of-a-pc) that an administrator names |
+| [Confirmations](CONFIRMATIONS.md) | Saves always wait for your yes, unless a script started the server with `--client-approves save` ([Scripted clients](CONFIRMATIONS.md#scripted-clients)); on single SAP systems `systems.json` can refuse them, or take only a person's yes, and so can an administrator's rules file for the whole PC; confirmation points add more | `--confirm`, or in the chat; `save` in `systems.json` or in the machine-wide file |
 | [Read-only mode](CONFIGURATION.md#options) | Refuses every tool that can change something | `--read-only` |
 | [Profiles](CONFIGURATION.md#profiles) | Which tools the assistant sees at all | `--profile` |
 | [Audit log](#audit-log) | Every call, question and answer as JSON lines | `--audit-log` |
@@ -58,7 +58,37 @@ The policy decides which transactions an assistant may start. What is dangerous 
 - **What `save` does not do.** It covers what the save question covers, no more: a save through a menu or an application button is not recognised as one ([Known gaps](CONFIRMATIONS.md#known-gaps)), and `deny` does not stop the assistant from filling the screen. So `deny` is the strictest value the server has, not a lock on the system: what must never be saved there is a matter of the SAP user's authorizations. With the confirmation point `all_writes` on, its question still comes first, as for every write: it is asked before the server looks at the screen, and the refusal follows whatever the answer. `ask-user` is as strong as the check for a person, which goes by how fast the answer comes: a program that waits before it answers reads as a person. Where a program's yes must not count at all, write `deny`. While an entry says `deny` or `ask-user`, a session that is not logged on saves nothing, and a popup answer is pressed only if the session still reports the system the question was asked on.
 - **Not yet enforced.** The format has one more key, `attach`. A file that sets it stops the server.
 
-A refusal says what blocked: the entry of the system, the general policy (with the system the session is on), a launch option, or `--allowed-transactions`; for a save, the entry that says `deny`.
+A refusal says what blocked: the entry of the system, the general policy (with the system the session is on), a launch option, `--allowed-transactions`, or the machine-wide rules file; for a save, the entry that says `deny`.
+
+### Rules for every user of a PC
+
+An administrator can put a second rules file in force for everyone who runs the server on a PC. It has the format of `systems.json`, and it can only tighten: nothing in it opens what your own files, the launch options or the built-in rules refuse.
+
+One registry value names the file. It is a plain text value (`REG_SZ`) with the full path:
+
+```powershell
+# In a PowerShell that runs as administrator
+New-Item -ItemType Directory -Path "C:\Program Files\mcp-sap-gui" -Force
+Copy-Item .\systems.json "C:\Program Files\mcp-sap-gui\systems.json"
+New-Item -Path "HKLM:\SOFTWARE\Policies\mcp-sap-gui" -Force
+New-ItemProperty -Path "HKLM:\SOFTWARE\Policies\mcp-sap-gui" -Name SystemsFile -PropertyType String -Value "C:\Program Files\mcp-sap-gui\systems.json"
+```
+
+A rollout where every save is refused and two groups of transactions do not start, on any system:
+
+```json
+{ "default": { "save": "deny", "transactions": { "preset": "open", "block": ["F-*", "FB*"] } } }
+```
+
+- **How it counts.** As one more layer that can say no. Where the file sets `transactions` for a system, a transaction has to pass that as well as your own policy and the launch options. For a save the stricter of this file's value and yours counts: `deny`, then `ask-user`, then `ask`. A key the file does not set limits nothing, and a system it does not name (without `default`) is not limited.
+- **What `transactions` means here.** The entry is this layer's own limit, and the other layers still decide inside it. `"preset": "open"` with a `block` list blocks those codes and nothing else. An entry without a preset starts from `default`, as in every policy file, and then this layer blocks `SE38` and the rest of that list for every user, also for one who runs `abap-dev`. An entry that sets `transactions` blocks the session commands (`/nex`, `/nend`, `/i`) too, `open` included, until its `allow` list names them.
+- **Every value on every entry.** `open` and an `allow` entry made of wildcards only need no entry with system and client here, because nothing in this file can loosen.
+- **`--client-approves save`** counts only where the result is `ask`. `"default": {"save": "ask-user"}` in this file switches it off on that PC: no program answers a save there.
+- **What stops the server.** The value is set and its file is missing, cannot be read or is not a rules file. The value itself cannot be read. The value is no plain text (`REG_EXPAND_SZ` is refused too: its variables come from the environment, which the program that starts the server sets) or no full path; an empty value is no path, so delete the value to take the file out of force, do not clear it. The 64-bit and the 32-bit view of the registry name different files; Windows keeps this key as one for both, so that is not expected. The message names the value or the file and the line, and says that an administrator has to correct it. Started by its own command, the server never goes on without rules that an administrator put in force.
+- **Protect the file.** Only an administrator can write the registry value, and the value is the administrator's word for where the file is. The file is as safe as its folder. A folder under `C:\Program Files` is read by every user and written by administrators only. `C:\ProgramData` is no such place: by default every user may create folders and files in it, so a user can make the folder before you do, and then owns it. Use a local disk, not a mapped drive letter, which a user can point somewhere else. Check with `icacls` that the users of the PC cannot write to the file or its folder. The server does not check that. A rule in a file its user can edit holds nothing.
+- **What it binds.** This server, as it is installed. It does not bind the user: someone who can run other programs on the PC can start a changed copy of the server, or drive SAP GUI without it. What a user must not do in SAP is a matter of SAP authorizations and of the scripting settings of the SAP system ([For Basis and security teams](#for-basis-and-security-teams)).
+- **What a refusal says.** That the machine-wide rules file blocked, with the entry, and that only an administrator can change it. It does not say where the file is: the path is in the server's start log and in the audit log.
+- **Not yet enforced.** `attach`, as in `systems.json`: a file that sets it stops the server.
 
 How the policy holds:
 
@@ -77,7 +107,7 @@ It is a guardrail against an assistant's mistakes, not a security boundary: a bl
 | `event` | When | Fields |
 |---|---|---|
 | `settings` | At startup, as the first line | `ts` (the start time; the `policy` and `object_tree` lines of the same start carry the same value), `version` (the server's), and the options as they apply to this run: `read_only`, `profile`, `confirm`, `client_approves`, `code_mode`, `strict_errors`, `detach_on_exit`, `transport`; with `--transport http` also `host`, `port`, `allowed_hosts`, `allowed_origins`. A setting that is off is written as `false` or `[]`, and a value an environment variable set counts (`strict_errors`) |
-| `policy` | At startup | `ts`, `preset`, `source`, `block`, `allow`, `file_sha256` (when a policy file was read), `allowed_transactions` (when `--allowed-transactions` was given); when `systems.json` exists also `systems_file` (`path`, `sha256`, `transactions_set_in`: the entries that set `transactions`, `save_set_in`: the entries that set `save`, each with its value) and `policy_from_launch` (a launch option named the policy, so it counts on every system) |
+| `policy` | At startup | `ts`, `preset`, `source`, `block`, `allow`, `file_sha256` (when a policy file was read), `allowed_transactions` (when `--allowed-transactions` was given); when `systems.json` exists also `systems_file` (`path`, `sha256`, `transactions_set_in`: the entries that set `transactions`, `save_set_in`: the entries that set `save`, each with its value) and `policy_from_launch` (a launch option named the policy, so it counts on every system); when the registry names a machine-wide rules file also `machine_systems_file`, with the same four fields |
 | `tool_call` | Every tool call | `ts`, `tool`, `args`, `status` (`ok`, `error`, or `input_required` when the call asks you a question on MCP 2026-07-28), `duration_ms`, `error` and `error_msg` on a failure, `sap` (the system, client and user the chat is attached to; read again for a call that is checked by the rules of its system), `protocol` (the MCP protocol version), `mcp_client` (the client's name and version as it reports them) |
 | `confirmation` | Every question and answer | `point`, `tool`, `outcome`, `elapsed_ms`, `no_dialog`, `client_answer`, `approved_by`: see [Confirmations](CONFIRMATIONS.md#in-the-audit-log) |
 | `attach` | The chat is attached to an SAP session | `system`, `client`, `user`, `session`, `chosen_by` (`named`, `dialog` or `index`) |

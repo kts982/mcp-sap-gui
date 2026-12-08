@@ -11,7 +11,7 @@ An MCP server (FastMCP 4.x, Python 3.11+) that drives SAP GUI for Windows throug
 - `src/mcp_sap_gui/server.py`: the FastMCP app: the tools, the server instructions, the command-line flags and the middleware.
 - `src/mcp_sap_gui/sap_controller.py`: `SAPGUIController`, composed from the mixins in `fields.py`, `tables.py`, `trees.py` and `discovery.py` on top of `controller.py` (`SAPGUIControllerBase`: connecting, sessions, screen info, GetObjectTree reads).
 - `session_manager.py`: the SAP session bound to each MCP session, and the single COM thread.
-- `confirmation.py`: confirmation points and the dialog helpers. `policy.py`: the transaction policy (presets, policy file). `audit.py`: the JSON audit log. `strict.py`: `--strict-errors`. `preview.py`: `sap_preview`. `prompts.py`: workflow guides.
+- `confirmation.py`: confirmation points and the dialog helpers. `policy.py`: the transaction policy (presets, policy file). `systems.py`: the rules per SAP system (the user's `systems.json` and the machine-wide file a registry value names). `audit.py`: the JSON audit log. `strict.py`: `--strict-errors`. `preview.py`: `sap_preview`. `prompts.py`: workflow guides.
 - `tests/`: pytest, no SAP GUI needed.
 - `docs/`: user documentation, one page per task; `docs/TOOLS.md` lists every tool. `README.md` is also the PyPI project page, so it links by absolute GitHub URL (`https://github.com/kts982/mcp-sap-gui/blob/master/...`); `scripts/check_docs.py` checks those links against the local files.
 
@@ -50,6 +50,7 @@ python scripts/check_docs.py
 
 - No test touches SAP GUI. `tests/conftest.py` mocks `win32com` and `pythoncom`; use the fakes in `tests/fakes.py` and `tests/field_fakes.py`, or patch `server._ctrl` and `server._com`.
 - For behaviour across the MCP boundary (middleware, confirmation dialogs), use fastmcp's in-memory `Client(server.mcp, elicitation_handler=...)`.
+- No test reads the rules of the PC it runs on. `conftest.py` replaces the lookup of the user's folder (`policy._account_appdata`) and of the registry value that names a machine-wide rules file (`systems._machine_values`); the fixtures `user_appdata` and `machine_file` give a test files of its own. A test that starts a real server starts it through `tests/stdio_launcher.py`, which replaces both lookups in the child process.
 - Fake dialogs answer at once. `conftest.py` sets `confirmation.NO_DIALOG_MS` to 0 so those answers count as a person's; `tests/test_no_dialog.py` tests the real threshold.
 - Most fake elements report no ID. The controller refuses an element that does not report the ID it was asked for, so `conftest.py` lets a fake whose `Id` is no text count as the one asked for; a fake with a text `Id` is checked as in production. The fixture `real_id_check` puts the real check back; `tests/test_ids_as_sap_reads_them.py` tests it against a model of how SAP GUI resolves an ID.
 

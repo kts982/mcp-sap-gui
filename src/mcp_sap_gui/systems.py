@@ -35,6 +35,14 @@ The user's file is ``systems.json`` in the user's own folder
 launch option can come from a project file that an assistant may edit, the
 user's own folder cannot.
 
+The machine-wide file is the one a registry value names
+(``MACHINE_VALUE_SHOWN``). Only an administrator can write under
+``HKEY_LOCAL_MACHINE``, so the value is the administrator's word for where
+the file is; the administrator protects the folder it is in (one that the
+users of the PC cannot write to: under Program Files, not under ProgramData,
+where every user may create folders by default). A value that is set and
+names no readable rules file stops the start.
+
 A file that cannot be read as intended raises PolicyError with the file and
 the line: startup must stop rather than fall back to something looser.
 
@@ -71,6 +79,20 @@ USER_FILE_NAME = "systems.json"
 # value is accepted on every entry.
 USER = "user"
 MACHINE = "machine"
+
+# The registry value that names the machine-wide file.
+MACHINE_KEY = r"SOFTWARE\Policies\mcp-sap-gui"
+MACHINE_VALUE = "SystemsFile"
+MACHINE_VALUE_SHOWN = rf"HKEY_LOCAL_MACHINE\{MACHINE_KEY}, value {MACHINE_VALUE}"
+# Why a machine-wide file that cannot be used stops the start, and who can
+# do something about it. Ends every message about that file.
+MACHINE_NO_START = (
+    "The server does not start: the machine-wide rules can only tighten, so "
+    "going on without them could be looser than they are. An administrator "
+    "of this PC has to correct it."
+)
+# The registry type of a plain text value (winreg.REG_SZ).
+_REG_SZ = 1
 
 ATTACH_VALUES = ("allow", "deny")
 # From strict to loose.
@@ -197,6 +219,130 @@ def load_user_systems_file(
     except (OSError, ValueError) as exc:
         raise PolicyError(f"Cannot read {path!r}: {exc}") from exc
     return parse_systems_file(raw, path, normalize_code, kind=USER)
+
+
+def _machine_values() -> List[Tuple[str, Any, int]]:
+    """What the registry holds for the value that names the machine-wide
+    file: ``(view, data, type)`` for each registry view that sets it.
+
+    Both views are read, the 64-bit and the 32-bit one, whatever this
+    process is. Microsoft lists ``HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies``
+    as shared between the two (one key, seen from both; so it was on
+    Windows 11), so they are expected to agree. Reading both costs nothing
+    and does not rest on that.
+
+    Only "not there" counts as not set. Any other answer raises: a value
+    that cannot be read may be set.
+    """
+    try:
+        import winreg
+    except ImportError:
+        # Not Windows: no registry, and no SAP GUI to drive either.
+        return []
+    found: List[Tuple[str, Any, int]] = []
+    for view, flag in (("64-bit", winreg.KEY_WOW64_64KEY),
+                       ("32-bit", winreg.KEY_WOW64_32KEY)):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, MACHINE_KEY, 0,
+                                winreg.KEY_QUERY_VALUE | flag) as key:
+                data, kind = winreg.QueryValueEx(key, MACHINE_VALUE)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise PolicyError(
+                f"Cannot read the registry value {MACHINE_VALUE_SHOWN} "
+                f"({view} view), which names the machine-wide rules file: "
+                f"{exc}. {MACHINE_NO_START}"
+            ) from exc
+        found.append((view, data, kind))
+    return found
+
+
+def _is_full_path(path: str) -> bool:
+    """True for a path that names one place whatever folder and drive the
+    process is in: a drive or a share, then the folders from its root."""
+    if os.name != "nt":
+        return os.path.isabs(path)
+    drive, rest = os.path.splitdrive(path)
+    return bool(drive) and rest[:1] in ("\\", "/")
+
+
+def machine_file_path() -> Optional[str]:
+    """The file the registry names as the machine-wide rules file; None
+    when the value is not set.
+
+    Raises PolicyError for a value that does not name one file for certain:
+    one that is no plain text, no full path, or not the same in the two
+    registry views.
+    """
+    named: List[Tuple[str, str]] = []
+    for view, data, kind in _machine_values():
+        where = f"The registry value {MACHINE_VALUE_SHOWN} ({view} view)"
+        if kind != _REG_SZ or not isinstance(data, str):
+            # Not REG_EXPAND_SZ either: its variables would be filled in
+            # from the environment of this process, and that is set by the
+            # program that starts the server.
+            raise PolicyError(
+                f"{where} is not a plain text value (REG_SZ). It has to name "
+                "the machine-wide rules file with its full path, without "
+                f"variables. {MACHINE_NO_START}"
+            )
+        if not _is_full_path(data):
+            # A path from the working directory could be moved by the
+            # program that starts the server.
+            raise PolicyError(
+                f"{where} holds {data!r}, which is not a full path. It has "
+                "to name the machine-wide rules file from the drive or the "
+                r"share on, such as C:\Program Files\mcp-sap-gui\systems.json. "
+                f"{MACHINE_NO_START}"
+            )
+        named.append((view, data))
+    if not named:
+        return None
+
+    def as_one(path: str) -> str:
+        return os.path.normcase(os.path.normpath(path))
+
+    first_view, first = named[0]
+    for view, path in named[1:]:
+        if as_one(path) != as_one(first):
+            raise PolicyError(
+                f"The registry value {MACHINE_VALUE_SHOWN} names two files: "
+                f"{first!r} in the {first_view} view of the registry and "
+                f"{path!r} in the {view} view. It has to name one machine-"
+                f"wide rules file. {MACHINE_NO_START}"
+            )
+    return first
+
+
+def about_the_machine_file(message: str) -> str:
+    """*message* about the machine-wide rules file, with the end every such
+    message has: which file it is, why the server does not start and who
+    can correct it. The person who reads it is the user, who cannot."""
+    text = message.rstrip()
+    return (
+        f"{text}{'' if text.endswith('.') else '.'} This is the "
+        "machine-wide rules file, named by the registry value "
+        f"{MACHINE_VALUE_SHOWN}. {MACHINE_NO_START}"
+    )
+
+
+def load_machine_systems_file(
+    normalize_code: Callable[[str], str],
+) -> Optional[SystemsFile]:
+    """Read the machine-wide rules file. None when the registry names none.
+
+    A value that is set and a file that is missing, cannot be read or is not
+    a rules file raises: the administrator said there are rules, and going
+    on without them could be looser than they are.
+    """
+    path = machine_file_path()
+    if path is None:
+        return None
+    try:
+        return load_systems_file(path, normalize_code, kind=MACHINE)
+    except PolicyError as exc:
+        raise PolicyError(about_the_machine_file(str(exc))) from exc
 
 
 def load_systems_file(
