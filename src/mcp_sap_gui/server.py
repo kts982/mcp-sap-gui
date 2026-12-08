@@ -4284,7 +4284,18 @@ async def _rules_notice(c) -> dict:
         logger.debug("System of the session not readable for the rules",
                      exc_info=True)
         system = None
-    return {"rules": _rules_in_force(system)}
+    try:
+        return {"rules": _rules_in_force(system)}
+    except Exception:  # noqa: BLE001 - a report must not take the tool down
+        # The checks do not go through here: a fault in the report leaves
+        # them as they are, and an attach that worked stays usable.
+        logger.warning("The rules in force could not be reported",
+                       exc_info=True)
+        return {"rules": {
+            "system": None,
+            "note": ("The rules for this system could not be shown here. "
+                     "They are in force all the same."),
+        }}
 
 
 def http_guard_kwargs(allowed_hosts=(), allowed_origins=()) -> dict:

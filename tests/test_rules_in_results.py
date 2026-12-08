@@ -508,6 +508,27 @@ class TestInTheResults:
         assert result["rules"]["system"] is None
         assert result["rules"]["note"].startswith(NOT_LOGGED_ON)
 
+    def test_a_fault_in_the_report_does_not_fail_the_call(
+            self, tools, monkeypatch, caplog):
+        tools(Sessions(OPEN), **BOTH_FILES)
+
+        def broken(system):
+            raise KeyError("layer")
+
+        monkeypatch.setattr(server, "_rules_in_force", broken)
+
+        with caplog.at_level("WARNING", logger="mcp_sap_gui.server"):
+            result = _run(server.sap_connect_existing(FakeCtx(), system="QAS"))
+
+        assert result["system_name"] == "QAS" and result["chosen_by"] == "named"
+        assert result["rules"] == {
+            "system": None,
+            "note": "The rules for this system could not be shown here. "
+                    "They are in force all the same."}
+        assert "could not be reported" in caplog.text
+        # The check itself is untouched: the save is refused on QAS.
+        assert server._save_rule(("QAS", "200")).mode == "deny"
+
     @pytest.mark.parametrize("settings", [
         dict(),
         # Files that set nothing a check depends on.
