@@ -327,6 +327,16 @@ def _windows_reason(exc: BaseException) -> str:
     return str(exc)
 
 
+# Added to the reason when the user's folder cannot be found. Naming a policy
+# file is no way out: the rules per SAP system have no option and no variable
+# for their place, so without the folder the server cannot tell whether the
+# user wrote any.
+NO_FOLDER_NO_START = (
+    "The server reads the user's own rules from that folder (policy.json, "
+    "systems.json) and does not start without it"
+)
+
+
 def user_folder() -> str:
     """The user's own folder for this server's files: mcp-sap-gui in AppData.
 
@@ -342,10 +352,16 @@ def default_policy_path() -> str:
     return os.path.join(user_folder(), "policy.json")
 
 
+def named_policy_file(cli_path: Optional[str]) -> Optional[str]:
+    """The policy file a launch option names: --policy-file, then the
+    environment variable. None when neither names one."""
+    return cli_path or os.environ.get(POLICY_FILE_ENV) or None
+
+
 def resolve_policy_file(cli_path: Optional[str]) -> Optional[str]:
     """Pick the policy file: --policy-file, then the env var, then the
     per-user default when it exists. An explicitly named file must exist."""
-    explicit = cli_path or os.environ.get(POLICY_FILE_ENV)
+    explicit = named_policy_file(cli_path)
     if explicit:
         path = os.path.abspath(os.path.expanduser(explicit))
         if not os.path.isfile(path):
@@ -354,10 +370,7 @@ def resolve_policy_file(cli_path: Optional[str]) -> Optional[str]:
     try:
         default = default_policy_path()
     except PolicyError as exc:
-        raise PolicyError(
-            f"{exc}. To start without the per-user policy file, name one "
-            f"with --policy-file or {POLICY_FILE_ENV}"
-        ) from exc
+        raise PolicyError(f"{exc}. {NO_FOLDER_NO_START}") from exc
     return default if os.path.isfile(default) else None
 
 

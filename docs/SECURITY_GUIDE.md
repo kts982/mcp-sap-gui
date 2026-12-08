@@ -34,6 +34,29 @@ The policy decides which transactions an assistant may start. What is dangerous 
   Copy-Item examples\policy.example.json "$env:APPDATA\mcp-sap-gui\policy.json"
   ```
 
+### A policy for one SAP system
+
+`systems.json` in your own folder (`%APPDATA%\mcp-sap-gui\systems.json`, beside `policy.json`) sets the policy for single systems. A trial system open, one system as an allowlist, everything else as before:
+
+```json
+{
+  "systems": {
+    "DEV/100": { "transactions": "open" },
+    "QAS":     { "transactions": { "preset": "strict", "allow": ["MM03", "VA03"] } }
+  }
+}
+```
+
+- **How a system is written.** As the server shows it: `DEV/100` is client 100 of system DEV, `DEV` alone is every client of DEV. `"default"`, beside `"systems"`, is the entry for every system that is not named. The server takes the first of the three that sets `transactions`. Patterns are not supported.
+- **What `transactions` holds.** A preset name, or the object a policy file holds (`preset`, `block`, `allow`). The preset `open` exists only here: every transaction starts. The session commands (`/nex`, `/nend`, `/i`) stay blocked until the `allow` list of the entry names one; a wildcard does not open them. `open`, and an `allow` entry made of wildcards only, are accepted only in an entry with system and client, so every open system is named.
+- **How it counts.** An entry stands in for the general policy (the per-user `policy.json`, else the preset `default`) on its system, as one unit: lists are never merged. A system without an entry keeps the general policy.
+- **Launch options still count.** With `--policy-preset`, `--policy-file` or `MCP_SAP_GUI_POLICY_FILE` in the server entry, a transaction has to pass that policy on every system as well: a launch option is never loosened by a file. So `open` in the file does not open more than the option permits, and a strict entry in the file still holds under a policy file that someone named in a server entry. `--allowed-transactions` counts on every system.
+- **Which system a session is on.** The server goes by the system ID and the client the SAP session itself reports, read again at each call; never by the name of the SAP Logon entry or a tool argument. A session that reports none (a logon screen) starts nothing while the file sets `transactions`. System ID and client are not unique: an entry for `DEV/100` matches every system that reports DEV and 100.
+- **Where the file is.** Only in your own folder: no option and no variable names another place, so a project file cannot. It is read once at start. A file the server cannot read as intended stops the start with the file and the line. It also stops when `default` sets `transactions` while a `policy.json` stands in the same folder, because both would be the policy for every system: move the entries of `policy.json` into `default`.
+- **Not yet enforced.** The format has two more keys, `attach` and `save`. A file that sets one stops the server.
+
+A refusal says what blocked: the entry of the system, the general policy (with the system the session is on), a launch option, or `--allowed-transactions`.
+
 How the policy holds:
 
 - It is read once at startup and written to the audit log with the file's SHA-256. No tool can change it, and a policy file that cannot be read stops the server instead of falling back to something more permissive.

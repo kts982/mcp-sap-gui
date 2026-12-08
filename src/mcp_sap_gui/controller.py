@@ -1258,6 +1258,19 @@ class SAPGUIControllerBase:
         known = getattr(self, "_known_sessions", None) or set()
         return [entry for entry in pending if entry.get("session_id") in known]
 
+    def session_system(self) -> Tuple[Any, Any]:
+        """System ID and client as the bound session reports them now.
+
+        Read over COM at each call and not taken from what was read at
+        attach: the rules per SAP system are looked up by this, and what a
+        binding points to can change between two calls. The values come back
+        as SAP gives them. The caller decides what to do with values that are
+        not a system ID and a client (a logon screen has no client yet).
+        """
+        self._require_session()
+        info = self._session.Info
+        return info.SystemName, info.Client
+
     def get_session_info(self) -> SessionInfo:
         """Get information about the current session."""
         self._require_session()

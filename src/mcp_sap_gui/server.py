@@ -87,7 +87,9 @@ from .policy import (
     SESSION_COMMANDS,
     PolicyError,
     TransactionPolicy,
+    default_policy_path,
     load_policy,
+    named_policy_file,
     normalize_pattern,
     resolve_policy_file,
 )
@@ -111,6 +113,7 @@ from .prompts import (
 from .sap_controller import VKey
 from .session_manager import SessionManager
 from .strict import STRICT_ERRORS_ENV, StrictErrorMiddleware, strict_errors_from_env
+from .systems import USER_FILE_NAME, RuleInForce, SystemsFile, load_user_systems_file
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +243,14 @@ class ServerConfig:
     policy_preset: str = DEFAULT_PRESET
     policy_source: str = "preset"
     policy_file_sha256: Optional[str] = None
+    # True when a launch option named the policy above (--policy-preset,
+    # --policy-file or its environment variable). A launch option is never
+    # loosened by a file: the rules per system then cannot stand in for it.
+    policy_from_launch: bool = False
+    # The user's rules per SAP system (systems.json in the user's folder);
+    # None when there is no such file. Of its keys only "transactions" is
+    # enforced so far: main() refuses a file that sets another one.
+    user_rules: Optional[SystemsFile] = None
     # Server-level policy profile (--profile): the tools every chat can list
     # and call. Modelled on --read-only: no runtime mutator exists.
     profile: str = "full"
@@ -281,6 +292,13 @@ class ServerConfig:
             file_sha256=self.policy_file_sha256,
         )
         self.allowed_transactions = _normalize_transaction_list(self.allowed_transactions)
+        # Only when an entry sets "transactions" does the policy depend on
+        # the system of the session, and only then is the system read for a
+        # check (_rules_need_system).
+        self.transactions_by_system = bool(
+            self.user_rules is not None
+            and self.user_rules.places_that_set("transactions")
+        )
         unknown = sorted(set(self.confirmation_floor) - set(SETTABLE_POINTS))
         if unknown:
             raise ValueError(
@@ -824,8 +842,16 @@ def active_confirmation_points(ctx: Context) -> set[str]:
     return effective_points(config.confirmation_floor, session_points)
 
 
+# The tools whose body checks a value against the transaction policy.
+_POLICY_CHECKED_TOOLS = frozenset({
+    "sap_execute_transaction", "sap_set_field", "sap_set_batch_fields",
+    "sap_set_textedit",
+})
+
+
 def precheck_before_confirmation(tool_name: str, args,
-                                 ctx: Context | None = None) -> None:
+                                 ctx: Context | None = None, *,
+                                 system=None, policy: bool = True) -> None:
     """Re-run the cheap in-body policy checks before eliciting.
 
     The confirmation middleware runs upstream of the tool body, so without
@@ -836,29 +862,66 @@ def precheck_before_confirmation(tool_name: str, args,
     Rejections are re-raised in fastmcp's own "Error calling tool 'x': ..."
     shape so a gated rejection is byte-identical to an ungated one; otherwise
     the error text is an oracle for which points are active.
+
+    *system* is the system of the bound session, for the rules per system
+    (precheck_at_gate reads it). *policy* false runs the write check alone.
     """
     get = args.get if hasattr(args, "get") else (lambda _k, _d=None: None)
     try:
         _check_write(ctx)
+        if not policy:
+            return
         if tool_name == "sap_execute_transaction":
             tcode = get("tcode")
             if isinstance(tcode, str):
-                _enforce_transaction_policy(tcode)
+                _enforce_transaction_policy(tcode, system=system)
         elif tool_name == "sap_set_field":
             # A value that is no text never reaches the body: the call
             # fails its validation there, and here it is left to that.
             if isinstance(get("value"), str):
-                _check_okcode_bypass(get("field_id"), get("value"))
+                _check_okcode_bypass(
+                    get("field_id"), get("value"), system=system)
         elif tool_name == "sap_set_batch_fields":
             fields = get("fields")
             if isinstance(fields, dict):
                 for fid, val in fields.items():
-                    _check_okcode_bypass(fid, val)
+                    _check_okcode_bypass(fid, val, system=system)
         elif tool_name == "sap_set_textedit":
             if isinstance(get("text"), str):
-                _check_okcode_bypass(get("textedit_id"), get("text"))
+                _check_okcode_bypass(
+                    get("textedit_id"), get("text"), system=system)
     except ValueError as exc:
         raise ToolError(f"Error calling tool '{tool_name}': {exc}") from exc
+
+
+async def precheck_at_gate(tool_name: str, args,
+                           ctx: Context | None = None) -> None:
+    """The precheck as the confirmation gate runs it.
+
+    With rules per system the transaction policy depends on the system of
+    the bound session, and reading that is a COM call. So the write check
+    runs first, as in the tool body, then the system is read, then the
+    policy is checked for it. Without a bound session, and when the system
+    cannot be read, the policy is not checked here: the tool body refuses
+    such a call in its own words, and a check here could only guess them.
+    The body is what decides in every case; it reads the system again.
+    """
+    if not _rules_need_system() or tool_name not in _POLICY_CHECKED_TOOLS:
+        precheck_before_confirmation(tool_name, args, ctx)
+        return
+    precheck_before_confirmation(tool_name, args, ctx, policy=False)
+    if ctx is None or _session_mgr is None:
+        return
+    managed = _session_mgr.get_existing(_session_key(ctx))
+    if managed is None or not managed.controller.is_connected:
+        return
+    try:
+        system = await _com(managed.controller.session_system)
+    except Exception:  # noqa: BLE001 - the body reports it
+        logger.debug("System of the session not readable at the gate",
+                     exc_info=True)
+        return
+    precheck_before_confirmation(tool_name, args, ctx, system=system)
 
 
 # Registered here, not next to AuditMiddleware: the gate needs the RUNNING
@@ -869,20 +932,179 @@ def precheck_before_confirmation(tool_name: str, args,
 # outermost.
 mcp.add_middleware(ConfirmationMiddleware(
     active_points=active_confirmation_points,
-    precheck=precheck_before_confirmation,
+    precheck=precheck_at_gate,
     # Read at call time: main() rebinds config.
     launch_points=lambda: config.client_approves,
 ))
 
 
-def _is_transaction_allowed(tcode: str) -> tuple[bool, str]:
-    """Return allow/deny decision plus the canonical transaction code."""
+def _rules_need_system() -> bool:
+    """True when the user's systems.json sets "transactions" for some system.
+
+    Only then does the transaction policy depend on the system of the
+    session. Without such an entry no check reads the system, and every
+    check is the one it was before there were rules per system.
+    """
+    return config.transactions_by_system
+
+
+def _no_system_text(system) -> str:
+    shown = repr(system)
+    if len(shown) > 60:
+        shown = shown[:57] + "..."
+    return (
+        "The transaction policy depends on the SAP system here (rules per "
+        f"system in {USER_FILE_NAME}), and this session reports no system ID "
+        f"and client to look the rule up by (got {shown}). Nothing was "
+        "started. A session on the logon screen has none yet: log on first."
+    )
+
+
+def _user_rule(system) -> Optional[RuleInForce]:
+    """The user's rule for the system of the session; None without rules.
+
+    *system* is what ``SAPGUIController.session_system`` returned: system ID
+    and client as the session reports them, never the name of the SAP Logon
+    entry and never a tool argument. With rules per system and no system
+    there is nothing to look the rule up by. That is a refusal, never "no
+    entry matches": the entry that does match may be the strict one.
+    """
+    if not _rules_need_system():
+        return None
+    try:
+        sid, client = system
+        return config.user_rules.rule_for(sid, client)
+    except (TypeError, ValueError):
+        raise ValueError(_no_system_text(system)) from None
+
+
+@dataclass(frozen=True)
+class _Refusal:
+    """Why a transaction does not start: the layer that said no.
+
+    ``general``: the general policy (the per-user policy.json, else the
+    preset "default"), where no rule per system stands in for it.
+    ``launch``: the general policy, named by a launch option.
+    ``system``: the "transactions" of the user's rule for the system.
+    ``allowlist``: --allowed-transactions.
+    """
+
+    layer: str
+    policy: Optional[TransactionPolicy] = None
+    # The user's rule for the system; None without rules per system.
+    rule: Optional[RuleInForce] = None
+
+
+def _transaction_refusal(canonical: str, system=None) -> Optional[_Refusal]:
+    """None when *canonical* may start on *system*, else the refusal.
+
+    Every layer has to permit the code. Without rules per system that is
+    the general policy and --allowed-transactions, as it always was. A rule
+    per system that sets "transactions" stands in for the general policy on
+    that system, as one unit. It does not when a launch option named the
+    general policy: a launch option is never loosened by a file, so the
+    code then has to pass both. --allowed-transactions counts on every
+    system.
+    """
+    rule = _user_rule(system)
+    by_system = rule.transactions if rule is not None else None
+    if by_system is None or config.policy_from_launch:
+        if not config.policy.permits(canonical):
+            return _Refusal(
+                "launch" if config.policy_from_launch else "general",
+                config.policy, rule)
+    if by_system is not None and not by_system.permits(canonical):
+        return _Refusal("system", by_system, rule)
+    if (config.allowed_transactions is not None
+            and canonical not in config.allowed_transactions):
+        return _Refusal("allowlist", None, rule)
+    return None
+
+
+_NOT_FROM_INSIDE = (
+    " It cannot be changed from inside the session - tell the user instead "
+    "of looking for another way in."
+)
+
+
+def _how_to_allow(canonical: str, refusal: _Refusal) -> str:
+    """Text for a 'blocked' error: which layer blocked, and what the USER
+    can do about it. Without rules per system it is the text it always was."""
+    policy, rule = refusal.policy, refusal.rule
+    if rule is None:
+        return policy.how_to_allow(canonical)
+    by_system = rule.transactions is not None
+    if refusal.layer == "system":
+        entry = rule.set_in["transactions"]
+        how = (
+            f"name {canonical} in the allow list of that entry (a wildcard "
+            "does not open a session command)"
+            if canonical in SESSION_COMMANDS
+            else f"allow {canonical} in that entry"
+        )
+        return (
+            f" on {rule.system} (rules per system: \"transactions\" of the "
+            f"entry \"{entry}\" in {USER_FILE_NAME}, preset "
+            f"'{policy.preset}'). Only the user can change this: {how}, "
+            "then restart the server." + _NOT_FROM_INSIDE
+        )
+    if refusal.layer == "launch":
+        return (
+            f" (transaction policy preset '{policy.preset}', named by a "
+            "launch option of the server; it counts on every system"
+            + (
+                f". {USER_FILE_NAME} sets \"transactions\" for "
+                f"{rule.system}, but a launch option is never loosened by a "
+                "file: a transaction has to pass both"
+                if by_system else ""
+            )
+            + "). Only the user can change this: in the launch options of "
+            f"the server entry (--policy-preset, --policy-file or "
+            f"{POLICY_FILE_ENV}), then restart the server." + _NOT_FROM_INSIDE
+        )
+    return (
+        f" (transaction policy preset '{policy.preset}'; {USER_FILE_NAME} "
+        f"sets no \"transactions\" for {rule.system}, the system of this "
+        "session, so the general policy counts there). Only the user can "
+        f"change this: allow {canonical} in a policy file (--policy-file), "
+        "pick another --policy-preset, or set \"transactions\" for "
+        f"{rule.system} in {USER_FILE_NAME}, then restart the server."
+        + _NOT_FROM_INSIDE
+    )
+
+
+def _refusal_text(canonical: str, refusal: _Refusal, source: str) -> str:
+    via = f" (attempted via {source})" if source != "transaction" else ""
+    if refusal.layer == "allowlist":
+        text = f"Transaction {canonical} is not in the allowed transaction list{via}"
+        rule = refusal.rule
+        if rule is not None and rule.transactions is not None:
+            text += (
+                " (--allowed-transactions, a launch option: it counts on "
+                f"every system, also on {rule.system}, where "
+                f"{USER_FILE_NAME} sets \"transactions\")"
+            )
+        return text
+    what = (
+        f"{canonical} is a session command, not a transaction "
+        f"({SESSION_COMMANDS[canonical]}). It"
+        if canonical in SESSION_COMMANDS
+        else f"Transaction {canonical}"
+    )
+    return (
+        f"{what} is blocked by security policy{via}"
+        f"{_how_to_allow(canonical, refusal)}"
+    )
+
+
+def _is_transaction_allowed(tcode: str, system=None) -> tuple[bool, str]:
+    """Return allow/deny decision plus the canonical transaction code.
+
+    *system*: see ``_user_rule``. Raises ValueError when the rules per
+    system need one and it is not given or not a system.
+    """
     canonical = _normalize_transaction_code(tcode)
-    if not config.policy.permits(canonical):
-        return False, canonical
-    if config.allowed_transactions is not None and canonical not in config.allowed_transactions:
-        return False, canonical
-    return True, canonical
+    return _transaction_refusal(canonical, system) is None, canonical
 
 
 def _is_leave_transaction_command(tcode: object) -> bool:
@@ -890,35 +1112,23 @@ def _is_leave_transaction_command(tcode: object) -> bool:
     return isinstance(tcode, str) and tcode.strip().upper() == "/N"
 
 
-def _enforce_transaction_policy(tcode: str, *, source: str = "transaction") -> str:
-    """Raise when a transaction is not permitted by the active policy."""
+def _enforce_transaction_policy(tcode: str, *, source: str = "transaction",
+                                system=None) -> str:
+    """Raise when a transaction is not permitted by the active policy.
+
+    *system* is the system of the bound session, for the rules per system
+    (``_user_rule``); without such rules it is not looked at.
+    """
     # A bare /n starts nothing, so there is no code to check against the
     # block/allow lists; it returns to the session's start screen.
     if _is_leave_transaction_command(tcode):
         return "/N"
 
-    allowed, canonical = _is_transaction_allowed(tcode)
-    if allowed:
+    canonical = _normalize_transaction_code(tcode)
+    refusal = _transaction_refusal(canonical, system)
+    if refusal is None:
         return canonical
-
-    if not config.policy.permits(canonical):
-        if canonical in SESSION_COMMANDS:
-            raise ValueError(
-                f"{canonical} is a session command, not a transaction "
-                f"({SESSION_COMMANDS[canonical]}). It is blocked by security "
-                f"policy"
-                f"{f' (attempted via {source})' if source != 'transaction' else ''}"
-                f"{config.policy.how_to_allow(canonical)}"
-            )
-        raise ValueError(
-            f"Transaction {canonical} is blocked by security policy"
-            f"{f' (attempted via {source})' if source != 'transaction' else ''}"
-            f"{config.policy.how_to_allow(canonical)}"
-        )
-    raise ValueError(
-        f"Transaction {canonical} is not in the allowed transaction list"
-        f"{f' (attempted via {source})' if source != 'transaction' else ''}"
-    )
+    raise ValueError(_refusal_text(canonical, refusal, source))
 
 
 def _compact_command_field_name(field_id: str) -> str:
@@ -1033,8 +1243,11 @@ def _command_field_code(value: object) -> str | None:
     return token if _TRANSACTION_CODE_RE.fullmatch(token) else None
 
 
-def _check_okcode_bypass(field_id: str, value: str):
-    """Block attempts to execute blocked transactions via the OK-code field."""
+def _check_okcode_bypass(field_id: str, value: str, system=None):
+    """Block attempts to execute blocked transactions via the OK-code field.
+
+    *system*: the system of the bound session (``_user_rule``).
+    """
     if not _is_okcode_field(field_id):
         return
     if not isinstance(value, str):
@@ -1083,7 +1296,8 @@ def _check_okcode_bypass(field_id: str, value: str):
                 f"{token!r} is not a transaction code the security policy "
                 "can check; refused"
             )
-    _enforce_transaction_policy(candidate, source="command field")
+    _enforce_transaction_policy(
+        candidate, source="command field", system=system)
     # The normalizer reads a code in a namespace as that code. The command
     # field does not when the namespace starts with N or O and no prefix
     # stands in front: the policy has to permit what SAP would start, too.
@@ -1091,10 +1305,11 @@ def _check_okcode_bypass(field_id: str, value: str):
         _command_field_code(value) or "", strict=False)
     if typed is None or typed == candidate:
         return
-    if not _is_transaction_allowed(typed)[0]:
-        reason = ("the transaction policy does not permit"
-                  if not config.policy.permits(typed)
-                  else "the allowed transaction list does not have")
+    refusal = _transaction_refusal(typed, system)
+    if refusal is not None:
+        reason = ("the allowed transaction list does not have"
+                  if refusal.layer == "allowlist"
+                  else "the transaction policy does not permit")
         raise ValueError(
             f"Command field value {value.strip()!r} is blocked by security "
             f"policy: SAP reads it as a prefix and the code {typed}, not as "
@@ -1103,10 +1318,36 @@ def _check_okcode_bypass(field_id: str, value: str):
         )
 
 
-def _is_transaction_blocked(tcode: str) -> bool:
+def _is_transaction_blocked(tcode: str, system=None) -> bool:
     """Check if a transaction is blocked by security policy."""
-    allowed, _ = _is_transaction_allowed(tcode)
+    allowed, _ = _is_transaction_allowed(tcode, system)
     return not allowed
+
+
+async def _under_policy(ctx: Context, check, action, *,
+                        can_start: bool = True):
+    """Run *action(controller)* on the COM thread once *check(system)* passed.
+
+    *check* raises when the transaction policy refuses the call. Without
+    rules per system it runs here, before the controller is looked up, as
+    it always did, and gets no system. With them the policy depends on the
+    system of the bound session. The system is then read on the COM thread
+    and the check runs there, in the same call as the action: between a
+    check and an action in two calls, another call of the same client could
+    bind another session. *can_start* false: the call names no command
+    field and can start nothing, so the system is not read for it.
+    """
+    if not (can_start and _rules_need_system()):
+        check(None)
+        c = _ctrl(ctx)
+        return await _com(lambda: action(c))
+    c = _ctrl(ctx)
+
+    def checked():
+        check(c.session_system())
+        return action(c)
+
+    return await _com(checked)
 
 
 _KEY_MAP = {
@@ -1728,9 +1969,11 @@ async def sap_execute_transaction(tcode: str, ctx: Context) -> dict:
     Subject to transaction blocklist/allowlist. Use sap_get_session_info
     to see the current transaction before navigating away."""
     _check_write(ctx)
-    _enforce_transaction_policy(tcode)
-    c = _ctrl(ctx)
-    return await _com(lambda: c.execute_transaction(tcode))
+    return await _under_policy(
+        ctx,
+        lambda system: _enforce_transaction_policy(tcode, system=system),
+        lambda c: c.execute_transaction(tcode),
+    )
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
@@ -1838,9 +2081,12 @@ async def sap_set_field(field_id: str, value: str, ctx: Context) -> dict:
     changeable is refused before writing: status 'rejected' and an error
     that says which, and the field keeps its content."""
     _check_write(ctx)
-    _check_okcode_bypass(field_id, value)
-    c = _ctrl(ctx)
-    return await _com(lambda: c.set_field(field_id, value))
+    return await _under_policy(
+        ctx,
+        lambda system: _check_okcode_bypass(field_id, value, system=system),
+        lambda c: c.set_field(field_id, value),
+        can_start=_is_okcode_field(field_id),
+    )
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
@@ -2004,14 +2250,19 @@ async def sap_set_batch_fields(
             fields failed.
     """
     _check_write(ctx)
-    for fid, val in fields.items():
-        _check_okcode_bypass(fid, val)
-    c = _ctrl(ctx)
-    return await _com(
-        lambda: c.set_batch_fields(
+
+    def check(system):
+        for fid, val in fields.items():
+            _check_okcode_bypass(fid, val, system=system)
+
+    return await _under_policy(
+        ctx,
+        check,
+        lambda c: c.set_batch_fields(
             fields, skip_readonly=skip_readonly, validate=validate,
             verbose=verbose, validate_partial=validate_partial,
-        )
+        ),
+        can_start=any(_is_okcode_field(fid) for fid in fields),
     )
 
 
@@ -2032,9 +2283,12 @@ async def sap_set_textedit(textedit_id: str, text: str, ctx: Context) -> dict:
     long texts, notes, comments, document text."""
     _check_write(ctx)
     # set_textedit writes .Text on any element Id, the command field included.
-    _check_okcode_bypass(textedit_id, text)
-    c = _ctrl(ctx)
-    return await _com(lambda: c.set_textedit(textedit_id, text))
+    return await _under_policy(
+        ctx,
+        lambda system: _check_okcode_bypass(textedit_id, text, system=system),
+        lambda c: c.set_textedit(textedit_id, text),
+        can_start=_is_okcode_field(textedit_id),
+    )
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
@@ -3295,6 +3549,51 @@ def _settings_event(args, config: "ServerConfig", ts: str) -> dict:
     return event
 
 
+# The keys of an entry of systems.json this server enforces. The format has
+# three; a file that sets one of the others stops the start, because a rule
+# that is written and not enforced is looser than the file reads.
+_ENFORCED_RULE_KEYS = ("transactions",)
+
+
+def user_rules_at_start() -> Optional[SystemsFile]:
+    """The user's systems.json as this run may use it; None without a file.
+
+    Raises PolicyError, which stops the start, for a file that cannot be
+    read as intended, for a key that is not enforced yet, and when "default"
+    sets "transactions" while a policy.json stands in the user's folder as
+    well: both would be the policy for every system, and one of the two
+    block lists would be dropped without notice.
+    """
+    rules = load_user_systems_file(_normalize_transaction_code)
+    if rules is None:
+        return None
+    for key in ("attach", "transactions", "save"):
+        if key in _ENFORCED_RULE_KEYS:
+            continue
+        places = rules.places_that_set(key)
+        if places:
+            name, line = places[0]
+            raise PolicyError(
+                f"{rules.path}, line {line}: the entry \"{name}\" sets "
+                f"\"{key}\". This version of the server enforces only "
+                + ", ".join(f'"{enforced}"' for enforced in _ENFORCED_RULE_KEYS)
+                + " from this file and does not start with a rule it would "
+                f"not enforce. Remove \"{key}\" from the file."
+            )
+    if rules.default.transactions is not None:
+        general = default_policy_path()
+        if os.path.isfile(general):
+            raise PolicyError(
+                f"{rules.path}, line {rules.default.line}: \"default\" sets "
+                f"\"transactions\", and {general} exists as well. Each "
+                "would be the policy for every system, and one of the two "
+                "would be dropped without notice. Keep one: move the "
+                "entries of policy.json into \"default\", or take "
+                "\"transactions\" out of \"default\"."
+            )
+    return rules
+
+
 def http_guard_kwargs(allowed_hosts=(), allowed_origins=()) -> dict:
     """Host and Origin checks for the HTTP transport (DNS rebinding).
 
@@ -3433,6 +3732,12 @@ def main():
         )
     except PolicyError as exc:
         parser.error(f"transaction policy: {exc}")
+    # The same for the rules per SAP system. Their file has no option and no
+    # variable: it is the user's own systems.json or none.
+    try:
+        user_rules = user_rules_at_start()
+    except PolicyError as exc:
+        parser.error(f"rules per system: {exc}")
 
     # Same for the GetObjectTree switch: a mistyped site name would leave on
     # the very call it was meant to turn off.
@@ -3462,6 +3767,9 @@ def main():
         policy_preset=policy.preset,
         policy_source=policy.source,
         policy_file_sha256=policy.file_sha256,
+        policy_from_launch=bool(
+            args.policy_preset or named_policy_file(args.policy_file)),
+        user_rules=user_rules,
         profile=args.profile,
         confirmation_floor=list(args.confirm or []),
         client_approves=list(args.client_approves or []),
@@ -3495,6 +3803,27 @@ def main():
         else:
             logger.warning("--allowed-transactions was given without a code: "
                            "every transaction is refused")
+    if user_rules is not None:
+        # The file and its hash, so that a changed file shows after the
+        # fact, and where it sets the one key that is enforced.
+        by_system = [name for name, _ in
+                     user_rules.places_that_set("transactions")]
+        policy_event["systems_file"] = {
+            "path": user_rules.path,
+            "sha256": user_rules.sha256,
+            "transactions_set_in": by_system,
+        }
+        policy_event["policy_from_launch"] = config.policy_from_launch
+        if by_system:
+            logger.info(
+                "Rules per system: %s sets transactions in %s; %s",
+                user_rules.path, ", ".join(by_system),
+                "the policy of the launch options counts there as well"
+                if config.policy_from_launch
+                else "there they stand in for the general policy")
+        else:
+            logger.info("Rules per system: %s sets no transactions",
+                        user_rules.path)
     logging.getLogger("mcp_sap_gui.audit").info(json.dumps(policy_event))
     if object_tree["disabled_sites"] or object_tree["trace_file"]:
         logger.info("GetObjectTree: disabled for %s (%s); trace file %s",
