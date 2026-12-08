@@ -841,14 +841,18 @@ def precheck_before_confirmation(tool_name: str, args,
             if isinstance(tcode, str):
                 _enforce_transaction_policy(tcode)
         elif tool_name == "sap_set_field":
-            _check_okcode_bypass(get("field_id"), get("value"))
+            # A value that is no text never reaches the body: the call
+            # fails its validation there, and here it is left to that.
+            if isinstance(get("value"), str):
+                _check_okcode_bypass(get("field_id"), get("value"))
         elif tool_name == "sap_set_batch_fields":
             fields = get("fields")
             if isinstance(fields, dict):
                 for fid, val in fields.items():
-                    _check_okcode_bypass(fid, str(val))
+                    _check_okcode_bypass(fid, val)
         elif tool_name == "sap_set_textedit":
-            _check_okcode_bypass(get("textedit_id"), get("text"))
+            if isinstance(get("text"), str):
+                _check_okcode_bypass(get("textedit_id"), get("text"))
     except ValueError as exc:
         raise ToolError(f"Error calling tool '{tool_name}': {exc}") from exc
 
@@ -956,9 +960,12 @@ def _okcode_start_token(value: object) -> str | None:
     - A value that starts with /n, /o, /* or * (after any leading '=')
       starts a transaction. The word behind the prefixes is returned
       whatever it is, so that the caller can refuse what it cannot check.
+      Where that word is empty and text follows (``/n;SU01``), the text up
+      to the next space is returned, which is the name SAP looks up; it is
+      no code, so the caller refuses it. Only a bare prefix returns None.
     - A value without a prefix (``SU01 X``) returns its first word when that
       is a transaction code. Anything else (``%PC X``, ``&ALL``) is a
-      function code and returns None, as does a bare prefix.
+      function code and returns None.
 
     The word ends at whitespace or ';'. SAP ends it at a space only and
     reads ``SU01;X`` as one name, which it does not know. Ending it in more
@@ -987,7 +994,7 @@ def _okcode_start_token(value: object) -> str | None:
         pos = one.end()
     token = text[pos:end]
     if has_prefix:
-        return token or None
+        return token or text[pos:].split(" ", 1)[0] or None
     if _normalize_transaction_code(token, strict=False) is None:
         return None
     return token
@@ -1002,15 +1009,20 @@ def _command_field_code(value: object) -> str | None:
     session that answers "Transaction PT/XX01 is unknown"). The code is the
     first word of what is left (``/*XD03 KUNNR=1``, ``SE11 X``). None when
     that word is not a code.
+
+    Behind a leading ``=`` no prefix comes off: ``=/OPT/VIM_WP`` is the code
+    ``/OPT/VIM_WP``, and ``=/nSE11`` is the name ``/NSE11``, which SAP does
+    not know (both seen on SAP GUI 8.10).
     """
     if not isinstance(value, str):
         return None
     text = value.strip().upper()
     lead = _LEADING_EQUALS_RE.match(text)
     if lead:
-        text = text[lead.end():]
-    match = _OKCODE_ONE_PREFIX_RE.match(text)
-    rest = text[match.end():].strip() if match else text
+        rest = text[lead.end():]
+    else:
+        match = _OKCODE_ONE_PREFIX_RE.match(text)
+        rest = text[match.end():].strip() if match else text
     if _SESSION_CLOSE_RE.fullmatch(rest):
         return "/I"
     token = _OKCODE_TOKEN_END_RE.split(rest, maxsplit=1)[0]
@@ -1021,6 +1033,17 @@ def _check_okcode_bypass(field_id: str, value: str):
     """Block attempts to execute blocked transactions via the OK-code field."""
     if not _is_okcode_field(field_id):
         return
+    if not isinstance(value, str):
+        # sap_set_batch_fields takes any JSON value. SAP GUI converts one
+        # that is no text its own way (100.0 arrives as 100, 1.5 as 1,5,
+        # true as -1), so the text checked here would not be the text SAP
+        # reads.
+        raise ValueError(
+            f"The value for the command field {field_id!r} is no text "
+            f"({type(value).__name__}). SAP GUI would convert it its own "
+            "way, and the security policy could not check what SAP then "
+            "reads; refused. Send the value as text."
+        )
     candidate = _normalize_transaction_code(value, strict=False)
     if candidate is None:
         # A value that does not parse as a whole (/*SU01 FIELD=VALUE,
@@ -1046,10 +1069,13 @@ def _check_okcode_bypass(field_id: str, value: str):
     if typed is None or typed == candidate:
         return
     if not _is_transaction_allowed(typed)[0]:
+        reason = ("the transaction policy does not permit"
+                  if not config.policy.permits(typed)
+                  else "the allowed transaction list does not have")
         raise ValueError(
             f"Command field value {value.strip()!r} is blocked by security "
             f"policy: SAP reads it as a prefix and the code {typed}, not as "
-            f"{candidate}, and the transaction policy does not permit "
+            f"{candidate}, and {reason} "
             f"{typed}. Write /n{candidate} to start {candidate}."
         )
 
@@ -1956,7 +1982,7 @@ async def sap_set_batch_fields(
     """
     _check_write(ctx)
     for fid, val in fields.items():
-        _check_okcode_bypass(fid, str(val))
+        _check_okcode_bypass(fid, val)
     c = _ctrl(ctx)
     return await _com(
         lambda: c.set_batch_fields(
