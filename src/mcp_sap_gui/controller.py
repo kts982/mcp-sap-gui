@@ -21,6 +21,8 @@ from .models import (
     SAPGUINotConnectedError,
     SessionInfo,
     VKey,
+    _is_namespaced_code,
+    _split_transaction,
     _strip_tcode_prefix,
 )
 
@@ -1328,28 +1330,35 @@ class SAPGUIControllerBase:
         """
         Execute a transaction code.
 
-        Uses Session.StartTransaction() when possible (cleaner API),
-        falls back to okcd + sendVKey for /o (new window) prefix.
+        Reads the text once (models._split_transaction) and sends SAP the
+        code it found: with Session.StartTransaction(), or through the
+        command field with one prefix in front of it for /o (new session),
+        /* (skip the first screen) and when StartTransaction fails.
 
         Args:
-            tcode: Transaction code (e.g., "MM03", "VA01", "SE80")
-                   Can include /n prefix for new session or /o for new window
+            tcode: Transaction code (e.g. "MM03", "/SCWM/MON"), with or
+                   without a command prefix (/n, /o, /*)
 
         Returns:
             Dict with transaction and screen info
         """
         self._require_session()
         try:
-            # Ensure proper format
             tcode = tcode.strip()
-            if not tcode.startswith("/"):
-                tcode = f"/n{tcode}"
-
             logger.info("Executing transaction: %s", tcode)
 
-            # /o and /* prefixes must use okcd approach (not StartTransaction)
-            upper = tcode.upper()
-            opens_new_session = upper.startswith("/O")
+            # One reading of the text, the same one the transaction policy
+            # checks (_split_transaction): what is sent below is this prefix
+            # and this code, never the text as it came. A code in a namespace
+            # that starts with N or O (/OPT/VIM_WP) has no prefix.
+            prefix, code = _split_transaction(tcode)
+            if not prefix and not code:
+                prefix = "/n"  # nothing named: leave the transaction, as before
+            kind = prefix.upper()
+
+            # /o and /* must go through the command field: StartTransaction
+            # takes a code and nothing else.
+            opens_new_session = kind == "/O"
             sessions_before = None
             if opens_new_session and self._connection is not None:
                 try:
@@ -1360,7 +1369,7 @@ class SAPGUIControllerBase:
 
             # A bare /n leaves the current transaction; StartTransaction("")
             # has nothing to start, so it goes through the command field too.
-            leaves_transaction = upper.strip() == "/N"
+            leaves_transaction = kind == "/N" and not code
 
             # In Business Client a /n on the start screen ends the tab
             # (_EASY_ACCESS_TRANSACTION). There is no transaction to leave
@@ -1368,30 +1377,39 @@ class SAPGUIControllerBase:
             if leaves_transaction and self._on_embedded_start_screen():
                 logger.info("Bare /n not sent: the embedded session is on its start screen")
                 return {
-                    "transaction": _strip_tcode_prefix(tcode),
+                    "transaction": code,
                     "screen": self.get_screen_info(),
                     "note": _LEAVE_NOT_SENT_NOTE,
                 }
 
-            if opens_new_session or leaves_transaction or upper.startswith("/*"):
-                self._session.findById("wnd[0]/tbar[0]/okcd").text = tcode
+            if not code or opens_new_session or kind == "/*":
+                self._session.findById("wnd[0]/tbar[0]/okcd").text = f"{prefix}{code}"
                 self._session.findById("wnd[0]").sendVKey(VKey.ENTER)
                 if sessions_before is not None:
                     new_session_bound = self._rebind_after_new_session(
                         sessions_before,
                     )
             else:
-                # Use StartTransaction for /n prefix (preferred API)
-                plain_tcode = tcode.removeprefix("/n").removeprefix("/N")
+                # StartTransaction (preferred API) takes its argument as the
+                # code, letter for letter.
                 try:
-                    self._session.StartTransaction(plain_tcode)
+                    self._session.StartTransaction(code)
                 except Exception:
-                    # Fallback to okcd approach
-                    self._session.findById("wnd[0]/tbar[0]/okcd").text = tcode
+                    # Fallback: the command field, which takes one prefix off
+                    # and reads the rest as the code. So /n goes in front,
+                    # also of a code in a namespace (/SCWM/MON as it is does
+                    # not start, /OPT/VIM_WP is read as /o and PT/VIM_WP).
+                    # Only a text that came with a slash, without a prefix
+                    # and without a namespace (/i) is typed as it came.
+                    as_it_came = (not prefix and code.startswith("/")
+                                  and not _is_namespaced_code(code))
+                    self._session.findById("wnd[0]/tbar[0]/okcd").text = (
+                        code if as_it_came else f"/n{code}"
+                    )
                     self._session.findById("wnd[0]").sendVKey(VKey.ENTER)
 
             result = {
-                "transaction": _strip_tcode_prefix(tcode),
+                "transaction": code,
                 "screen": self.get_screen_info(),
             }
             if opens_new_session:
