@@ -120,6 +120,29 @@ The session commands (/nex, /nend, /i) start only where a policy names them in i
 - **Every layer is listed.** A transaction has to pass each line under the system: the machine-wide rules file, a policy named by a launch option, your entry for the system or the general policy, and `--allowed-transactions`. "I wrote `open` and it is still blocked" has its answer in that list.
 - The system is the one you name. The server itself goes by what the SAP session reports.
 
+In a session the assistant gets the same answer. Where a rules file sets `transactions` or `save` for some system, the result of an attach (`sap_connect_existing`, `sap_connect`) and of `sap_get_session_info` carries `rules`, looked up by the system and client the session reports. With the file above, on PRD/100:
+
+```json
+"rules": {
+  "system": "PRD/100",
+  "transactions": [
+    { "set_by": "built-in", "policy": "preset 'default'" }
+  ],
+  "save": {
+    "rule": "deny",
+    "set_by": "systems.json",
+    "entry": "PRD",
+    "note": "A save (F11, the Save button, a popup answer that may save) is refused on PRD/100. Leave every save there to the user, who can save in SAP GUI. Tell the user now."
+  }
+}
+```
+
+- `transactions` lists the layers in the order they are asked; a transaction starts when every one permits it. `set_by` is `machine-wide file`, `launch options`, `systems.json`, `policy.json` or `built-in`. The list from `--allowed-transactions` is an entry with `only`.
+- `save.rule` is `deny`, `ask-user` or `ask`. A `deny` comes with the note, so that you hear it at the start of a task and not at its last step.
+- It names the file, never where the file is, as the refusals do.
+- A session that is not logged on has no client yet: `rules` then says that no rule can be looked up and what is refused meanwhile.
+- Without such a file the results are as they were, and the system is not read for it.
+
 How the policy holds:
 
 - It is read once at startup and written to the audit log with the file's SHA-256. No tool can change it, and a policy file that cannot be read stops the server instead of falling back to something more permissive.
@@ -137,7 +160,7 @@ It is a guardrail against an assistant's mistakes, not a security boundary: a bl
 | `event` | When | Fields |
 |---|---|---|
 | `settings` | At startup, as the first line | `ts` (the start time; the `policy` and `object_tree` lines of the same start carry the same value), `version` (the server's), and the options as they apply to this run: `read_only`, `profile`, `confirm`, `client_approves`, `code_mode`, `strict_errors`, `detach_on_exit`, `transport`; with `--transport http` also `host`, `port`, `allowed_hosts`, `allowed_origins`. A setting that is off is written as `false` or `[]`, and a value an environment variable set counts (`strict_errors`) |
-| `policy` | At startup | `ts`, `preset`, `source`, `block`, `allow`, `file_sha256` (when a policy file was read), `allowed_transactions` (when `--allowed-transactions` was given); when `systems.json` exists also `systems_file` (`path`, `sha256`, `transactions_set_in`: the entries that set `transactions`, `save_set_in`: the entries that set `save`, each with its value) and `policy_from_launch` (a launch option named the policy, so it counts on every system); when the registry names a machine-wide rules file also `machine_systems_file`, with the same four fields |
+| `policy` | At startup | `ts`, `preset`, `source`, `block`, `allow`, `file_sha256` (when a policy file was read), `allowed_transactions` (when `--allowed-transactions` was given); when `systems.json` exists also `systems_file` (`path`, `sha256`, `rules`: the entries as they were read, each with the preset and the `block` and `allow` lists of its `transactions` and with its `save`, `transactions_set_in`: the entries that set `transactions`, `save_set_in`: the entries that set `save`, each with its value) and `policy_from_launch` (a launch option named the policy, so it counts on every system); when the registry names a machine-wide rules file also `machine_systems_file`, with the same five fields |
 | `tool_call` | Every tool call | `ts`, `tool`, `args`, `status` (`ok`, `error`, or `input_required` when the call asks you a question on MCP 2026-07-28), `duration_ms`, `error` and `error_msg` on a failure, `sap` (the system, client and user the chat is attached to; read again for a call that is checked by the rules of its system), `protocol` (the MCP protocol version), `mcp_client` (the client's name and version as it reports them) |
 | `confirmation` | Every question and answer | `point`, `tool`, `outcome`, `elapsed_ms`, `no_dialog`, `client_answer`, `approved_by`: see [Confirmations](CONFIRMATIONS.md#in-the-audit-log) |
 | `attach` | The chat is attached to an SAP session | `system`, `client`, `user`, `session`, `chosen_by` (`named`, `dialog` or `index`) |

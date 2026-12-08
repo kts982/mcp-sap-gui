@@ -1235,6 +1235,20 @@ class TestTheServerStart:
         assert event["machine_systems_file"] == {
             "path": path,
             "sha256": hashlib.sha256(MACHINE_RULES.encode("utf-8")).hexdigest(),
+            # The rules as read, entry by entry: "open" still blocks the
+            # session commands, and the file's own block list follows.
+            "rules": {
+                "default": {"transactions": {
+                    "preset": "open",
+                    "block": ["EX", "END", "/I", "F-*", "FB*"],
+                    "allow": []}},
+                "PRD": {"transactions": {
+                    "preset": "strict", "block": ["*"], "allow": []}},
+                "DEV/100": {"transactions": {
+                    "preset": "open", "block": ["EX", "END", "/I"],
+                    "allow": []}},
+                "QAS": {"save": "deny"},
+            },
             "transactions_set_in": ["default", "PRD", "DEV/100"],
             "save_set_in": {"QAS": "deny"},
         }

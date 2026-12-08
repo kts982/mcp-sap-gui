@@ -24,7 +24,7 @@ from mcp_sap_gui import __version__, server
 from mcp_sap_gui.systems import MACHINE, USER, parse_systems_file
 from tests.stdio_launcher import server_args
 
-MACHINE_PATH = r"C:\ProgramData\corp\sap-rules.json"
+MACHINE_PATH = r"C:\Program Files\corp\sap-rules.json"
 
 MACHINE_RULES = """{
   "default": {"transactions": {"preset": "open", "block": ["F-*", "FB*"]}},

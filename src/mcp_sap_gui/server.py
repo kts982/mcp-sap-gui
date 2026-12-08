@@ -2001,7 +2001,7 @@ async def sap_connect(
     # Strip None values so controller uses its own defaults
     kwargs = {k: v for k, v in kwargs.items() if v is not None}
     info = _to_dict(await _com(lambda: c.connect(**kwargs)))
-    return {**info, **_dialog_notice(ctx)}
+    return {**info, **_dialog_notice(ctx), **await _rules_notice(c)}
 
 
 # "DEV(2)/100 " in front of a window title: the system, session number and
@@ -2172,7 +2172,8 @@ async def sap_connect_existing(
 
     With the 'attach' confirmation point on, the user picks the session in a
     dialog unless `system` names exactly one open session. The response
-    says how it was chosen (`chosen_by`: named, dialog or index)."""
+    says how it was chosen (`chosen_by`: named, dialog or index), and with
+    rules per SAP system the `rules` of this one (see sap_get_session_info)."""
     c = _ctrl(ctx)
     attach_point = ATTACH_POINT in active_confirmation_points(ctx)
 
@@ -2185,7 +2186,8 @@ async def sap_connect_existing(
         chosen = {"system": info.get("system_name"), "client": info.get("client"),
                   "user": info.get("user"), "id": session_id}
         log_attach_event(chosen, "index")
-        return {**info, "chosen_by": "index", **_dialog_notice(ctx)}
+        return {**info, "chosen_by": "index", **_dialog_notice(ctx),
+                **await _rules_notice(c)}
 
     candidates = _attach_candidates(await _com(c.list_connections))
     chosen_by = "dialog"
@@ -2261,7 +2263,8 @@ async def sap_connect_existing(
             "call sap_connect_existing again."
         )
     log_attach_event(attached, chosen_by)
-    return {**info, "chosen_by": chosen_by, **_dialog_notice(ctx)}
+    return {**info, "chosen_by": chosen_by, **_dialog_notice(ctx),
+            **await _rules_notice(c)}
 
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
@@ -2284,9 +2287,15 @@ async def sap_get_session_info(ctx: Context) -> dict:
     """Get information about the current SAP session (system, client, user, transaction, screen).
 
     Also the SAP GUI release (sap_gui_version) and scripting_read_only: when
-    true, the SAP server allows read-only scripting and write tools refuse."""
+    true, the SAP server allows read-only scripting and write tools refuse.
+
+    `rules` is there when the user's rules differ by SAP system: a
+    transaction starts only when every entry of `transactions` permits it,
+    and `save.rule` is deny (refused: leave saves to the user), ask-user or
+    ask."""
     c = _ctrl(ctx)
-    return _to_dict(await _com(c.get_session_info))
+    info = _to_dict(await _com(c.get_session_info))
+    return {**info, **await _rules_notice(c)}
 
 
 # ===========================================================================
@@ -3993,11 +4002,26 @@ def _refuse_unenforced_keys(rules: SystemsFile) -> None:
 
 def _rules_file_event(rules: SystemsFile) -> dict:
     """A rules file for the ``policy`` line of the audit log: the file and
-    its hash, so that a changed file shows after the fact, and where it
-    sets the keys that are enforced."""
+    its hash, so that a changed file shows after the fact, where it sets
+    the keys that are enforced, and the rules as they were read, entry by
+    entry, so that the log says what was in force without the file."""
+    entries = {}
+    for name, rule in [("default", rules.default), *rules.systems.items()]:
+        said = {}
+        if rule.transactions is not None:
+            said["transactions"] = {
+                "preset": rule.transactions.preset,
+                "block": list(rule.transactions.block),
+                "allow": list(rule.transactions.allow),
+            }
+        if rule.save is not None:
+            said["save"] = rule.save
+        if said:
+            entries[name] = said
     return {
         "path": rules.path,
         "sha256": rules.sha256,
+        "rules": entries,
         "transactions_set_in": [
             name for name, _ in rules.places_that_set("transactions")],
         "save_set_in": {
@@ -4152,6 +4176,115 @@ def _policy_report(system: Optional[str]) -> str:
         "The session commands (/nex, /nend, /i) start only where a policy "
         "names them in its allow list.")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# The rules of a session, in the result of an attach and of
+# sap_get_session_info
+# ---------------------------------------------------------------------------
+
+# Who set a part of the rules, as a result names it: the file, never where
+# the file is (a result goes to the assistant, like a refusal).
+_SET_BY_MACHINE = "machine-wide file"
+_SET_BY_LAUNCH = "launch options"
+_SET_BY_BUILT_IN = "built-in"
+_SET_BY_POLICY_FILE = "policy.json"
+
+
+def _rules_in_force(system) -> dict:
+    """What counts on the system of a session, for the assistant: every
+    layer a transaction has to pass, in the order the check asks them, and
+    the rule for a save, each with the file that set it.
+
+    *system* is what ``SAPGUIController.session_system`` returned. The
+    layers and the rule come from ``_transaction_layers`` and ``_save_rule``,
+    so this says what the checks do; it decides nothing. Where the checks
+    would refuse because the session reports no system and client, the
+    result says that instead of a rule.
+    """
+    refused = []
+    try:
+        layers = _transaction_layers(system)
+    except ValueError:
+        layers = []
+        refused.append("no transaction is started")
+    try:
+        save = _save_rule(system)
+    except ValueError:
+        save = None
+        refused.append("no save is sent")
+    if refused:
+        return {
+            "system": None,
+            "note": (
+                "This session reports no system ID and client to look the "
+                "rules per system up by: a session that is not logged on has "
+                "no client yet. While that is so, " + " and ".join(refused)
+                + "."
+            ),
+        }
+
+    name = None
+    for file in (config.machine_rules, config.user_rules):
+        if file is None:
+            continue
+        try:
+            name = file.rule_for(*system).system
+        except (TypeError, ValueError):
+            pass
+        break
+
+    transactions = []
+    for layer in layers:
+        if layer["layer"] == "allowlist":
+            transactions.append({"set_by": _SET_BY_LAUNCH,
+                                 "only": list(layer["codes"])})
+            continue
+        one = {"set_by": {
+            "machine": _SET_BY_MACHINE,
+            "system": USER_FILE_NAME,
+            "launch": _SET_BY_LAUNCH,
+            "general": (_SET_BY_BUILT_IN if layer["policy"].source == "preset"
+                        else _SET_BY_POLICY_FILE),
+        }[layer["layer"]]}
+        if "entry" in layer:
+            one["entry"] = layer["entry"]
+        one["policy"] = _policy_words(layer["policy"])
+        transactions.append(one)
+
+    said = {"rule": save.mode,
+            "set_by": {MACHINE: _SET_BY_MACHINE,
+                       USER: USER_FILE_NAME}.get(save.layer, _SET_BY_BUILT_IN)}
+    if save.entry:
+        said["entry"] = save.entry
+    if save.mode == SAVE_DENY:
+        # At the start, not at the last step of a task: as for a client
+        # that cannot show the save question.
+        said["note"] = (
+            "A save (F11, the Save button, a popup answer that may save) is "
+            f"refused on {save.system}. Leave every save there to the user, "
+            "who can save in SAP GUI. Tell the user now."
+        )
+    return {"system": name, "transactions": transactions, "save": said}
+
+
+async def _rules_notice(c) -> dict:
+    """For the result of an attach and of ``sap_get_session_info``: the
+    rules that count on the system of the session.
+
+    Nothing without rules that depend on the system: then no result changes
+    and the system is not read for it. It never fails the call. A session
+    whose system cannot be read gets the note the checks would refuse with.
+    """
+    if not (config.transactions_by_system or config.save_by_system):
+        return {}
+    try:
+        system = await _com(c.session_system)
+    except Exception:  # noqa: BLE001 - the call's own result stands
+        logger.debug("System of the session not readable for the rules",
+                     exc_info=True)
+        system = None
+    return {"rules": _rules_in_force(system)}
 
 
 def http_guard_kwargs(allowed_hosts=(), allowed_origins=()) -> dict:
