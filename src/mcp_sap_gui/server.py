@@ -948,19 +948,28 @@ def _is_okcode_field(field_id: str) -> bool:
 def _okcode_start_token(value: object) -> str | None:
     """Return the code a command-field value tries to start, or None.
 
-    Only for values the normalizer could not parse. A value that starts with
-    /n, /o, /* or * (after any leading '=') starts a transaction; the code is
-    the first token after the prefix, up to whitespace or ';'. Anything else
-    (``%PC``, ``&ALL``) is a function code and returns None, as does a bare
-    prefix, which names no code.
+    Only for values the normalizer could not parse as a whole. The code is
+    the first word of the value: SAP ends it at the first space, with a
+    prefix and without one (seen on SAP GUI 8.10: ``SE11 X`` and
+    ``/nSE11 X`` start SE11; what follows the space does not count).
+
+    - A value that starts with /n, /o, /* or * (after any leading '=')
+      starts a transaction. The word behind the prefixes is returned
+      whatever it is, so that the caller can refuse what it cannot check.
+    - A value without a prefix (``SU01 X``) returns its first word when that
+      is a transaction code. Anything else (``%PC X``, ``&ALL``) is a
+      function code and returns None, as does a bare prefix.
+
+    The word ends at whitespace or ';'. SAP ends it at a space only and
+    reads ``SU01;X`` as one name, which it does not know. Ending it in more
+    places checks more than SAP starts, never less.
     """
     if not isinstance(value, str):
         return None
     text = value.strip()
     lead = _LEADING_EQUALS_RE.match(text)
     pos = lead.end() if lead else 0
-    if not _OKCODE_ONE_PREFIX_RE.match(text, pos):
-        return None
+    has_prefix = _OKCODE_ONE_PREFIX_RE.match(text, pos) is not None
     # Prefixes come off one at a time, and a code in a namespace is where it
     # stops, also when the namespace starts with N or O
     # (/*/OPT/VIM_WP FIELD=VALUE names /OPT/VIM_WP, not PT/VIM_WP). By
@@ -971,11 +980,17 @@ def _okcode_start_token(value: object) -> str | None:
             stop = _OKCODE_TOKEN_END_RE.search(text, pos)
             end = stop.start() if stop else len(text)
         if _is_namespaced_code(text, pos, end):
-            return text[pos:end]
+            break
         one = _OKCODE_ONE_PREFIX_RE.match(text, pos)
         if not one:
-            return text[pos:end] or None
+            break
         pos = one.end()
+    token = text[pos:end]
+    if has_prefix:
+        return token or None
+    if _normalize_transaction_code(token, strict=False) is None:
+        return None
+    return token
 
 
 def _command_field_code(value: object) -> str | None:
@@ -984,9 +999,9 @@ def _command_field_code(value: object) -> str | None:
     The command field takes one prefix off whatever follows, also off a code
     in a namespace that was typed without a prefix: there ``/OPT/VIM_WP`` is
     ``/o`` and the code ``PT/VIM_WP`` (seen on SAP GUI 8.10: it opens a
-    session that answers "Transaction PT/XX01 is unknown"). With field
-    values behind the code (``/*XD03 KUNNR=1``) it is the first token. None
-    when what is left is not a code.
+    session that answers "Transaction PT/XX01 is unknown"). The code is the
+    first word of what is left (``/*XD03 KUNNR=1``, ``SE11 X``). None when
+    that word is not a code.
     """
     if not isinstance(value, str):
         return None
@@ -998,11 +1013,7 @@ def _command_field_code(value: object) -> str | None:
     rest = text[match.end():].strip() if match else text
     if _SESSION_CLOSE_RE.fullmatch(rest):
         return "/I"
-    if _TRANSACTION_CODE_RE.fullmatch(rest):
-        return rest
-    if not match:
-        return None
-    token = re.split(r"[\s;]", rest, maxsplit=1)[0]
+    token = _OKCODE_TOKEN_END_RE.split(rest, maxsplit=1)[0]
     return token if _TRANSACTION_CODE_RE.fullmatch(token) else None
 
 
@@ -1012,9 +1023,10 @@ def _check_okcode_bypass(field_id: str, value: str):
         return
     candidate = _normalize_transaction_code(value, strict=False)
     if candidate is None:
-        # Fail closed for values that start a transaction but do not parse
-        # as a whole (/*SU01 FIELD=VALUE, *SU01): check the code they name,
-        # and refuse when there is no code the policy can check.
+        # A value that does not parse as a whole (/*SU01 FIELD=VALUE,
+        # SU01 X, *SU01): check the code it names, its first word. Fail
+        # closed when a prefix says that a transaction starts and there is
+        # no code the policy can check.
         token = _okcode_start_token(value)
         if token is None:
             return

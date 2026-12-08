@@ -239,7 +239,8 @@ class TestOkCodeBypassPrevention:
             srv._check_okcode_bypass("wnd[0]/usr/txtOK_CODE", "/nSU01")
 
     def test_check_okcode_bypass_ignores_non_transaction_values(self, srv):
-        """Normal text entered into command-like fields should not trigger policy parsing."""
+        """A text whose first word is no blocked code passes (the first word
+        is what SAP would read as the code)."""
         srv._check_okcode_bypass("wnd[0]/usr/txtOK_CODE", "find this value")
 
     @pytest.mark.asyncio
