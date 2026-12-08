@@ -16,14 +16,12 @@ Steps:
 - Get column info with `sap_get_column_info` for proper column headers
 
 **If GuiTableControl:**
-- TableControls only show visible rows at a time
-- Check `total_rows`, `first_visible_row`, and `rows_returned` in the response
-- If there are more rows beyond what's visible:
-  a. Collect the current page of data
-  b. Use `sap_scroll_table_control` to scroll to the next page (`position` = current `first_visible_row` + `rows_returned`)
-  c. Read again with `sap_read_table`
-  d. Repeat until the response has `empty_rows_from` (the data ends at that row) or you reached `total_rows`
-- `total_rows` counts empty padding rows too, so it is usually more than the real entries
+- One read returns at most the visible rows, so read page by page:
+  a. Start with `sap_read_table(table_id, start_row=0)` and collect the rows
+  b. While `has_more` is true, read again with `start_row` = the response's `next_start_row`
+  c. Stop when `has_more` is false. Do not scroll by hand and do not add `max_rows` to `start_row`: both repeat or skip rows
+- `empty_rows_from`, when present, is the row where the data ends. `total_rows` counts empty padding rows too, so it is usually more than the real entries
+- A page with a `start_row_note` and no rows could not be reached (for example with read-only scripting, which allows no scrolling): tell the user which rows were not read
 
 After collecting all data:
 - Present the data as a well-formatted markdown table

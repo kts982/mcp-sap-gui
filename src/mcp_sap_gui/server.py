@@ -1960,11 +1960,13 @@ async def sap_read_table(
     first_visible_row says which row is on top.
 
     A TableControl read returns at most the visible rows: page with
-    start_row=next_start_row while has_more is true. start_row_note
-    explains a clamped or failed scroll. total_rows counts its empty lines
-    too (SM30 pads the view). When the read reaches the first empty row
-    with no data below it, the response has empty_rows_from, that row's
-    absolute index: the data ends there.
+    start_row=next_start_row while has_more is true. The rows start at
+    start_row, also where the table cannot scroll that far (the last page:
+    first_visible_row is then above start_row). start_row_note says why a
+    page could not start there, and that page has no rows. total_rows
+    counts its empty lines too (SM30 pads the view). When the read reaches
+    the first empty row with no data below it, the response has
+    empty_rows_from, that row's absolute index: the data ends there.
 
     What could not be read is said, never dropped: a column name the table
     does not have is listed in unknown_columns (no known name at all: an

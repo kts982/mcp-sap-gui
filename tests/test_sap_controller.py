@@ -5546,11 +5546,27 @@ class TestTableControlStartRow:
         assert sim.refs_handed_out == 1
         assert result["first_visible_row"] == 7
 
-    def test_start_row_reports_the_row_sap_put_on_top(self):
+    def test_start_row_is_read_wherever_sap_put_it(self):
+        # Asked for 9, SAP shows 7 on top: the rows still start at 9.
         controller, sim = self._make_controller_with_sim(top_shift=2)
 
         result = controller.read_table(sim.SHORT_ID, max_rows=3, start_row=9)
 
         assert result["first_visible_row"] == 7
-        assert result["data"][0]["_absolute_row_index"] == 7
+        assert [r["_absolute_row_index"] for r in result["data"]] == [9, 10, 11]
+        assert result["data"][0]["COL0"] == "R9C0"
+        assert result["next_start_row"] == 12
+        assert "start_row_note" not in result
+
+    def test_start_row_sap_did_not_bring_on_screen_returns_no_rows(self):
+        # Asked for 15, the table shows 3..12: none of those rows was asked for.
+        controller, sim = self._make_controller_with_sim(top_shift=12)
+
+        result = controller.read_table(sim.SHORT_ID, start_row=15)
+
+        assert result["first_visible_row"] == 3
+        assert result["data"] == []
+        assert result["has_more"] is False
+        assert "not on the screen" in result["start_row_note"]
+        assert "rows 3 to 12" in result["start_row_note"]
 
