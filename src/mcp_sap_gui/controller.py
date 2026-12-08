@@ -1259,17 +1259,31 @@ class SAPGUIControllerBase:
         return [entry for entry in pending if entry.get("session_id") in known]
 
     def session_system(self) -> Tuple[Any, Any]:
-        """System ID and client as the bound session reports them now.
+        """System ID and client as the bound session reports them now; the
+        client is None for a session that is not logged on.
 
         Read over COM at each call and not taken from what was read at
         attach: the rules per SAP system are looked up by this, and what a
         binding points to can change between two calls. The values come back
         as SAP gives them. The caller decides what to do with values that are
-        not a system ID and a client (a logon screen has no client yet).
+        not a system ID and a client.
+
+        A session on the logon screen reports a client as well, and it is
+        not the client the logon leads to. Seen on SAP GUI 8.10: it reported
+        000 while the client field showed another number, and it did not
+        follow what was typed into that field. Such a session reports no
+        user. So without a user there is no client here: a rule is never
+        looked up by a client the session is not in, and a command typed on
+        the logon screen is never checked against the wrong entry.
+
+        What was read becomes the identity the audit log records as well, so
+        that the line of a call names the system its check went by.
         """
         self._require_session()
         info = self._session.Info
-        return info.SystemName, info.Client
+        system, client, user = info.SystemName, info.Client, info.User
+        self.sap_identity = _identity_dict(system, client, user)
+        return system, (client if user else None)
 
     def get_session_info(self) -> SessionInfo:
         """Get information about the current session."""

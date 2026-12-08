@@ -245,8 +245,14 @@ class ServerConfig:
     policy_file_sha256: Optional[str] = None
     # True when a launch option named the policy above (--policy-preset,
     # --policy-file or its environment variable). A launch option is never
-    # loosened by a file: the rules per system then cannot stand in for it.
+    # loosened by systems.json: the rules per system then cannot stand in
+    # for it. (The lists of the per-user policy.json are added to a preset
+    # named at launch, as they always were: load_policy.)
     policy_from_launch: bool = False
+    # True when that launch option was --policy-preset alone and the lists
+    # of the per-user policy.json were added to it, as they always were.
+    # Only used to say so in a refusal.
+    policy_lists_from_user_file: bool = False
     # The user's rules per SAP system (systems.json in the user's folder);
     # None when there is no such file. Of its keys only "transactions" is
     # enforced so far: main() refuses a file that sets another one.
@@ -956,7 +962,8 @@ def _no_system_text(system) -> str:
         "The transaction policy depends on the SAP system here (rules per "
         f"system in {USER_FILE_NAME}), and this session reports no system ID "
         f"and client to look the rule up by (got {shown}). Nothing was "
-        "started. A session on the logon screen has none yet: log on first."
+        "started. A session that is not logged on has no client yet, "
+        "whatever its logon screen shows: log on first."
     )
 
 
@@ -1002,8 +1009,8 @@ def _transaction_refusal(canonical: str, system=None) -> Optional[_Refusal]:
     the general policy and --allowed-transactions, as it always was. A rule
     per system that sets "transactions" stands in for the general policy on
     that system, as one unit. It does not when a launch option named the
-    general policy: a launch option is never loosened by a file, so the
-    code then has to pass both. --allowed-transactions counts on every
+    general policy: a launch option is never loosened by systems.json, so
+    the code then has to pass both. --allowed-transactions counts on every
     system.
     """
     rule = _user_rule(system)
@@ -1050,27 +1057,56 @@ def _how_to_allow(canonical: str, refusal: _Refusal) -> str:
         )
     if refusal.layer == "launch":
         return (
-            f" (transaction policy preset '{policy.preset}', named by a "
-            "launch option of the server; it counts on every system"
+            " (the transaction policy of the server's launch options, "
+            f"preset '{policy.preset}'; it counts on every system"
             + (
                 f". {USER_FILE_NAME} sets \"transactions\" for "
-                f"{rule.system}, but a launch option is never loosened by a "
-                "file: a transaction has to pass both"
+                f"{rule.system}, but a launch option is never loosened by "
+                f"{USER_FILE_NAME}: a transaction has to pass both"
                 if by_system else ""
             )
             + "). Only the user can change this: in the launch options of "
             f"the server entry (--policy-preset, --policy-file or "
-            f"{POLICY_FILE_ENV}), then restart the server." + _NOT_FROM_INSIDE
+            f"{POLICY_FILE_ENV})"
+            + (
+                ", or in the per-user policy.json, whose lists are added to "
+                "--policy-preset"
+                if config.policy_lists_from_user_file else ""
+            )
+            + ", then restart the server." + _NOT_FROM_INSIDE
         )
+    # Not a launch option here: with rules per system it would count on
+    # every system, also on those with an entry of their own.
     return (
         f" (transaction policy preset '{policy.preset}'; {USER_FILE_NAME} "
         f"sets no \"transactions\" for {rule.system}, the system of this "
         "session, so the general policy counts there). Only the user can "
-        f"change this: allow {canonical} in a policy file (--policy-file), "
-        "pick another --policy-preset, or set \"transactions\" for "
-        f"{rule.system} in {USER_FILE_NAME}, then restart the server."
-        + _NOT_FROM_INSIDE
+        f"change this: allow {canonical} in the per-user policy.json, or "
+        f"set \"transactions\" for {rule.system} in {USER_FILE_NAME}, then "
+        "restart the server." + _NOT_FROM_INSIDE
     )
+
+
+def _second_reading_reason(refusal: _Refusal) -> str:
+    """Which layer does not permit the second reading of a command-field
+    value, as the start of "... <code>". Without rules per system it is the
+    text it always was."""
+    rule = refusal.rule
+    if refusal.layer == "allowlist":
+        return "the allowed transaction list does not have"
+    if rule is None:
+        return "the transaction policy does not permit"
+    if refusal.layer == "system":
+        return (
+            f"the rule for {rule.system} (\"transactions\" of the entry "
+            f"\"{rule.set_in['transactions']}\" in {USER_FILE_NAME}) does "
+            "not permit"
+        )
+    if refusal.layer == "launch":
+        return ("the transaction policy of the server's launch options "
+                "does not permit")
+    return (f"the general transaction policy, which counts on {rule.system}, "
+            "does not permit")
 
 
 def _refusal_text(canonical: str, refusal: _Refusal, source: str) -> str:
@@ -1307,9 +1343,7 @@ def _check_okcode_bypass(field_id: str, value: str, system=None):
         return
     refusal = _transaction_refusal(typed, system)
     if refusal is not None:
-        reason = ("the allowed transaction list does not have"
-                  if refusal.layer == "allowlist"
-                  else "the transaction policy does not permit")
+        reason = _second_reading_reason(refusal)
         raise ValueError(
             f"Command field value {value.strip()!r} is blocked by security "
             f"policy: SAP reads it as a prefix and the code {typed}, not as "
@@ -3585,11 +3619,13 @@ def user_rules_at_start() -> Optional[SystemsFile]:
         if os.path.isfile(general):
             raise PolicyError(
                 f"{rules.path}, line {rules.default.line}: \"default\" sets "
-                f"\"transactions\", and {general} exists as well. Each "
-                "would be the policy for every system, and one of the two "
-                "would be dropped without notice. Keep one: move the "
-                "entries of policy.json into \"default\", or take "
-                "\"transactions\" out of \"default\"."
+                f"\"transactions\", and {general} exists as well. Both "
+                "are the user's policy for the systems without an entry of "
+                "their own, and one of the two would be dropped without "
+                "notice. Keep one: take \"transactions\" out of "
+                "\"default\", or write the entries of policy.json into "
+                "\"default\" and remove policy.json. An allow entry made of "
+                "wildcards only cannot move: \"default\" does not take it."
             )
     return rules
 
@@ -3769,6 +3805,10 @@ def main():
         policy_file_sha256=policy.file_sha256,
         policy_from_launch=bool(
             args.policy_preset or named_policy_file(args.policy_file)),
+        policy_lists_from_user_file=bool(
+            args.policy_preset
+            and not named_policy_file(args.policy_file)
+            and policy.source != "preset"),
         user_rules=user_rules,
         profile=args.profile,
         confirmation_floor=list(args.confirm or []),

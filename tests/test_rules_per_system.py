@@ -358,8 +358,8 @@ class TestASessionWithoutASystem:
             "The transaction policy depends on the SAP system here (rules "
             "per system in systems.json), and this session reports no system "
             "ID and client to look the rule up by (got ('', '')). Nothing "
-            "was started. A session on the logon screen has none yet: log on "
-            "first.")
+            "was started. A session that is not logged on has no client yet, "
+            "whatever its logon screen shows: log on first.")
 
     def test_a_long_value_is_cut_in_the_text(self, srv):
         with pytest.raises(ValueError) as refused:
@@ -468,24 +468,46 @@ class TestTheRefusalNamesTheLayer:
             "Transaction SE38 is blocked by security policy (transaction "
             "policy preset 'default'; systems.json sets no \"transactions\" "
             "for QAS/100, the system of this session, so the general policy "
-            "counts there). Only the user can change this: allow SE38 in a "
-            "policy file (--policy-file), pick another --policy-preset, or "
-            'set "transactions" for QAS/100 in systems.json, then restart '
-            "the server." + NOT_FROM_INSIDE)
+            "counts there). Only the user can change this: allow SE38 in "
+            'the per-user policy.json, or set "transactions" for QAS/100 in '
+            "systems.json, then restart the server." + NOT_FROM_INSIDE)
+
+    def test_the_general_policy_names_no_launch_option_as_the_way(self, srv):
+        """With rules per system a policy named at launch counts on every
+        system, also on those with an entry of their own: naming one to
+        open a code here would close codes there."""
+        text = self._text(srv, "SE38", ("QAS", "100"))
+
+        assert "--policy-file" not in text
+        assert "--policy-preset" not in text
 
     def test_the_launch_option_over_an_open_entry(self, srv):
         """ "I wrote open and it is still blocked": a launch option counts."""
         srv.config = _launch_config()
 
         assert self._text(srv, "VA01", ("DEV", "100")) == (
-            "Transaction VA01 is blocked by security policy (transaction "
-            "policy preset 'strict', named by a launch option of the "
-            'server; it counts on every system. systems.json sets '
+            "Transaction VA01 is blocked by security policy (the "
+            "transaction policy of the server's launch options, preset "
+            "'strict'; it counts on every system. systems.json sets "
             '"transactions" for DEV/100, but a launch option is never '
-            "loosened by a file: a transaction has to pass both). Only the "
-            "user can change this: in the launch options of the server "
-            "entry (--policy-preset, --policy-file or "
+            "loosened by systems.json: a transaction has to pass both). "
+            "Only the user can change this: in the launch options of the "
+            "server entry (--policy-preset, --policy-file or "
             "MCP_SAP_GUI_POLICY_FILE), then restart the server."
+            + NOT_FROM_INSIDE)
+
+    def test_the_launch_preset_with_the_lists_of_the_users_policy_file(self, srv):
+        """--policy-preset alone takes the lists of the per-user policy.json,
+        as it always did. The refusal then names that file as a way too."""
+        srv.config = _launch_config(policy_lists_from_user_file=True)
+
+        text = self._text(srv, "VA01", ("DEV", "100"))
+
+        assert text.endswith(
+            "Only the user can change this: in the launch options of the "
+            "server entry (--policy-preset, --policy-file or "
+            "MCP_SAP_GUI_POLICY_FILE), or in the per-user policy.json, whose "
+            "lists are added to --policy-preset, then restart the server."
             + NOT_FROM_INSIDE)
 
     def test_the_launch_option_on_a_system_without_an_entry(self, srv):
@@ -493,8 +515,9 @@ class TestTheRefusalNamesTheLayer:
 
         text = self._text(srv, "VA01", ("PRD", "100"))
 
-        assert "named by a launch option of the server; it counts on every " \
-               "system). Only the user" in text
+        assert "the transaction policy of the server's launch options, " \
+               "preset 'strict'; it counts on every system). Only the user" \
+               in text
         assert "PRD/100" not in text
 
     def test_the_allowlist_on_a_system_with_an_entry(self, srv):
@@ -506,6 +529,44 @@ class TestTheRefusalNamesTheLayer:
             'system, also on DEV/100, where systems.json sets "transactions")')
         assert self._text(srv, "VA01", ("PRD", "100")) == (
             "Transaction VA01 is not in the allowed transaction list")
+
+    @pytest.mark.parametrize("config, system, reason", [
+        # "/OPT/X" without a prefix is /o and PT/X for SAP. DEV with another
+        # client than 100: the entry "DEV" is strict and has no PT/X.
+        (lambda: _config(RULES.replace('"MM03"', '"MM03", "/OPT/X"')),
+         ("DEV", "200"),
+         'the rule for DEV/200 ("transactions" of the entry "DEV" in '
+         "systems.json) does not permit PT/X"),
+        # A launch option that has /OPT/X and not PT/X, over an open entry.
+        (lambda: _config(blocked_transactions=["*"],
+                         allowed_exceptions=["/OPT/X"], policy_preset="strict",
+                         policy_from_launch=True),
+         ("DEV", "100"),
+         "the transaction policy of the server's launch options does not "
+         "permit PT/X"),
+        # No entry for the system: the general policy.
+        (lambda: _config(blocked_transactions=["PT/*"]),
+         ("PRD", "100"),
+         "the general transaction policy, which counts on PRD/100, does "
+         "not permit PT/X"),
+        (lambda: _config(allowed_transactions=["/OPT/X"]),
+         ("DEV", "100"),
+         "the allowed transaction list does not have PT/X"),
+    ])
+    def test_the_second_reading_of_a_command_field_value(
+            self, srv, config, system, reason):
+        """A value SAP reads another way than the server (/OPT/X without a
+        prefix) has to pass under both names. The refusal of the second
+        name says which layer refused it, like every other refusal."""
+        srv.config = config()
+
+        with pytest.raises(ValueError) as refused:
+            srv._check_okcode_bypass(OKCD, "/OPT/X", system=system)
+
+        assert str(refused.value) == (
+            "Command field value '/OPT/X' is blocked by security policy: "
+            "SAP reads it as a prefix and the code PT/X, not as /OPT/X, and "
+            f"{reason}. Write /n/OPT/X to start /OPT/X.")
 
     def test_the_command_field_is_named_as_the_way(self, srv):
         with pytest.raises(ValueError) as refused:
@@ -562,6 +623,106 @@ class _Com:
 
 def _names(controller):
     return [call[0] for call in controller.mock_calls]
+
+
+class TestTheLogonScreen:
+    """A session on the logon screen reports the system ID, the client 000
+    and no user (seen on SAP GUI 8.10; the client field showed another
+    number, and what was typed into it changed nothing). The command field
+    is there and can be written.
+
+    PRD/100 is strict here and PRD/000 has no entry. Looked up by what the
+    logon screen reports, VA01 would pass under the general policy, be
+    written into the command field, and belong to client 100 after the
+    logon. A session without a user has no client, so nothing is written.
+    """
+
+    RULES = ('{"systems": {"PRD/100": {"transactions": '
+             '{"preset": "strict", "allow": ["MM03"]}}}}')
+
+    def _on_the_logon_screen(self):
+        from mcp_sap_gui.sap_controller import SAPGUIController
+
+        controller = SAPGUIController()
+        controller._session = MagicMock(Busy=False)
+        controller._session.Info.SystemName = "PRD"
+        controller._session.Info.Client = "000"
+        controller._session.Info.User = ""
+        for name in ("execute_transaction", "set_field", "set_batch_fields",
+                     "set_textedit"):
+            setattr(controller, name, MagicMock(return_value={"status": "ok"}))
+        return controller
+
+    async def _refused(self, srv, call):
+        srv.config = _config(self.RULES)
+        controller = self._on_the_logon_screen()
+        with patch.multiple(srv, _ctrl=MagicMock(return_value=controller),
+                            _com=_Com()):
+            with pytest.raises(ValueError) as refused:
+                await call(srv)
+        assert "got ('PRD', None)" in str(refused.value)
+        assert "A session that is not logged on has no client yet" in str(
+            refused.value)
+        return controller
+
+    def test_what_the_logon_screen_would_have_been_looked_up_as(self, srv):
+        """The premise: by the client the logon screen reports, VA01 passes;
+        by the client the logon leads to, it does not."""
+        srv.config = _config(self.RULES)
+
+        assert srv._transaction_refusal("VA01", ("PRD", "000")) is None
+        assert srv._transaction_refusal("VA01", ("PRD", "100")).layer == "system"
+
+    async def test_a_code_in_a_batch_with_the_client_field(self, srv):
+        controller = await self._refused(srv, lambda srv: srv.sap_set_batch_fields(
+            {"wnd[0]/usr/txtRSYST-MANDT": "100", OKCD: "VA01"}, _ctx(),
+            validate=True))
+
+        controller.set_batch_fields.assert_not_called()
+
+    async def test_a_code_written_into_the_command_field(self, srv):
+        controller = await self._refused(
+            srv, lambda srv: srv.sap_set_field(OKCD, "VA01", _ctx()))
+
+        controller.set_field.assert_not_called()
+
+    async def test_a_code_the_strict_entry_allows_waits_for_the_logon_too(self, srv):
+        """Nothing is looked up, so nothing is permitted either."""
+        controller = await self._refused(
+            srv, lambda srv: srv.sap_set_field(OKCD, "MM03", _ctx()))
+
+        controller.set_field.assert_not_called()
+
+    async def test_a_transaction(self, srv):
+        controller = await self._refused(
+            srv, lambda srv: srv.sap_execute_transaction("VA01", _ctx()))
+
+        controller.execute_transaction.assert_not_called()
+
+    async def test_the_logon_fields_themselves_can_be_filled(self, srv):
+        """A call that names no command field starts nothing: the system is
+        not read for it, as on every other screen."""
+        srv.config = _config(self.RULES)
+        controller = self._on_the_logon_screen()
+        with patch.multiple(srv, _ctrl=MagicMock(return_value=controller),
+                            _com=_Com()):
+            await srv.sap_set_batch_fields(
+                {"wnd[0]/usr/txtRSYST-MANDT": "100"}, _ctx())
+
+        controller.set_batch_fields.assert_called_once()
+
+    async def test_without_rules_per_system_the_logon_screen_is_as_before(self, srv):
+        """The general policy does not depend on the system: SE38 is blocked
+        and VA01 is written, logged on or not."""
+        srv.config = srv_mod.ServerConfig()
+        controller = self._on_the_logon_screen()
+        with patch.multiple(srv, _ctrl=MagicMock(return_value=controller),
+                            _com=_Com()):
+            await srv.sap_set_field(OKCD, "VA01", _ctx())
+            with pytest.raises(ValueError, match="SE38 is blocked"):
+                await srv.sap_set_field(OKCD, "SE38", _ctx())
+
+        controller.set_field.assert_called_once()
 
 
 class TestTheTools:
@@ -737,13 +898,14 @@ class TestTheTools:
 
 
 class TestTheController:
-    def _bound(self, system, client):
+    def _bound(self, system, client, user="TESTUSER"):
         from mcp_sap_gui.sap_controller import SAPGUIController
 
         controller = SAPGUIController()
         controller._session = MagicMock(Busy=False)
         controller._session.Info.SystemName = system
         controller._session.Info.Client = client
+        controller._session.Info.User = user
         return controller
 
     def test_it_reports_what_the_session_reports(self):
@@ -755,8 +917,28 @@ class TestTheController:
         controller._session.Info.SystemName = "PRD"
 
         assert controller.session_system() == ("PRD", "100")
-        # The cache of the audit log is not what the policy goes by.
-        assert controller.sap_identity == {"system": "DEV", "client": "100"}
+
+    def test_the_audit_log_names_the_system_the_check_went_by(self):
+        """The identity of the audit line was read at attach. A call that is
+        checked by the system reads it again, and the line follows."""
+        controller = self._bound("DEV", "100")
+        controller.sap_identity = {"system": "DEV", "client": "000"}
+
+        controller.session_system()
+
+        assert controller.sap_identity == {
+            "system": "DEV", "client": "100", "user": "TESTUSER"}
+
+    @pytest.mark.parametrize("user", ["", None])
+    def test_a_session_that_is_not_logged_on_has_no_client(self, user):
+        """Seen on SAP GUI 8.10: the logon screen reports the system ID, the
+        client 000 whatever its client field shows, and no user. 000 is not
+        the client the logon leads to, so it is not what a rule is looked up
+        by."""
+        controller = self._bound("DEV", "000", user=user)
+
+        assert controller.session_system() == ("DEV", None)
+        assert controller.sap_identity == {"system": "DEV", "client": "000"}
 
     def test_as_sap_gives_it(self):
         assert self._bound("", "").session_system() == ("", "")
@@ -972,7 +1154,9 @@ class TestTheUsersFile:
         assert str(refused.value) == (
             "Cannot find the user's folder: test. The server reads the "
             "user's own rules from that folder (policy.json, systems.json) "
-            "and does not start without it")
+            "and does not start without it. Start it from an account whose "
+            "AppData folder can be reached: log on to Windows again when it "
+            "gave a temporary profile, or reconnect a redirected folder")
 
     def test_the_places_that_set_a_key(self):
         rules = _rules("""{
@@ -1129,6 +1313,48 @@ class TestTheServerStart:
         assert srv_mod.config.policy_from_launch is True
         assert event["policy_from_launch"] is True
         assert srv_mod._transaction_refusal("SE38", ("DEV", "100")).layer == "launch"
+
+    def test_a_launch_preset_still_takes_the_lists_of_the_users_policy_file(
+            self, user_appdata, monkeypatch, tmp_path):
+        """What "never loosened" does not cover, and never did: the lists of
+        the per-user policy.json are added to a preset named at launch. An
+        allow entry there opens a code under --policy-preset strict, on a
+        system with an entry too. The refusal of another code names that
+        file as a way."""
+        _write_rules(user_appdata, RULES)
+        (user_appdata / "mcp-sap-gui" / "policy.json").write_text(
+            '{"allow": ["VA01"]}', encoding="utf-8")
+
+        self._main(monkeypatch, tmp_path, "--policy-preset", "strict")
+
+        assert srv_mod.config.policy_from_launch is True
+        assert srv_mod.config.policy_lists_from_user_file is True
+        assert srv_mod._transaction_refusal("VA01", ("DEV", "100")) is None
+        with pytest.raises(ValueError, match="or in the per-user policy.json"):
+            srv_mod._enforce_transaction_policy("VA02", system=("DEV", "100"))
+
+    @pytest.mark.parametrize("how", ["file", "variable", "preset alone"])
+    def test_and_only_then_is_that_file_named_as_a_way(
+            self, user_appdata, monkeypatch, tmp_path, how):
+        """A named policy file comes before the per-user one, which is then
+        not read; without a per-user file there are no lists to add."""
+        _write_rules(user_appdata, RULES)
+        named = tmp_path / "named.json"
+        named.write_text('{"preset": "strict"}', encoding="utf-8")
+        argv = ["--policy-preset", "strict"]
+        if how == "file":
+            argv += ["--policy-file", str(named)]
+        elif how == "variable":
+            monkeypatch.setenv("MCP_SAP_GUI_POLICY_FILE", str(named))
+        if how != "preset alone":
+            (user_appdata / "mcp-sap-gui" / "policy.json").write_text(
+                '{"allow": ["VA01"]}', encoding="utf-8")
+
+        self._main(monkeypatch, tmp_path, *argv)
+
+        assert srv_mod.config.policy_from_launch is True
+        assert srv_mod.config.policy_lists_from_user_file is False
+        assert srv_mod._transaction_refusal("VA01", ("DEV", "100")).layer == "launch"
 
     @pytest.mark.parametrize("content,said", [
         ('{"systems": {"DEV/100": {"transactions": "open"},}}', "systems.json, line 1"),

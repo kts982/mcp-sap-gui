@@ -333,7 +333,9 @@ def _windows_reason(exc: BaseException) -> str:
 # user wrote any.
 NO_FOLDER_NO_START = (
     "The server reads the user's own rules from that folder (policy.json, "
-    "systems.json) and does not start without it"
+    "systems.json) and does not start without it. Start it from an account "
+    "whose AppData folder can be reached: log on to Windows again when it "
+    "gave a temporary profile, or reconnect a redirected folder"
 )
 
 

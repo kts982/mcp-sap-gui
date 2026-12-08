@@ -255,12 +255,15 @@ class TestTheFolder:
         with pytest.raises(PolicyError) as caught:
             resolve_policy_file(None)
 
-        # No way out is offered: a named policy file does not replace the
-        # folder, the rules per system are read from it as well.
+        # A named policy file is no way out and is not offered: it does not
+        # replace the folder, the rules per system are read from it as well.
+        # What helps is the folder itself.
         assert str(caught.value) == (
             "Cannot find the user's folder: test. The server reads the "
             "user's own rules from that folder (policy.json, systems.json) "
-            "and does not start without it")
+            "and does not start without it. Start it from an account whose "
+            "AppData folder can be reached: log on to Windows again when it "
+            "gave a temporary profile, or reconnect a redirected folder")
 
 
 class TestTheServerStart:
