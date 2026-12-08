@@ -1286,12 +1286,24 @@ class TestTheServerStart:
         assert srv_mod.config.transactions_by_system is True
         assert srv_mod._transaction_refusal("SE38", ("DEV", "100")) is None
         assert srv_mod._transaction_refusal("SE38", ("PRD", "100")).layer == "general"
+        read = event["systems_file"].pop("rules")
         assert event["systems_file"] == {
             "path": str(path),
             "sha256": srv_mod.config.user_rules.sha256,
             "transactions_set_in": ["DEV/100", "DEV", "QAS/200"],
             "save_set_in": {},
         }
+        # The rules as read, so that the log says what was in force
+        # without the file: the preset's lists with the entry's own.
+        assert list(read) == ["DEV/100", "DEV", "QAS/200"]
+        assert read["DEV/100"] == {"transactions": {
+            "preset": "open", "block": ["EX", "END", "/I"], "allow": []}}
+        assert read["DEV"] == {"transactions": {
+            "preset": "strict", "block": ["*"], "allow": ["MM03"]}}
+        qas = read["QAS/200"]["transactions"]
+        assert qas["preset"] == "default" and qas["allow"] == ["SE38", "EX"]
+        assert qas["block"][:4] == ["EX", "END", "/I", "SU01"]
+        assert qas["block"][-1] == "MM0*" and "SE38" in qas["block"]
         assert len(event["systems_file"]["sha256"]) == 64
         assert event["policy_from_launch"] is False
         assert srv_mod.config.save_by_system is False
@@ -1314,6 +1326,11 @@ class TestTheServerStart:
         assert event["systems_file"]["save_set_in"] == {
             "default": "ask-user", "PRD": "deny", "DEV/100": "ask"}
         assert event["systems_file"]["transactions_set_in"] == ["QAS/200"]
+        read = event["systems_file"]["rules"]
+        assert read["default"] == {"save": "ask-user"}
+        assert read["PRD"] == {"save": "deny"}
+        assert read["DEV/100"] == {"save": "ask"}
+        assert set(read["QAS/200"]) == {"transactions"}
         said = " ".join(record.getMessage() for record in caplog.records)
         assert "sets save: default ask-user, PRD deny, DEV/100 ask" in said
         assert "--client-approves" not in said
