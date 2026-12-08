@@ -328,17 +328,16 @@ class TestResolvePolicyFile:
         assert resolve_policy_file(flagged) == flagged
 
     def test_the_suite_finds_no_per_user_file(self, empty_appdata):
-        """conftest points APPDATA at an empty folder for every test, so the
-        policy.json of the PC the suite runs on is not read."""
+        """conftest replaces the lookup of the user's folder for every test,
+        so the policy.json of the PC the suite runs on is not read."""
         assert default_policy_path().startswith(empty_appdata)
         assert resolve_policy_file(None) is None
 
-    def test_per_user_default_is_picked_up_when_present(self, tmp_path, monkeypatch):
+    def test_per_user_default_is_picked_up_when_present(self, user_appdata, monkeypatch):
         monkeypatch.delenv("MCP_SAP_GUI_POLICY_FILE", raising=False)
-        monkeypatch.setenv("APPDATA", str(tmp_path))
         assert resolve_policy_file(None) is None
 
-        target = tmp_path / "mcp-sap-gui" / "policy.json"
+        target = user_appdata / "mcp-sap-gui" / "policy.json"
         target.parent.mkdir()
         target.write_text("{}", encoding="utf-8")
 

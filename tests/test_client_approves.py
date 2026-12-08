@@ -29,6 +29,7 @@ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from mcp_sap_gui import confirmation, server
 from tests.conftest import MCP_TEST_ERA
+from tests.stdio_launcher import server_args
 from tests.test_popup_save_gate import SAVE_BUTTON, SAVE_FIRST, FakeController, _open
 
 REAL_THRESHOLD = 250.0
@@ -643,10 +644,10 @@ async def test_the_option_starts_over_stdio_with_its_warning(tmp_path, empty_app
     log = tmp_path / "stderr.log"
     transport = StdioTransport(
         command=sys.executable,
-        args=["-m", "mcp_sap_gui.server", "--client-approves", "save"],
         # As in tests/test_stdio_gate.py: the child must not read the policy
         # file of the PC the suite runs on, nor one a .env file names.
-        env={"APPDATA": str(empty_appdata), "MCP_SAP_GUI_POLICY_FILE": ""},
+        args=server_args(empty_appdata, "--client-approves", "save"),
+        env={"MCP_SAP_GUI_POLICY_FILE": ""},
         log_file=log,
     )
     async with Client(transport, init_timeout=30) as client:

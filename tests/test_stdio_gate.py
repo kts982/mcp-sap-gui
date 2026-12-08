@@ -11,8 +11,10 @@ can catch this class of bug.
 No SAP needed: the gate elicits BEFORE the tool body raises "Not connected",
 so the elicitation prompt (or its absence) is the verdict.
 
-The server is started with ``APPDATA`` set to an empty folder: it would
-otherwise read the per-user policy.json of the PC the suite runs on.
+The server is started through ``tests/stdio_launcher.py`` with an empty
+folder as the user's: it would otherwise read the per-user policy.json of
+the PC the suite runs on. The launcher runs the server module as
+``__main__``, as ``python -m`` does (``test_the_launcher_runs_the_server_as_main``).
 """
 
 import json
@@ -23,12 +25,14 @@ from fastmcp import Client
 from fastmcp.client.elicitation import ElicitResult
 from fastmcp.client.transports import StdioTransport
 
+from tests.stdio_launcher import server_args
+
 
 def _server(appdata, *args, **env):
     return StdioTransport(
-        command=sys.executable, args=["-m", "mcp_sap_gui.server", *args],
+        command=sys.executable, args=server_args(appdata, *args),
         # Empty, so a .env file above the package cannot name a policy file.
-        env={"APPDATA": str(appdata), "MCP_SAP_GUI_POLICY_FILE": "", **env},
+        env={"MCP_SAP_GUI_POLICY_FILE": "", **env},
     )
 
 
@@ -108,3 +112,39 @@ async def test_the_audit_log_of_a_real_server_starts_with_its_settings(empty_app
     assert events[0]["read_only"] is True
     assert events[0]["confirm"] == ["attach"]
     assert events[0]["transport"] == "stdio"
+
+
+def test_the_launcher_runs_the_server_as_main(empty_appdata):
+    """The tests above start the server through tests/stdio_launcher.py. It
+    has to give the state ``python -m mcp_sap_gui.server`` gives, or they
+    would no longer catch the double-module trap: the server's code runs as
+    ``__main__``, and ``mcp_sap_gui.server`` is not imported under its name.
+    """
+    import subprocess
+
+    from tests.stdio_launcher import LAUNCHER
+
+    probe = (
+        "import runpy, sys\n"
+        "sys.argv = [sys.argv[1], sys.argv[2], '--help']\n"
+        "try:\n"
+        "    runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        "except SystemExit as stop:\n"
+        "    print('exit', stop.code)\n"
+        "print('server imported by name:', 'mcp_sap_gui.server' in sys.modules)\n"
+        "from mcp_sap_gui import policy\n"
+        "print('folder:', policy._account_appdata())\n"
+    )
+    through_launcher = subprocess.run(
+        [sys.executable, "-c", probe, LAUNCHER, str(empty_appdata)],
+        capture_output=True, text=True, timeout=60)
+    by_module = subprocess.run(
+        [sys.executable, "-m", "mcp_sap_gui.server", "--help"],
+        capture_output=True, text=True, timeout=60)
+
+    assert through_launcher.returncode == 0, through_launcher.stderr
+    usage, _, state = through_launcher.stdout.rpartition("exit 0\n")
+    # The same program answered --help, under the same name.
+    assert usage == by_module.stdout and "--policy-file" in usage
+    assert state.splitlines() == [
+        "server imported by name: False", f"folder: {empty_appdata}"]

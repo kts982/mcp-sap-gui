@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from typing import Any, Callable, Dict, List, Optional
@@ -225,12 +226,68 @@ class TransactionPolicy:
         )
 
 
+def _account_appdata() -> str:
+    """The roaming AppData folder of the Windows account the server runs as.
+
+    Asked from Windows for the account of this process, not read from the
+    APPDATA variable. A client starts the server with the environment it
+    chooses, and the ``env`` block of a server entry can sit in a project
+    file that an assistant may edit; a folder taken from the variable could
+    be moved to a place where a repository supplies its own "per-user"
+    rules.
+
+    ``CreateEnvironmentBlock`` builds the environment a new logon of the
+    account would get, without the variables of this process. Seen on
+    Windows 11: a child process started with APPDATA and USERPROFILE
+    pointing elsewhere still gets the account's real folder, and it follows
+    a redirected folder, which the profile directory plus its AppData
+    subfolder would not.
+
+    When Windows gives no answer this raises: without the folder the server
+    cannot tell whether a rules file exists, and going on without the file
+    could be looser than the file.
+    """
+    if sys.platform != "win32":
+        # The server runs on Windows only; the test suite runs anywhere.
+        return os.path.join(os.path.expanduser("~"), ".config")
+    try:
+        import win32api
+        import win32profile
+        import win32security
+
+        token = win32security.OpenProcessToken(
+            win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+        try:
+            block = win32profile.CreateEnvironmentBlock(token, False)
+        finally:
+            token.Close()
+        folder = block.get("APPDATA")
+    except Exception as exc:  # noqa: BLE001 - whatever fails, the answer is no
+        raise PolicyError(
+            "Cannot find the user's folder: Windows did not give the AppData "
+            f"folder of the account the server runs as ({exc})"
+        ) from exc
+    if not isinstance(folder, str) or not os.path.isabs(folder):
+        raise PolicyError(
+            "Cannot find the user's folder: Windows named no AppData folder "
+            f"for the account the server runs as (got {folder!r})"
+        )
+    return folder
+
+
+def user_folder() -> str:
+    """The user's own folder for this server's files: mcp-sap-gui in AppData.
+
+    Outside any project workspace, and found from the Windows account
+    (``_account_appdata``), so no variable in a client's server entry moves
+    it.
+    """
+    return os.path.join(_account_appdata(), "mcp-sap-gui")
+
+
 def default_policy_path() -> str:
     """Per-user policy file, outside any project workspace."""
-    base = os.environ.get("APPDATA") or os.path.join(
-        os.path.expanduser("~"), ".config"
-    )
-    return os.path.join(base, "mcp-sap-gui", "policy.json")
+    return os.path.join(user_folder(), "policy.json")
 
 
 def resolve_policy_file(cli_path: Optional[str]) -> Optional[str]:
