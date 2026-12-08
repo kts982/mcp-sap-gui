@@ -35,8 +35,11 @@ except ImportError:
 # server imported after that gets a second policy module, and the fixture
 # below (no_policy_file_of_this_pc) would replace the lookup in the first one
 # only: that server would read the policy file of the PC the suite runs on.
-# Loaded once here, it stays one module.
+# Loaded once here, it stays one module. The same holds for
+# mcp_sap_gui.systems and the fixture no_machine_wide_file_of_this_pc: a
+# server with a second systems module would read the registry of the PC.
 import mcp_sap_gui.policy  # noqa: E402, F401
+import mcp_sap_gui.systems  # noqa: E402, F401
 
 
 @pytest.fixture(autouse=True)

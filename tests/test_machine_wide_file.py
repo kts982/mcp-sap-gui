@@ -30,6 +30,8 @@ import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastmcp import Client
+from fastmcp.client.elicitation import ElicitResult
 
 from mcp_sap_gui import confirmation, server, systems
 from mcp_sap_gui.policy import PolicyError
@@ -49,6 +51,7 @@ from tests.test_save_per_system import (
     REAL_THRESHOLD,
     SAVE_IDS,
     SAVES,
+    YES_BUTTON,
     _confirmations,
     _Ctx,
     _Popups,
@@ -219,12 +222,12 @@ class TestTheRegistryValue:
             f"The registry value {VALUE_SHOWN} (64-bit view) holds {data!r}, "
             "which is not a full path. It has to name the machine-wide "
             "rules file from the drive or the share on, such as "
-            rf"C:\ProgramData\mcp-sap-gui\systems.json. {NO_START}")
+            rf"C:\Program Files\mcp-sap-gui\systems.json. {NO_START}")
 
     @windows_only
     @pytest.mark.parametrize("data", [
-        r"C:\ProgramData\mcp-sap-gui\systems.json",
-        "C:/ProgramData/mcp-sap-gui/systems.json",
+        r"C:\Program Files\mcp-sap-gui\systems.json",
+        "C:/Program Files/mcp-sap-gui/systems.json",
         r"\\fileserver\policies\sap\systems.json",
     ])
     def test_a_drive_or_a_share_is_a_full_path(self, monkeypatch, data):
@@ -789,6 +792,53 @@ class TestTheTools:
         assert [call[0] for call in controller.mock_calls] == [
             "session_system", "execute_transaction"]
 
+    @pytest.mark.parametrize("points,tool,args", [
+        (["transactions"], "sap_execute_transaction", {"tcode": "FB01"}),
+        (["field_writes"], "sap_set_field", {"field_id": OKCD, "value": "/nFB01"}),
+        (["batch_fields"], "sap_set_batch_fields", {"fields": {OKCD: "/nFB01"}}),
+        (["all_writes"], "sap_set_textedit", {"textedit_id": OKCD, "text": "/nFB01"}),
+    ])
+    async def test_at_a_confirmation_point_the_refusal_comes_before_the_question(
+            self, use, points, tool, args):
+        """With the machine-wide file alone: the gate reads the system and
+        refuses what the file blocks, in the words of the tool itself, and
+        nobody is asked about a call that will not run."""
+        from mcp_sap_gui.session_manager import SessionManager
+
+        async def call(active):
+            use(MACHINE_RULES, confirmation_floor=active)
+            controller = _controller(("DEV", "200"))
+            asked = []
+
+            async def handler(message, response_type, params, context):
+                asked.append(message)
+                return ElicitResult(
+                    action="accept", content=response_type(value=True))
+
+            managed = MagicMock(controller=controller)
+            with patch.multiple(
+                    server, _ctrl=MagicMock(return_value=controller),
+                    _com=_Com()), \
+                    patch.object(SessionManager, "get_existing",
+                                 return_value=managed):
+                async with Client(
+                        server.mcp, elicitation_handler=handler) as client:
+                    result = await client.call_tool(
+                        tool, args, raise_on_error=False)
+            return result, asked, controller
+
+        ungated, _, _ = await call([])
+        gated, asked, controller = await call(points)
+
+        text = " ".join(getattr(part, "text", "") for part in gated.content)
+        assert ungated.is_error and gated.is_error and asked == []
+        assert "the machine-wide rules file of this PC" in text
+        assert text == " ".join(
+            getattr(part, "text", "") for part in ungated.content)
+        for method in ("execute_transaction", "set_field", "set_batch_fields",
+                       "set_textedit"):
+            getattr(controller, method).assert_not_called()
+
     @pytest.mark.parametrize("system", [("", ""), None, ("DEV", "")])
     async def test_a_session_without_a_system_starts_nothing(self, use, system):
         use('{"systems": {"PRD": {"transactions": "strict"}}}')
@@ -1071,9 +1121,56 @@ class TestASaveUnderTheMachineWideRule:
         assert ctx.prompts == [] and controller.session.log == []
         assert _confirmations(caplog) == [("save", tool, "denied_by_rule")]
 
-    def test_no_refusal_names_a_launch_option(self):
-        for text in (MACHINE_DENIED, MACHINE_POPUP_DENIED, MACHINE_PERSON_ONLY):
-            assert "--" not in text and "client-approves" not in text
+    def test_no_refusal_names_a_launch_option(self, use):
+        """The texts as the server makes them, for every rule of either
+        file, under the launch approval."""
+        use(MACHINE_SAVE, USER_SAVE, client_approves=["save"])
+        texts = []
+        for system, (mode, _, _) in ENTRIES:
+            rule = server._save_rule(system)
+            assert rule.mode == mode
+            texts += [
+                str(server._save_denied(rule, "sap_send_key")),
+                str(server._save_denied(rule, "sap_handle_popup", popup=True)),
+                server._person_only(rule),
+                server._not_a_person(rule, {}, "sap_send_key")["error"],
+                server._not_a_person(rule, {}, "sap_handle_popup",
+                                     popup=True)["error"],
+            ]
+
+        assert len(texts) == 5 * len(ENTRIES)
+        # "The launch options cannot loosen it" is said of them all; the
+        # one that answers a save is never named.
+        for text in texts:
+            assert "--" not in text and "approves" not in text
+            assert "confirmed_by_launch" not in text
+
+    @pytest.mark.parametrize("tool,call", POPUP_SAVES, ids=POPUP_IDS)
+    def test_ask_user_switches_the_launch_approval_off_for_a_popup_answer(
+            self, use, tools, real_threshold, tool, call):
+        use(MACHINE_SAVE, client_approves=["save"])
+        controller = tools(_Popups("DEV", "200"))
+        _open(controller, SAVE_FIRST)
+
+        result = asyncio.run(call(_Ctx()))
+
+        assert result["status"] == "cancelled"
+        assert "confirmed_by_launch" not in result
+        assert result["error"].endswith(MACHINE_PERSON_ONLY)
+        assert controller.session.log == []
+
+    @pytest.mark.parametrize("tool,call", POPUP_SAVES, ids=POPUP_IDS)
+    def test_where_it_says_ask_the_launch_approval_answers_a_popup(
+            self, use, tools, real_threshold, tool, call):
+        """The control: DEV/100, where the machine-wide entry says ask."""
+        use(MACHINE_SAVE, client_approves=["save"])
+        controller = tools(_Popups("DEV", "100"))
+        _open(controller, SAVE_FIRST)
+
+        result = asyncio.run(call(_Ctx()))
+
+        assert result["confirmed_by_launch"] is True
+        assert controller.session.log == [f"press {YES_BUTTON}"]
 
 
 # ===========================================================================
@@ -1195,7 +1292,8 @@ class TestTheServerStart:
             'sets "attach". This version of the server enforces only '
             '"transactions" and "save" from this file and does not start '
             "with a rule it would not enforce. Remove \"attach\" from the "
-            "file."
+            "file. This is the machine-wide rules file, named by the registry "
+            f"value {VALUE_SHOWN}. {NO_START}"
         ) in capsys.readouterr().err
 
     @pytest.mark.parametrize("content,said", [
@@ -1279,8 +1377,37 @@ class TestTheServerStart:
         source = inspect.getsource(server.main)
         assert "machine" not in " ".join(
             line for line in source.splitlines() if "add_argument" in line)
-        assert "os.environ" not in inspect.getsource(systems.machine_file_path)
-        assert "os.environ" not in inspect.getsource(REAL_MACHINE_VALUES)
+        # No way to the environment in the module that finds and reads the
+        # file, by any spelling.
+        code = "\n".join(
+            line for line in inspect.getsource(systems).splitlines()
+            if not line.lstrip().startswith("#"))
+        for way in ("environ", "getenv", "expandvars", "expanduser"):
+            assert way not in code, way
+
+    def test_no_variable_moves_the_lookup(self, monkeypatch, tmp_path):
+        """What the lookup asks the registry for is the same whatever the
+        environment of the process says."""
+        asked = []
+
+        class _Reg:
+            HKEY_LOCAL_MACHINE = "HKLM"
+            KEY_QUERY_VALUE, KEY_WOW64_64KEY, KEY_WOW64_32KEY = 1, 256, 512
+
+            def OpenKey(self, root, key, reserved, access):  # noqa: N802
+                asked.append((root, key))
+                raise FileNotFoundError
+
+        monkeypatch.setitem(sys.modules, "winreg", _Reg())
+        REAL_MACHINE_VALUES()
+        for name in ("MCP_SAP_GUI_SYSTEMS_FILE", "MCP_SAP_GUI_MACHINE_FILE",
+                     "MCP_SAP_GUI_POLICY_FILE", "ProgramData", "ProgramFiles",
+                     "APPDATA", "SystemRoot"):
+            monkeypatch.setenv(name, str(tmp_path / "decoy.json"))
+        REAL_MACHINE_VALUES()
+
+        assert asked[:2] == asked[2:] == [
+            ("HKLM", r"SOFTWARE\Policies\mcp-sap-gui")] * 2
 
 
 # ===========================================================================
@@ -1316,6 +1443,7 @@ class TestARealServer:
         assert result.returncode == 2
         assert "machine-wide rules: " in result.stderr
         assert 'sets "attach"' in result.stderr
+        assert "An administrator of this PC has to correct it" in result.stderr
 
     async def test_the_running_server_goes_by_the_file(
             self, empty_appdata, tmp_path):

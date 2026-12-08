@@ -38,8 +38,10 @@ user's own folder cannot.
 The machine-wide file is the one a registry value names
 (``MACHINE_VALUE_SHOWN``). Only an administrator can write under
 ``HKEY_LOCAL_MACHINE``, so the value is the administrator's word for where
-the file is; the administrator protects the folder it is in. A value that is
-set and names no readable rules file stops the start.
+the file is; the administrator protects the folder it is in (one that the
+users of the PC cannot write to: under Program Files, not under ProgramData,
+where every user may create folders by default). A value that is set and
+names no readable rules file stops the start.
 
 A file that cannot be read as intended raises PolicyError with the file and
 the line: startup must stop rather than fall back to something looser.
@@ -291,7 +293,7 @@ def machine_file_path() -> Optional[str]:
             raise PolicyError(
                 f"{where} holds {data!r}, which is not a full path. It has "
                 "to name the machine-wide rules file from the drive or the "
-                r"share on, such as C:\ProgramData\mcp-sap-gui\systems.json. "
+                r"share on, such as C:\Program Files\mcp-sap-gui\systems.json. "
                 f"{MACHINE_NO_START}"
             )
         named.append((view, data))
@@ -313,6 +315,18 @@ def machine_file_path() -> Optional[str]:
     return first
 
 
+def about_the_machine_file(message: str) -> str:
+    """*message* about the machine-wide rules file, with the end every such
+    message has: which file it is, why the server does not start and who
+    can correct it. The person who reads it is the user, who cannot."""
+    text = message.rstrip()
+    return (
+        f"{text}{'' if text.endswith('.') else '.'} This is the "
+        "machine-wide rules file, named by the registry value "
+        f"{MACHINE_VALUE_SHOWN}. {MACHINE_NO_START}"
+    )
+
+
 def load_machine_systems_file(
     normalize_code: Callable[[str], str],
 ) -> Optional[SystemsFile]:
@@ -328,12 +342,7 @@ def load_machine_systems_file(
     try:
         return load_systems_file(path, normalize_code, kind=MACHINE)
     except PolicyError as exc:
-        text = str(exc).rstrip()
-        raise PolicyError(
-            f"{text}{'' if text.endswith('.') else '.'} This is the "
-            "machine-wide rules file, named by the registry value "
-            f"{MACHINE_VALUE_SHOWN}. {MACHINE_NO_START}"
-        ) from exc
+        raise PolicyError(about_the_machine_file(str(exc))) from exc
 
 
 def load_systems_file(

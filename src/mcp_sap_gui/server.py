@@ -121,6 +121,7 @@ from .systems import (
     USER_FILE_NAME,
     RuleInForce,
     SystemsFile,
+    about_the_machine_file,
     load_machine_systems_file,
     load_user_systems_file,
 )
@@ -3932,7 +3933,12 @@ def machine_rules_at_start() -> Optional[SystemsFile]:
     """
     rules = load_machine_systems_file(_normalize_transaction_code)
     if rules is not None:
-        _refuse_unenforced_keys(rules)
+        try:
+            _refuse_unenforced_keys(rules)
+        except PolicyError as exc:
+            # As every message about that file ends: the user who reads it
+            # cannot remove the key.
+            raise PolicyError(about_the_machine_file(str(exc))) from exc
     return rules
 
 

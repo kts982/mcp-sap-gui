@@ -67,8 +67,11 @@ An administrator can put a second rules file in force for everyone who runs the 
 One registry value names the file. It is a plain text value (`REG_SZ`) with the full path:
 
 ```powershell
+# In a PowerShell that runs as administrator
+New-Item -ItemType Directory -Path "C:\Program Files\mcp-sap-gui" -Force
+Copy-Item .\systems.json "C:\Program Files\mcp-sap-gui\systems.json"
 New-Item -Path "HKLM:\SOFTWARE\Policies\mcp-sap-gui" -Force
-New-ItemProperty -Path "HKLM:\SOFTWARE\Policies\mcp-sap-gui" -Name SystemsFile -PropertyType String -Value "C:\ProgramData\mcp-sap-gui\systems.json"
+New-ItemProperty -Path "HKLM:\SOFTWARE\Policies\mcp-sap-gui" -Name SystemsFile -PropertyType String -Value "C:\Program Files\mcp-sap-gui\systems.json"
 ```
 
 A rollout where every save is refused and two groups of transactions do not start, on any system:
@@ -81,8 +84,9 @@ A rollout where every save is refused and two groups of transactions do not star
 - **What `transactions` means here.** The entry is this layer's own limit, and the other layers still decide inside it. `"preset": "open"` with a `block` list blocks those codes and nothing else. An entry without a preset starts from `default`, as in every policy file, and then this layer blocks `SE38` and the rest of that list for every user, also for one who runs `abap-dev`. An entry that sets `transactions` blocks the session commands (`/nex`, `/nend`, `/i`) too, `open` included, until its `allow` list names them.
 - **Every value on every entry.** `open` and an `allow` entry made of wildcards only need no entry with system and client here, because nothing in this file can loosen.
 - **`--client-approves save`** counts only where the result is `ask`. `"default": {"save": "ask-user"}` in this file switches it off on that PC: no program answers a save there.
-- **What stops the server.** The value is set and its file is missing, cannot be read or is not a rules file. The value is no plain text (`REG_EXPAND_SZ` is refused too: its variables come from the environment, which the program that starts the server sets) or no full path. The 64-bit and the 32-bit view of the registry name different files; Windows keeps this key as one for both, so that is not expected. The message names the value or the file and the line. The server never goes on without rules that an administrator put in force.
-- **Protect the file.** Only an administrator can write the registry value, and the value is the administrator's word for where the file is. The file is as safe as its folder: check with `icacls` that the users of the PC cannot write to the file or its folder. The server does not check that. A rule in a file its user can edit holds nothing.
+- **What stops the server.** The value is set and its file is missing, cannot be read or is not a rules file. The value itself cannot be read. The value is no plain text (`REG_EXPAND_SZ` is refused too: its variables come from the environment, which the program that starts the server sets) or no full path; an empty value is no path, so delete the value to take the file out of force, do not clear it. The 64-bit and the 32-bit view of the registry name different files; Windows keeps this key as one for both, so that is not expected. The message names the value or the file and the line, and says that an administrator has to correct it. Started by its own command, the server never goes on without rules that an administrator put in force.
+- **Protect the file.** Only an administrator can write the registry value, and the value is the administrator's word for where the file is. The file is as safe as its folder. A folder under `C:\Program Files` is read by every user and written by administrators only. `C:\ProgramData` is no such place: by default every user may create folders and files in it, so a user can make the folder before you do, and then owns it. Use a local disk, not a mapped drive letter, which a user can point somewhere else. Check with `icacls` that the users of the PC cannot write to the file or its folder. The server does not check that. A rule in a file its user can edit holds nothing.
+- **What it binds.** This server, as it is installed. It does not bind the user: someone who can run other programs on the PC can start a changed copy of the server, or drive SAP GUI without it. What a user must not do in SAP is a matter of SAP authorizations and of the scripting settings of the SAP system ([For Basis and security teams](#for-basis-and-security-teams)).
 - **What a refusal says.** That the machine-wide rules file blocked, with the entry, and that only an administrator can change it. It does not say where the file is: the path is in the server's start log and in the audit log.
 - **Not yet enforced.** `attach`, as in `systems.json`: a file that sets it stops the server.
 
