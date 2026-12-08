@@ -189,8 +189,9 @@ when the response has `empty_rows_from` (GuiTableControl: the data ends there).
 
 For a **GuiTableControl** page differently: one call returns at most the visible
 rows, so pass the previous response's `next_start_row` as `start_row` and stop when
-`has_more` is false. `first_visible_row` is where each page really started, and
-`start_row_note` says why when it is not the row asked for.
+`has_more` is false. Each page starts at the row asked for; `first_visible_row` is
+the row on top of the screen, which is above it on the last page. A page that
+could not start there has no rows, and `start_row_note` says why.
 
 ## Step 4 — Verify completeness
 Compare the total rows read against `total_rows` from step 1 (GuiTableControl: \
