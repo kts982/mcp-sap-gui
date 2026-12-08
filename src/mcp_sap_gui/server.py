@@ -1059,22 +1059,28 @@ def _save_denied(rule: _SaveRule, tool: str, *, popup: bool = False) -> ValueErr
     """The refusal of a save on a system whose rule says deny.
 
     It is a refusal by rule, not a person's no, so it is an error like a
-    blocked transaction and has its own audit line. Nobody is asked.
+    blocked transaction and has its own audit line. The save question is
+    not asked.
+
+    The text says what the rule is and no more: the server refuses the
+    saves it recognises (the key, the Save button, a popup answer), so it
+    does not say that nothing can be saved there. It tells the assistant
+    to leave every save on that system to the user.
     """
     log_confirmation_event(SAVE_POINT, tool, "denied_by_rule")
     if popup:
-        start = ("Popup button not pressed: this press may save, and the "
-                 f"server saves nothing on {rule.system}")
+        start = ("Popup button not pressed: this press may save, and a "
+                 f"save is refused on {rule.system}")
         end = (". Nothing was pressed. Only the user can change this, in "
                "that file, with a restart of the server." + _NOT_FROM_INSIDE
-               + " The popup is on the screen: the user can answer it in "
-               "SAP GUI.")
+               + f" The popup is on the screen: leave every save on "
+               f"{rule.system} to the user, who can answer it in SAP GUI.")
     else:
-        start = f"Save not sent: the server saves nothing on {rule.system}"
+        start = f"Save not sent: a save is refused on {rule.system}"
         end = (". Nothing was sent. Only the user can change this, in that "
                "file, with a restart of the server." + _NOT_FROM_INSIDE
-               + " The entries are on the screen: the user can press Save "
-               "in SAP GUI.")
+               + f" The entries are on the screen: leave every save on "
+               f"{rule.system} to the user, who can press Save in SAP GUI.")
     return ValueError(f"{start} ({_set_by(rule)}){end}")
 
 
@@ -1091,7 +1097,12 @@ def _not_a_person(rule: _SaveRule, subject: dict, tool: str, *,
                   popup: bool = False) -> dict:
     """The refusal when a yes that is not a person's reaches a save on a
     system whose rule says ask-user. ask_user has logged the yes as
-    accepted, so the refusal gets its own audit line."""
+    accepted, so the refusal gets its own audit line.
+
+    A second line of defence: where the rule says ask-user the question is
+    asked without the launch points (_elicit_save), so ask_user itself
+    refuses a yes that came too fast for a person and logs it as declined.
+    Nothing reaches this refusal unless that changes."""
     log_confirmation_event(SAVE_POINT, tool, "not_a_person")
     return {
         "status": "cancelled",
@@ -1107,9 +1118,10 @@ def _not_a_person(rule: _SaveRule, subject: dict, tool: str, *,
 
 
 def _system_of_target(target) -> Optional[tuple]:
-    """System ID and client of a save target (``save_target``), as
-    ``session_system`` gives them: without a user there is no client. A
-    logon screen reports one that the logon does not lead to."""
+    """System ID and client of a save target (``save_target``), by the
+    rule of ``session_system``: without a user there is no client. A logon
+    screen reports one that the logon does not lead to. The target holds
+    every value as text, and nothing where SAP gave none."""
     if not isinstance(target, dict):
         return None
     return (target.get("system"),
@@ -1572,11 +1584,12 @@ async def _elicit_save(ctx: Context, message: str,
                        shown: object = None,
                        title: str = "Yes, save",
                        remedy: str = REMEDY_SAVE,
-                       rule: _SaveRule = _SaveRule()) -> tuple[str, str] | Ask | str:
+                       *, rule: _SaveRule) -> tuple[str, str] | Ask | str:
     """Ask the user to confirm a save. *title* labels the yes box, and
     *remedy* says what the user can do when no person saw the question.
     *rule* is the rule for a save on the system of the session: only where
-    it says ``ask`` can the launch option answer.
+    it says ``ask`` can the launch option answer. It has no default: a
+    caller that forgot it would ask as if no rule stood.
 
     Returns who approved (``user``, or ``launch`` under
     ``--client-approves save``) if the save may go ahead, an ``Ask`` to
@@ -1623,7 +1636,7 @@ def _where(target: object) -> str:
 async def _confirm_save(ctx: Context, what: str, target: object = None, *,
                         tool: str = "sap_send_key",
                         subject: dict | None = None,
-                        rule: _SaveRule = _SaveRule()) -> dict | Ask | str:
+                        rule: _SaveRule) -> dict | Ask | str:
     """Ask the user before a save; *what* says what is about to be sent and
     *target* (``save_target``) where.
 
@@ -1726,8 +1739,8 @@ async def _gated_save(ctx: Context, c, *, tool: str, what: str,
 
     With rules per system the rule is looked up by the system and client of
     that same read, so the save can only reach the system whose rule was
-    applied: where it says ``deny`` nobody is asked and nothing is sent,
-    where it says ``ask-user`` only a person's yes sends it.
+    applied: where it says ``deny`` the save question is not asked and
+    nothing is sent, where it says ``ask-user`` only a person's yes sends it.
     """
     target = await _com(c.save_target)
     rule = _save_rule(_system_of_target(target))
@@ -1772,9 +1785,16 @@ def _popup_shown(plan: dict) -> dict:
 
 async def _confirm_popup_save(ctx: Context, plan: dict,
                               tool: str = "sap_handle_popup",
-                              rule: _SaveRule = _SaveRule()) -> dict | Ask | str:
+                              *, rule: _SaveRule,
+                              system=None) -> dict | Ask | str:
     """The Save key's confirmation, for a press on a save-shaped popup or
     an answer to a popup question the tool cannot read.
+
+    *rule* is the rule for a save on *system*, the system read with the
+    popup (None where no rule depends on the system). On MCP 2026-07-28
+    the answer round reads both again and looks the rule up anew: the yes
+    was given for the system of the question round, so it counts only if
+    the session still reports that one.
 
     Returns who approved (``user`` or ``launch``) if the press may go
     ahead, an ``Ask`` to return on MCP 2026-07-28, else the popup read with
@@ -1800,8 +1820,11 @@ async def _confirm_popup_save(ctx: Context, plan: dict,
             + ", which may save changes to the database. "
             "Do you want to proceed?"
         )
+    shown = _popup_shown(plan)
+    if config.save_by_system:
+        shown["system"] = system
     # The box names the button: "Yes, save" would be wrong for No.
-    declined = await _elicit_save(ctx, message, tool, shown=_popup_shown(plan),
+    declined = await _elicit_save(ctx, message, tool, shown=shown,
                                   title=f"Yes, press '{label[:40]}'",
                                   remedy=REMEDY_POPUP, rule=rule)
     if isinstance(declined, (str, Ask)):
@@ -2340,7 +2363,8 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
     rule = _save_rule(system)
     if rule.mode == SAVE_DENY:
         raise _save_denied(rule, "sap_press_button", popup=True)
-    approved = await _confirm_popup_save(ctx, plan, "sap_press_button", rule)
+    approved = await _confirm_popup_save(ctx, plan, "sap_press_button",
+                                         rule=rule, system=system)
     if isinstance(approved, Ask):
         return approved.result
     if approved not in APPROVERS:  # only a known approver presses
@@ -2354,13 +2378,16 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
     def recheck_and_press():
         moved = _system_moved(c, system)
         if moved is not None:
-            return {"button_id": button_id, "error": moved}
+            return {"button_id": button_id, "error": moved}, True
         changed = c.popup_changed(plan["popup"])
         if changed is not None:
-            return {"button_id": button_id, "error": changed}
-        return c.press_button(button_id)
+            return {"button_id": button_id, "error": changed}, False
+        return c.press_button(button_id), False
 
-    result = await _com(recheck_and_press)
+    result, moved = await _com(recheck_and_press)
+    if moved:
+        # The yes is in the audit log as accepted: say what became of it.
+        log_confirmation_event(SAVE_POINT, "sap_press_button", "changed")
     if "error" not in result:
         result[confirmed_key(approved)] = True
     return result
@@ -2941,7 +2968,7 @@ async def sap_handle_popup(
     rule = _save_rule(system)
     if rule.mode == SAVE_DENY:
         raise _save_denied(rule, "sap_handle_popup", popup=True)
-    approved = await _confirm_popup_save(ctx, plan, rule=rule)
+    approved = await _confirm_popup_save(ctx, plan, rule=rule, system=system)
     if isinstance(approved, Ask):
         return approved.result
     button = {"button": (plan.get("button") or {}).get("text")}
@@ -2957,10 +2984,13 @@ async def sap_handle_popup(
             popup = plan["popup"]
             popup["action"] = "error"
             popup["error"] = moved
-            return popup
-        return c.apply_popup_plan(plan, recheck=True)
+            return popup, True
+        return c.apply_popup_plan(plan, recheck=True), False
 
-    result = await _com(recheck_and_apply)
+    result, moved = await _com(recheck_and_apply)
+    if moved:
+        # The yes is in the audit log as accepted: say what became of it.
+        log_confirmation_event(SAVE_POINT, "sap_handle_popup", "changed")
     if result.get("action") != "error":
         result[confirmed_key(approved)] = True
     return result

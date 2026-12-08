@@ -2,8 +2,8 @@
 
 From the accepted format:
 
-- ``deny``: the server saves nothing on that system. F11, the Save button
-  and a popup answer that may save are refused, and nobody is asked.
+- ``deny``: a save is refused on that system: F11, the Save button and a
+  popup answer that may save. The save question is not asked.
 - ``ask-user``: asked, and only a person's yes counts. The launch option
   that lets the launching program answer a save does not answer there.
 - ``ask``: as without rules per system.
@@ -30,9 +30,12 @@ from unittest.mock import MagicMock
 import pytest
 from fastmcp import Client
 from fastmcp.client.elicitation import ElicitResult
+from mcp_types import ElicitResult as WireElicitResult
+from mcp_types import InputRequiredResult
 
 from mcp_sap_gui import confirmation, server
 from mcp_sap_gui.systems import USER, parse_systems_file
+from tests.conftest import MCP_TEST_ERA
 from tests.test_popup_save_gate import (
     CONTINUE,
     SAVE_BUTTON,
@@ -75,20 +78,21 @@ YES_BUTTON = "wnd[1]/usr/btnSPOP-OPTION1"
 REAL_THRESHOLD = 250.0
 
 DENIED = (
-    'Save not sent: the server saves nothing on PRD/100 (rules per system: '
+    'Save not sent: a save is refused on PRD/100 (rules per system: '
     '"save": "deny" in the entry "PRD" of systems.json). Nothing was sent. '
     "Only the user can change this, in that file, with a restart of the "
     "server. It cannot be changed from inside the session - tell the user "
     "instead of looking for another way in. The entries are on the screen: "
-    "the user can press Save in SAP GUI."
+    "leave every save on PRD/100 to the user, who can press Save in SAP GUI."
 )
 POPUP_DENIED = (
-    "Popup button not pressed: this press may save, and the server saves "
-    'nothing on PRD/100 (rules per system: "save": "deny" in the entry "PRD" '
-    "of systems.json). Nothing was pressed. Only the user can change this, "
-    "in that file, with a restart of the server. It cannot be changed from "
+    "Popup button not pressed: this press may save, and a save is refused "
+    'on PRD/100 (rules per system: "save": "deny" in the entry "PRD" of '
+    "systems.json). Nothing was pressed. Only the user can change this, in "
+    "that file, with a restart of the server. It cannot be changed from "
     "inside the session - tell the user instead of looking for another way "
-    "in. The popup is on the screen: the user can answer it in SAP GUI."
+    "in. The popup is on the screen: leave every save on PRD/100 to the "
+    "user, who can answer it in SAP GUI."
 )
 PERSON_ONLY = (
     " On PRD/200 only a person's yes counts for a save (rules per system: "
@@ -310,6 +314,28 @@ class TestDeny:
         for text in (DENIED, POPUP_DENIED, PERSON_ONLY):
             assert "--" not in text and "approves" not in text
 
+    def test_the_refusal_does_not_say_that_nothing_can_be_saved(self):
+        """The server refuses the saves it recognises. A menu entry or a
+        button of the application that saves is not among them, so the
+        text states the rule and no guarantee."""
+        for text in (DENIED, POPUP_DENIED):
+            assert "saves nothing" not in text
+            assert "leave every save on PRD/100 to the user" in text
+
+    def test_the_save_button_of_a_popup_is_refused_too(self, use, tools):
+        """The Save button of a window that is not the main one."""
+        use()
+        controller = tools(_save_controller("PRD", "100"))
+        controller.save_target.return_value = {
+            **_target("PRD", "100"), "active_window": "wnd[1]"}
+        ctx = _Ctx()
+
+        with pytest.raises(ValueError) as refused:
+            asyncio.run(server.sap_press_button("wnd[1]/tbar[0]/btn[11]", ctx))
+
+        assert str(refused.value) == DENIED
+        assert ctx.prompts == [] and not _sent(controller)
+
     async def test_through_a_client_it_is_an_error(self, use, tools):
         use()
         controller = tools(_save_controller("PRD", "100"))
@@ -525,9 +551,20 @@ class TestAskUser:
         for system in (("DEV", "100"), ("PRD", "200")):
             asyncio.run(server._elicit_save(
                 _Ctx(), "message", rule=server._save_rule(system)))
-        asyncio.run(server._elicit_save(_Ctx(), "message"))  # no rule given
 
-        assert seen == [("save",), (), ("save",)]
+        assert seen == [("save",), ()]
+
+    def test_no_save_question_is_asked_without_a_rule(self, use):
+        """The rule has no default: a caller that forgot it would ask as
+        if no rule stood, and let the launch option answer."""
+        use(client_approves=["save"])
+        plan = {"popup": {"window_id": "wnd[1]"}, "button": {"text": "Yes"}}
+
+        for call in (lambda: server._elicit_save(_Ctx(), "message"),
+                     lambda: server._confirm_save(_Ctx(), "F11"),
+                     lambda: server._confirm_popup_save(_Ctx(), plan)):
+            with pytest.raises(TypeError, match="rule"):
+                asyncio.run(call())
 
 
 # ===========================================================================
@@ -596,6 +633,49 @@ class TestWithoutASystem:
 
         assert not _sent(controller)
 
+    @pytest.mark.parametrize("system,client,user", [
+        ("PRD", "100", "TESTUSER"),
+        ("PRD", "000", ""),      # a logon screen
+        ("PRD", "000", None),    # a user SAP gives as no value
+        ("PRD", None, "TESTUSER"),
+        (None, None, None),
+    ])
+    def test_the_two_reads_of_the_system_agree(
+            self, use, system, client, user):
+        """A save takes the system from the read the question shows, a
+        popup answer from the session. Both follow one rule: without a
+        user there is no client, and no value is no value. So both find
+        the same rule, or both find none to look up."""
+        use()
+        controller = _Popups(system, client, user)
+        controller.session.add("wnd[0]", text="SAP")
+        controller.session.ActiveWindow = SimpleNamespace(
+            Id="/app/con[0]/ses[0]/wnd[0]")
+
+        def rule(read):
+            try:
+                return server._save_rule(read)
+            except ValueError:
+                return "refused"
+
+        by_target = rule(server._system_of_target(controller.save_target()))
+        by_session = rule(controller.session_system())
+
+        assert by_target == by_session
+        assert (by_target == "refused") == (not (system and client and user))
+
+    def test_a_user_that_is_no_value_is_no_user(self, use):
+        """With "PRD/000": ask and "PRD": deny, a session whose user reads
+        as None must not be looked up as PRD/000."""
+        use('{"systems": {"PRD/000": {"save": "ask"}, "PRD": {"save": "deny"}}}')
+        controller = _Popups("PRD", "000", None)
+        controller.session.add("wnd[0]", text="SAP")
+        controller.session.ActiveWindow = SimpleNamespace(
+            Id="/app/con[0]/ses[0]/wnd[0]")
+
+        with pytest.raises(ValueError, match=NO_SYSTEM):
+            server._save_rule(server._system_of_target(controller.save_target()))
+
     def test_without_rules_such_a_session_is_asked_about_as_before(
             self, use, tools):
         use(None)
@@ -647,7 +727,7 @@ class TestTheSystemOfTheSave:
         ]
 
         first = asyncio.run(server.sap_send_key("F11", _Ctx()))
-        with pytest.raises(ValueError, match="saves nothing on PRD/100"):
+        with pytest.raises(ValueError, match="a save is refused on PRD/100"):
             asyncio.run(server.sap_send_key("F11", _Ctx()))
 
         assert first["confirmed_by_user"] is True
@@ -717,7 +797,7 @@ class TestAPopupAnswer:
         controller = tools(_Popups("PRD", "100"))
         _open(controller, SAVE_FIRST)
 
-        with pytest.raises(ValueError, match="saves nothing on PRD/100"):
+        with pytest.raises(ValueError, match="a save is refused on PRD/100"):
             asyncio.run(call(_Ctx()))
 
         assert controller.session.log == []
@@ -821,12 +901,14 @@ class TestAPopupAnswer:
         ("PRD", "200", ""),           # logged off
     ])
     def test_a_session_that_moved_while_the_question_was_open(
-            self, use, tools, tool, call, now):
+            self, use, tools, caplog, tool, call, now):
         """The rule was looked up for PRD/200. The press must not go to a
-        session that reports anything else by then."""
+        session that reports anything else by then. The yes is in the
+        audit log as accepted, so a line says what became of it."""
         use()
         controller = tools(_Popups("PRD", "200"))
         _open(controller, SAVE_FIRST)
+        caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
 
         def move():
             info = controller.session.Info
@@ -837,6 +919,8 @@ class TestAPopupAnswer:
         assert "another SAP system now" in result["error"]
         assert "confirmed_by_user" not in result
         assert controller.session.log == []
+        assert _confirmations(caplog) == [
+            ("save", tool, "accepted"), ("save", tool, "changed")]
 
     @pytest.mark.parametrize("tool,call", POPUP_SAVES, ids=POPUP_IDS)
     def test_a_session_without_a_system(self, use, tools, tool, call):
@@ -875,3 +959,257 @@ class TestAPopupAnswer:
         assert result["confirmed_by_user"] is True
         assert controller.system_reads == 0
         assert len(ctx.prompts) == 1 and controller.session.log == PRESSED
+
+
+# ===========================================================================
+# Through a client, and in the two rounds of MCP 2026-07-28
+# ===========================================================================
+#
+# On MCP 2026-07-28 the tool body runs twice: once to ask, and again when
+# the answer arrives. Each round reads the screen, the popup and the system
+# anew, so the answer round must hold what it finds against what the
+# question was asked about. The tests above call the tools with a context
+# that answers inside the call; these go through the real client.
+
+modern_only = pytest.mark.skipif(
+    MCP_TEST_ERA == "legacy", reason="MCP 2026-07-28 only")
+WIRE_YES = WireElicitResult(action="accept", content={"value": True})
+
+POPUP_CALLS = [
+    ("sap_handle_popup", {"action": "confirm"}),
+    ("sap_handle_popup", {"action": "press", "button_text": "Yes"}),
+    ("sap_press_button", {"button_id": YES_BUTTON}),
+]
+SAVE_CALLS = [
+    ("sap_send_key", {"key": "F11"}),
+    ("sap_send_key", {"key": "Save"}),
+    ("sap_press_button", {"button_id": SAVE_BUTTON}),
+]
+
+
+async def _accept(message, response_type, params, context):
+    return ElicitResult(action="accept", content=response_type(value=True))
+
+
+async def _rounds(session, tool, args, between=lambda: None):
+    """Ask, run *between* (SAP changes), answer yes; both results."""
+    first = await session.call_tool(tool, args, allow_input_required=True)
+    assert isinstance(first, InputRequiredResult), first
+    [gate] = list(first.input_requests)
+    between()
+    second = await session.call_tool(
+        tool, args, input_responses={gate: WIRE_YES},
+        request_state=first.request_state, allow_input_required=True)
+    return first, second
+
+
+def _popup_open(controller, reads=3):
+    """The save question on a popup, for *reads* reads of it: one for each
+    round and one before the press."""
+    for _ in range(reads):
+        _open(controller, SAVE_FIRST)
+    return controller
+
+
+def _text(result) -> str:
+    return " ".join(getattr(part, "text", "") for part in result.content)
+
+
+class TestThroughAClient:
+    """In the era the run is in: what a rule refuses, a client gets as an
+    error, and no question reaches it."""
+
+    @pytest.mark.parametrize("tool,args", POPUP_CALLS, ids=POPUP_IDS)
+    async def test_deny_on_a_popup_answer(self, use, tools, tool, args):
+        use()
+        controller = tools(_popup_open(_Popups("PRD", "100")))
+        asked = []
+
+        async def handler(message, response_type, params, context):
+            asked.append(message)
+            return ElicitResult(action="accept", content=response_type(value=True))
+
+        async with Client(server.mcp, elicitation_handler=handler) as client:
+            result = await client.call_tool(tool, args, raise_on_error=False)
+
+        assert result.is_error and POPUP_DENIED in _text(result)
+        assert asked == [] and controller.session.log == []
+
+    @pytest.mark.parametrize("tool,args", SAVE_CALLS, ids=SAVE_IDS)
+    async def test_deny_on_a_save(self, use, tools, tool, args):
+        use()
+        controller = tools(_save_controller("PRD", "100"))
+        asked = []
+
+        async def handler(message, response_type, params, context):
+            asked.append(message)
+            return ElicitResult(action="accept", content=response_type(value=True))
+
+        async with Client(server.mcp, elicitation_handler=handler) as client:
+            result = await client.call_tool(tool, args, raise_on_error=False)
+
+        assert result.is_error and DENIED in _text(result)
+        assert asked == [] and not _sent(controller)
+
+    @pytest.mark.parametrize("tool,args", SAVE_CALLS[:1] + SAVE_CALLS[2:],
+                             ids=["F11", "the Save button"])
+    async def test_a_point_that_covers_every_write_asks_before_the_rule_is_read(
+            self, use, tools, tool, args):
+        """The question of all_writes is about the call and comes before
+        the server looks at the screen, as for every write. The save
+        question is not asked, and nothing is sent whatever the answer."""
+        use(confirmation_floor=["all_writes"])
+        controller = tools(_save_controller("PRD", "100"))
+        asked = []
+
+        async def handler(message, response_type, params, context):
+            asked.append(message)
+            return ElicitResult(action="accept", content=response_type(value=True))
+
+        async with Client(server.mcp, elicitation_handler=handler) as client:
+            result = await client.call_tool(tool, args, raise_on_error=False)
+
+        assert result.is_error and DENIED in _text(result)
+        assert not _sent(controller)
+        assert len(asked) == 1 and "all_writes" in asked[0]
+
+
+@modern_only
+class TestTheTwoRounds:
+    @pytest.mark.parametrize("tool,args", POPUP_CALLS + SAVE_CALLS,
+                             ids=POPUP_IDS + SAVE_IDS)
+    async def test_ask_user_the_launch_approval_does_not_answer(
+            self, use, tools, real_threshold, tool, args):
+        """A yes that comes at once, under the launch option, on a system
+        whose rule says ask-user: in the rounds as in one call."""
+        use(client_approves=["save"])
+        popup = tool == "sap_handle_popup" or args.get("button_id") == YES_BUTTON
+        controller = tools(_popup_open(_Popups("PRD", "200")) if popup
+                           else _save_controller("PRD", "200"))
+
+        async with Client(server.mcp, elicitation_handler=_accept) as client:
+            _, done = await _rounds(client.session, tool, args)
+
+        result = done.structured_content
+        assert result["status"] == "cancelled"
+        assert "confirmed_by_launch" not in result
+        assert "confirmed_by_user" not in result
+        assert result["error"].endswith(PERSON_ONLY)
+        assert controller.session.log == [] if popup else not _sent(controller)
+
+    @pytest.mark.parametrize("tool,args", POPUP_CALLS + SAVE_CALLS,
+                             ids=POPUP_IDS + SAVE_IDS)
+    async def test_ask_the_launch_approval_answers(
+            self, use, tools, real_threshold, tool, args):
+        """The control: on DEV/100 the same answer goes through."""
+        use(client_approves=["save"])
+        popup = tool == "sap_handle_popup" or args.get("button_id") == YES_BUTTON
+        controller = tools(_popup_open(_Popups("DEV", "100")) if popup
+                           else _save_controller("DEV", "100"))
+
+        async with Client(server.mcp, elicitation_handler=_accept) as client:
+            _, done = await _rounds(client.session, tool, args)
+
+        assert done.structured_content["confirmed_by_launch"] is True
+        assert controller.session.log == PRESSED if popup else _sent(controller)
+
+    @pytest.mark.parametrize("tool,args", POPUP_CALLS, ids=POPUP_IDS)
+    @pytest.mark.parametrize("text,now", [
+        (RULES, ("PRD", "200", "TESTUSER")),       # to one that says ask-user
+        (RULES, ("DEV", "200", "TESTUSER")),       # another client, by default
+        (NO_DEFAULT, ("QAS", "100", "TESTUSER")),  # to one that says ask too
+    ], ids=["to ask-user", "another client", "to ask"])
+    async def test_a_yes_counts_for_the_system_it_was_given_on(
+            self, use, tools, real_threshold, frozen_clock, caplog,
+            tool, args, text, now):
+        """Asked on DEV/100. When the yes arrives, two seconds later, the
+        session reports another system, with the same popup open. The
+        answer round looks the rule up for that system, and under it a
+        person's yes would press: but the yes was not given for it."""
+        use(text)
+        controller = tools(_popup_open(_Popups("DEV", "100")))
+        caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
+
+        def move():
+            info = controller.session.Info
+            info.SystemName, info.Client, info.User = now
+            frozen_clock.advance(2.0)
+
+        async with Client(server.mcp, elicitation_handler=_accept) as client:
+            _, done = await _rounds(client.session, tool, args, between=move)
+
+        result = done.structured_content
+        assert (result["status"], result["action"]) == ("cancelled", "changed")
+        assert "confirmed_by_user" not in result
+        assert controller.session.log == []
+        assert _confirmations(caplog) == [("save", tool, "changed")]
+
+    @pytest.mark.parametrize("tool,args", POPUP_CALLS, ids=POPUP_IDS)
+    @pytest.mark.parametrize("now,said", [
+        (("PRD", "100", "TESTUSER"), POPUP_DENIED),   # to one that says deny
+        (("DEV", "100", ""), NO_SYSTEM),              # logged off
+    ], ids=["to deny", "logged off"])
+    async def test_and_the_rule_of_the_answer_round_is_applied_first(
+            self, use, tools, real_threshold, frozen_clock, tool, args, now, said):
+        use()
+        controller = tools(_popup_open(_Popups("DEV", "100")))
+
+        def move():
+            info = controller.session.Info
+            info.SystemName, info.Client, info.User = now
+            frozen_clock.advance(2.0)
+
+        async with Client(server.mcp, elicitation_handler=_accept) as client:
+            _, done = await _rounds(client.session, tool, args, between=move)
+
+        assert done.is_error and said in _text(done)
+        assert controller.session.log == []
+
+    @pytest.mark.parametrize("tool,args", POPUP_CALLS, ids=POPUP_IDS)
+    async def test_on_the_same_system_a_persons_yes_presses(
+            self, use, tools, real_threshold, frozen_clock, tool, args):
+        """The control: nothing moved, so the answer counts."""
+        use()
+        controller = tools(_popup_open(_Popups("PRD", "200")))
+
+        async with Client(server.mcp, elicitation_handler=_accept) as client:
+            _, done = await _rounds(client.session, tool, args,
+                                    between=lambda: frozen_clock.advance(2.0))
+
+        assert done.structured_content["confirmed_by_user"] is True
+        assert controller.session.log == PRESSED
+
+    @pytest.mark.parametrize("tool,args", SAVE_CALLS, ids=SAVE_IDS)
+    async def test_a_save_asked_on_one_system_is_not_sent_on_another(
+            self, use, tools, real_threshold, frozen_clock, tool, args):
+        use()
+        controller = tools(_save_controller("DEV", "100"))
+
+        def move():
+            controller.save_target.return_value = _target("PRD", "200")
+            frozen_clock.advance(2.0)
+
+        async with Client(server.mcp, elicitation_handler=_accept) as client:
+            _, done = await _rounds(client.session, tool, args, between=move)
+
+        result = done.structured_content
+        assert (result["status"], result["action"]) == ("cancelled", "changed")
+        assert not _sent(controller)
+
+    @pytest.mark.parametrize("text", [None, '{"default": {"save": "ask"}}'])
+    @pytest.mark.parametrize("tool,args", POPUP_CALLS, ids=POPUP_IDS)
+    async def test_without_such_a_rule_the_system_is_not_read(
+            self, use, tools, real_threshold, frozen_clock, text, tool, args):
+        use(text)
+        controller = tools(_popup_open(_Popups("PRD", "100")))
+
+        def move():
+            controller.session.Info.SystemName = "QAS"
+            frozen_clock.advance(2.0)
+
+        async with Client(server.mcp, elicitation_handler=_accept) as client:
+            _, done = await _rounds(client.session, tool, args, between=move)
+
+        assert done.structured_content["confirmed_by_user"] is True
+        assert controller.system_reads == 0
+        assert controller.session.log == PRESSED

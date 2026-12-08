@@ -1623,10 +1623,13 @@ class SAPGUIControllerBase:
         session = self._session
 
         def read(get):
+            # A value SAP gives as None is no value. As text it would read
+            # as one: a user "None" on a session that has none.
             try:
-                return str(get())
+                value = get()
             except Exception:
                 return ""
+            return "" if value is None else str(value)
 
         window = "wnd[0]"
         try:

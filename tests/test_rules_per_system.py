@@ -1318,9 +1318,14 @@ class TestTheServerStart:
         assert "sets save: default ask-user, PRD deny, DEV/100 ask" in said
         assert "--client-approves" not in said
 
+    @pytest.mark.parametrize("rules", [
+        {"systems": {"PRD": {"save": "deny"}}},
+        {"systems": {"PRD": {"save": "ask-user"}}},
+        {"default": {"save": "ask-user"}},
+    ], ids=["deny", "ask-user", "ask-user by default"])
     def test_the_launch_approval_beside_such_rules_is_said_at_the_start(
-            self, user_appdata, monkeypatch, tmp_path, caplog):
-        _write_rules(user_appdata, {"systems": {"PRD": {"save": "deny"}}})
+            self, user_appdata, monkeypatch, tmp_path, caplog, rules):
+        _write_rules(user_appdata, rules)
 
         with caplog.at_level("INFO", logger="mcp_sap_gui.server"):
             self._main(monkeypatch, tmp_path, "--client-approves", "save")

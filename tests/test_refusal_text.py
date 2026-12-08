@@ -42,6 +42,8 @@ from tests.test_popup_save_gate import SAVE_FIRST, _open
 from tests.test_popup_save_gate import FakeController as PopupController
 
 REPO = Path(__file__).resolve().parents[1]
+# The rule for a save where no rule depends on the system: asked about.
+NO_RULE = server._SaveRule()
 REMEDIES = [REMEDY_SAVE, REMEDY_POPUP, REMEDY_POINT, REMEDY_RELAX, REMEDY_ATTACH]
 CANNOT_SHOW = " This client cannot show the server's question."
 MORE = f" More: {NO_DIALOG_DOCS}"
@@ -271,14 +273,14 @@ def test_turning_points_off_on_a_client_that_cannot_show_the_question(
 
 
 def test_a_fast_no_to_a_save_names_the_remedy(real_threshold):
-    declined = asyncio.run(server._confirm_save(_AtOnce("decline"), "F11"))
+    declined = asyncio.run(server._confirm_save(_AtOnce("decline"), "F11", rule=NO_RULE))
     assert declined["action"] == "decline"
     assert declined["error"].endswith(
         "so no person saw this request." + REMEDY_SAVE + MORE)
 
 
 def test_a_fast_yes_to_a_save_names_the_remedy(real_threshold):
-    declined = asyncio.run(server._confirm_save(_AtOnce("accept", True), "F11"))
+    declined = asyncio.run(server._confirm_save(_AtOnce("accept", True), "F11", rule=NO_RULE))
     assert declined["status"] == "cancelled"
     assert declined["error"].endswith(
         "so no person approved this, and it counts as declined."
@@ -288,7 +290,7 @@ def test_a_fast_yes_to_a_save_names_the_remedy(real_threshold):
 def test_a_fast_no_to_a_popup_answer_names_its_remedy(real_threshold):
     plan = {"popup": {"title": "Exit Editor", "texts": ["Save changes?"]},
             "button": {"text": "Yes"}}
-    declined = asyncio.run(server._confirm_popup_save(_AtOnce("decline"), plan))
+    declined = asyncio.run(server._confirm_popup_save(_AtOnce("decline"), plan, rule=NO_RULE))
     assert declined["error"].endswith(
         "so no person saw this request." + REMEDY_POPUP + MORE)
 
@@ -311,7 +313,7 @@ def test_a_persons_no_names_no_remedy(monkeypatch):
             await asyncio.sleep(0.05)
             return await super().elicit(message, response_type)
 
-    declined = asyncio.run(server._confirm_save(Slow("decline"), "F11"))
+    declined = asyncio.run(server._confirm_save(Slow("decline"), "F11", rule=NO_RULE))
     assert declined["error"] == "Save declined by user (decline). Nothing was sent."
 
 
