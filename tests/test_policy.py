@@ -401,6 +401,9 @@ class TestServerIntegration:
 
 class TestStartupFailsClosed:
     def _run(self, *args):
+        # Every case names --policy-file, so the child does not look into
+        # the user's folder of this PC. A case that names none has to start
+        # the server through tests/stdio_launcher.py.
         return subprocess.run(
             [sys.executable, "-m", "mcp_sap_gui.server", *args],
             capture_output=True, text=True, timeout=60,

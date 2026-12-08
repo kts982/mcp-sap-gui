@@ -30,6 +30,14 @@ try:
 except ImportError:
     pass
 
+# The same patch.dict drops mcp_sap_gui.policy when a test is the first to
+# import it, while the package keeps the dropped module as an attribute. A
+# server imported after that gets a second policy module, and the fixture
+# below (no_policy_file_of_this_pc) would replace the lookup in the first one
+# only: that server would read the policy file of the PC the suite runs on.
+# Loaded once here, it stays one module.
+import mcp_sap_gui.policy  # noqa: E402, F401
+
 
 @pytest.fixture(autouse=True)
 def mock_windows_com_modules():
