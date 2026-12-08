@@ -4,8 +4,11 @@ Data models, enums, and exceptions for SAP GUI Controller.
 This module contains all shared types used across the controller modules.
 """
 
+import re
 from dataclasses import dataclass
 from enum import IntEnum
+
+from .policy import CODE_CHAR
 
 
 # SAP GUI Virtual Keys
@@ -130,8 +133,44 @@ _TOOLBAR_BUTTON_TYPES = {
 }
 
 
+# A code in a namespace: /NAME/CODE. The name has two characters or more, so
+# "/N/..." and "/O/..." are a command prefix in front of a slash, never a
+# namespace.
+_NAMESPACED_CODE_RE = re.compile(
+    rf"/[A-Z0-9_]{{2,}}/{CODE_CHAR}+", re.IGNORECASE
+)
+# One command prefix (/n, /o, /*) and the spaces after it.
+_COMMAND_PREFIX_RE = re.compile(r"/(?:N|O|\*)\s*", re.IGNORECASE)
+
+
+def _is_namespaced_code(text: str) -> bool:
+    """True for a transaction code in a namespace, such as /SCWM/MON."""
+    return _NAMESPACED_CODE_RE.fullmatch(text) is not None
+
+
+def _split_command_prefix(text: str) -> tuple[str, str]:
+    """Split a transaction a caller names into its command prefix and the code.
+
+    Returns the prefix as written (``/n``, ``/O``, ``/*``, or ``""``) and
+    the rest.
+
+    - A code in a namespace has no prefix, also when its namespace starts with
+      N or O: ``/OPT/VIM_WP`` is that code, not ``/o`` and ``PT/VIM_WP``.
+    - Otherwise exactly one prefix is taken off, as SAP does. Seen on SAP GUI
+      8.10: ``/n/nSE11`` in the command field answers "Transaction /NSE11 is
+      unknown", and ``/n/OPT/XX01`` answers "Transaction /OPT/XX01 is
+      unknown". ``StartTransaction`` takes its argument as the code, with no
+      prefix at all.
+    """
+    text = text.strip()
+    if _is_namespaced_code(text):
+        return "", text
+    match = _COMMAND_PREFIX_RE.match(text)
+    if not match:
+        return "", text
+    return text[:2], text[match.end():].strip()
+
+
 def _strip_tcode_prefix(tcode: str) -> str:
-    """Strip SAP command prefixes (/n, /N, /o, /O, /*) from a transaction code."""
-    for prefix in ("/n", "/N", "/o", "/O", "/*"):
-        tcode = tcode.removeprefix(prefix)
-    return tcode
+    """The code of a transaction a caller named, without its command prefix."""
+    return _split_command_prefix(tcode)[1]

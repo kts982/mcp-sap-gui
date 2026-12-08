@@ -21,6 +21,8 @@ from .models import (
     SAPGUINotConnectedError,
     SessionInfo,
     VKey,
+    _is_namespaced_code,
+    _split_command_prefix,
     _strip_tcode_prefix,
 )
 
@@ -1347,9 +1349,13 @@ class SAPGUIControllerBase:
 
             logger.info("Executing transaction: %s", tcode)
 
-            # /o and /* prefixes must use okcd approach (not StartTransaction)
+            # /o and /* prefixes must use okcd approach (not StartTransaction).
+            # A code in a namespace that starts with O (/OPT/VIM_WP) has no
+            # prefix: typed into the command field it would be read as /o and
+            # "PT/VIM_WP", so it goes to StartTransaction like /SCWM/MON.
             upper = tcode.upper()
-            opens_new_session = upper.startswith("/O")
+            prefix, code = _split_command_prefix(tcode)
+            opens_new_session = prefix.upper() == "/O"
             sessions_before = None
             if opens_new_session and self._connection is not None:
                 try:
@@ -1373,7 +1379,7 @@ class SAPGUIControllerBase:
                     "note": _LEAVE_NOT_SENT_NOTE,
                 }
 
-            if opens_new_session or leaves_transaction or upper.startswith("/*"):
+            if opens_new_session or leaves_transaction or prefix == "/*":
                 self._session.findById("wnd[0]/tbar[0]/okcd").text = tcode
                 self._session.findById("wnd[0]").sendVKey(VKey.ENTER)
                 if sessions_before is not None:
@@ -1381,13 +1387,19 @@ class SAPGUIControllerBase:
                         sessions_before,
                     )
             else:
-                # Use StartTransaction for /n prefix (preferred API)
-                plain_tcode = tcode.removeprefix("/n").removeprefix("/N")
+                # StartTransaction (preferred API) takes the code as it is,
+                # so exactly one /n comes off: what follows it is the code,
+                # also when that starts with /N or /O (/n/NFM/..., /n/OPT/...).
                 try:
-                    self._session.StartTransaction(plain_tcode)
+                    self._session.StartTransaction(code)
                 except Exception:
-                    # Fallback to okcd approach
-                    self._session.findById("wnd[0]/tbar[0]/okcd").text = tcode
+                    # Fallback to okcd approach. A code in a namespace that
+                    # came without a prefix gets /n in front: the command
+                    # field does not start /SCWM/MON as it is, and reads
+                    # /OPT/VIM_WP as /o and PT/VIM_WP.
+                    self._session.findById("wnd[0]/tbar[0]/okcd").text = (
+                        f"/n{tcode}" if _is_namespaced_code(tcode) else tcode
+                    )
                     self._session.findById("wnd[0]").sendVKey(VKey.ENTER)
 
             result = {

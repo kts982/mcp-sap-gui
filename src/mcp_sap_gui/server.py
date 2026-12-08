@@ -72,7 +72,11 @@ from .controller import (
     OBJECT_TREE_TRACE_ENV,
     object_tree_disabled_sites,
 )
-from .models import SAPGUINotConnectedError
+from .models import (
+    SAPGUINotConnectedError,
+    _is_namespaced_code,
+    _split_command_prefix,
+)
 from .policy import (
     CODE_CHAR,
     DEFAULT_PRESET,
@@ -112,7 +116,6 @@ logger = logging.getLogger(__name__)
 # Kept under this name for callers and tests; the presets live in policy.py.
 _DEFAULT_BLOCKED_TRANSACTIONS = list(PRESETS[DEFAULT_PRESET]["block"])
 
-_TRANSACTION_PREFIX_RE = re.compile(r"^(?:/(?:N|O|\*)\s*)+", re.IGNORECASE)
 # A code starts with a letter, a digit or '_' (a namespace puts /NAME/ in
 # front); after that come the characters policy.CODE_CHAR describes: F-02,
 # F.13, BRF+, MC=1. A value that starts with another character (%PC, &ALL)
@@ -125,9 +128,10 @@ _TRANSACTION_CODE_RE = re.compile(
 # space is ignored). No transaction code has this shape: a namespaced code
 # always has a second slash.
 _SESSION_CLOSE_RE = re.compile(r"/I(?:\s*\d+)?")
-# Command-field prefixes that start a transaction: /n, /o, /* and a bare *.
-# A value without one of them is a function code (%PC, &ALL, BACK) or a code.
-_OKCODE_START_PREFIX_RE = re.compile(r"^(?:(?:/(?:N|O|\*)|\*)\s*)+", re.IGNORECASE)
+# One command-field prefix that starts a transaction: /n, /o, /* or a bare *.
+# A value without one is a function code (%PC, &ALL, BACK) or a code. SAP
+# takes one prefix off and reads the rest as the code.
+_OKCODE_ONE_PREFIX_RE = re.compile(r"^(?:/(?:N|O|\*)|\*)\s*", re.IGNORECASE)
 _COMMAND_FIELD_EXACT_NAMES = {
     "okcd",
     "okcode",
@@ -165,7 +169,18 @@ def _normalize_transaction_code(raw: str, *, strict: bool = True) -> str | None:
 
     while value.startswith("="):
         value = value[1:].lstrip()
-    value = _TRANSACTION_PREFIX_RE.sub("", value).strip()
+    # Prefixes come off one at a time, and a code in a namespace is where it
+    # stops: SAP takes one prefix off and reads the rest as the code, so
+    # /n/OPT/VIM_WP is /OPT/VIM_WP. Taking every /n and /o off in one go also
+    # ate the start of a namespace that begins with N or O (it was checked
+    # as PT/VIM_WP). A second prefix comes off as before; SAP reads it as
+    # part of the code ("/n/nSU01" is the unknown transaction /NSU01), so
+    # this checks more than SAP starts.
+    while True:
+        prefix, rest = _split_command_prefix(value)
+        if not prefix:
+            break
+        value = rest
     if not value:
         if strict:
             raise ValueError("Transaction code cannot be empty")
@@ -451,7 +466,8 @@ Detailed reference guide for automating SAP GUI via MCP tools.
 - Standard: `MM03` (display material), `VA03` (display sales order)
 - With /n prefix: `/nMM03` — closes current transaction, opens new one
 - With /o prefix: `/oMM03` — opens in new session (new window)
-- SCWM transactions need /n: `/n/SCWM/MON`, `/n/SCWM/PRDO`
+- In a namespace: `/SCWM/MON` or `/n/SCWM/MON` in `sap_execute_transaction`;
+  typed into the command field it needs the prefix (`/n/SCWM/MON`)
 
 ## Table Type Comparison
 
@@ -947,12 +963,46 @@ def _okcode_start_token(value: object) -> str | None:
     text = value.strip()
     while text.startswith("="):
         text = text[1:].lstrip()
-    match = _OKCODE_START_PREFIX_RE.match(text)
+    if not _OKCODE_ONE_PREFIX_RE.match(text):
+        return None
+    # Prefixes come off one at a time, and a code in a namespace is where it
+    # stops, also when the namespace starts with N or O
+    # (/*/OPT/VIM_WP FIELD=VALUE names /OPT/VIM_WP, not PT/VIM_WP).
+    while True:
+        token = re.split(r"[\s;]", text, maxsplit=1)[0]
+        if _is_namespaced_code(token):
+            return token
+        one = _OKCODE_ONE_PREFIX_RE.match(text)
+        if not one:
+            return token or None
+        text = text[one.end():]
+
+
+def _command_field_code(value: object) -> str | None:
+    """The code SAP starts for a value typed into the command field, or None.
+
+    The command field takes one prefix off whatever follows, also off a code
+    in a namespace that was typed without a prefix: there ``/OPT/VIM_WP`` is
+    ``/o`` and the code ``PT/VIM_WP`` (seen on SAP GUI 8.10: it opens a
+    session that answers "Transaction PT/XX01 is unknown"). With field
+    values behind the code (``/*XD03 KUNNR=1``) it is the first token. None
+    when what is left is not a code.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip().upper()
+    while text.startswith("="):
+        text = text[1:].lstrip()
+    match = _OKCODE_ONE_PREFIX_RE.match(text)
+    rest = text[match.end():].strip() if match else text
+    if _SESSION_CLOSE_RE.fullmatch(rest):
+        return "/I"
+    if _TRANSACTION_CODE_RE.fullmatch(rest):
+        return rest
     if not match:
         return None
-    rest = text[match.end():]
     token = re.split(r"[\s;]", rest, maxsplit=1)[0]
-    return token or None
+    return token if _TRANSACTION_CODE_RE.fullmatch(token) else None
 
 
 def _check_okcode_bypass(field_id: str, value: str):
@@ -975,6 +1025,20 @@ def _check_okcode_bypass(field_id: str, value: str):
                 "can check; refused"
             )
     _enforce_transaction_policy(candidate, source="command field")
+    # The normalizer reads a code in a namespace as that code. The command
+    # field does not when the namespace starts with N or O and no prefix
+    # stands in front: the policy has to permit what SAP would start, too.
+    typed = _normalize_transaction_code(
+        _command_field_code(value) or "", strict=False)
+    if typed is None or typed == candidate:
+        return
+    if not _is_transaction_allowed(typed)[0]:
+        raise ValueError(
+            f"Command field value {value.strip()!r} is blocked by security "
+            f"policy: SAP reads it as a prefix and the code {typed}, not as "
+            f"{candidate}, and the transaction policy does not permit "
+            f"{typed}. Write /n{candidate} to start {candidate}."
+        )
 
 
 def _is_transaction_blocked(tcode: str) -> bool:
@@ -1596,7 +1660,7 @@ async def sap_execute_transaction(tcode: str, ctx: Context) -> dict:
 
     Navigates to the transaction's initial screen. Always check the
     screen info in the response to understand what screen you landed on.
-    Some transactions require /n prefix for SCWM (e.g., /n/SCWM/MON).
+    A code in a namespace works with or without /n (/SCWM/MON, /n/SCWM/MON).
     A bare /n leaves the current transaction (unsaved data is lost).
 
     Subject to transaction blocklist/allowlist. Use sap_get_session_info
