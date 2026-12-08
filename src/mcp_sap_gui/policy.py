@@ -80,6 +80,16 @@ PRESETS: Dict[str, Dict[str, List[str]]] = {
 }
 DEFAULT_PRESET = "default"
 
+# The presets an entry of the rules per system can name (systems.py). "open"
+# is theirs alone: --policy-preset and policy.json apply to every system, and
+# each open system has to be named, so they refuse it as an unknown preset.
+SYSTEM_PRESETS: Dict[str, Dict[str, List[str]]] = {
+    **PRESETS,
+    # A trial or sandbox system: every transaction starts. The session
+    # commands stay blocked, because they end the user's own windows.
+    "open": {"block": list(SESSION_COMMANDS), "allow": []},
+}
+
 # A character of a transaction code after its first one: any visible ASCII
 # character but '*', '/' and ';'. SAP's own codes use most of the keyboard
 # (F-02, F.13, BRF+, FF$3, MC=1, MC?0, J3G(, F9C[): TSTC of an S/4HANA system
@@ -175,6 +185,10 @@ class TransactionPolicy:
     preset: str = DEFAULT_PRESET
     source: str = "preset"
     file_sha256: Optional[str] = None
+    # Rules per system (systems.py): a session command starts only when an
+    # allow entry names it. A wildcard does not open it there, as "*" still
+    # does in policy.json.
+    session_commands_by_name: bool = False
 
     def is_blocked_pattern(self, tcode: str) -> bool:
         return any(_matches(tcode, pattern) for pattern in self.block)
@@ -184,6 +198,8 @@ class TransactionPolicy:
 
     def permits(self, tcode: str) -> bool:
         """Return True when *tcode* (already normalized) may be started."""
+        if self.session_commands_by_name and tcode in SESSION_COMMANDS:
+            return tcode in self.allow
         return self.is_allowed_exception(tcode) or not self.is_blocked_pattern(tcode)
 
     def describe(self) -> Dict[str, Any]:
@@ -276,20 +292,50 @@ def load_policy(
             + ", ".join(sorted(PRESETS))
         )
 
-    lists: Dict[str, List[str]] = {}
     for key in ("block", "allow"):
-        extra = data.get(key, [])
-        if not isinstance(extra, list):
+        if not isinstance(data.get(key, []), list):
             raise PolicyError(f"'{key}' in policy file {policy_file} must be a list")
-        lists[key] = _dedupe([
-            normalize_pattern(entry, normalize_code)
-            for entry in [*PRESETS[preset_name][key], *extra]
-        ])
 
+    return preset_policy(
+        normalize_code,
+        preset_name,
+        block=data.get("block", []),
+        allow=data.get("allow", []),
+        source=policy_file or "preset",
+        file_sha256=file_sha256,
+    )
+
+
+def preset_policy(
+    normalize_code: Callable[[str], str],
+    preset_name: str,
+    *,
+    block: List[Any],
+    allow: List[Any],
+    presets: Optional[Dict[str, Dict[str, List[str]]]] = None,
+    source: str = "preset",
+    file_sha256: Optional[str] = None,
+    session_commands_by_name: bool = False,
+) -> TransactionPolicy:
+    """The policy of a preset with *block* and *allow* entries added to it.
+
+    *preset_name* must be a key of *presets* (PRESETS when not given); the
+    caller checks that, so that its error can name the place. An invalid
+    entry raises PolicyError.
+    """
+    base = (PRESETS if presets is None else presets)[preset_name]
+    lists: Dict[str, List[str]] = {
+        key: _dedupe([
+            normalize_pattern(entry, normalize_code)
+            for entry in [*base[key], *extra]
+        ])
+        for key, extra in (("block", block), ("allow", allow))
+    }
     return TransactionPolicy(
         block=lists["block"],
         allow=lists["allow"],
         preset=preset_name,
-        source=policy_file or "preset",
+        source=source,
         file_sha256=file_sha256,
+        session_commands_by_name=session_commands_by_name,
     )
