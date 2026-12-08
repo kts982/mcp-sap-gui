@@ -88,6 +88,41 @@ def no_policy_file_of_this_pc(monkeypatch, empty_appdata):
     monkeypatch.setenv("MCP_SAP_GUI_POLICY_FILE", "")
 
 
+@pytest.fixture(autouse=True)
+def no_machine_wide_file_of_this_pc(monkeypatch):
+    """Keep the registry of the PC the suite runs on out of the tests.
+
+    The server reads one registry value that names a machine-wide rules
+    file (``systems._machine_values``). On a PC where an administrator set
+    it, a test that calls ``server.main()`` would run under those rules. So
+    every test sees a registry that names no file; a test that wants one
+    replaces the lookup again (``machine_file``). A child process has the
+    real lookup: ``tests/stdio_launcher.py`` replaces it there as well.
+    """
+    from mcp_sap_gui import systems
+
+    monkeypatch.setattr(systems, "_machine_values", lambda: [])
+
+
+@pytest.fixture
+def machine_file(monkeypatch, tmp_path):
+    """A machine-wide rules file for this test: call it with the JSON text,
+    it writes the file, makes the registry name it and returns its path."""
+    from mcp_sap_gui import systems
+
+    def write(text: str, name: str = "machine-systems.json") -> str:
+        path = tmp_path / "machine" / name
+        path.parent.mkdir(exist_ok=True)
+        # As bytes: the file is then what the test wrote, on every system.
+        path.write_bytes(text.encode("utf-8"))
+        monkeypatch.setattr(
+            systems, "_machine_values",
+            lambda: [("64-bit", str(path), 1), ("32-bit", str(path), 1)])
+        return str(path)
+
+    return write
+
+
 @pytest.fixture
 def user_appdata(monkeypatch, tmp_path):
     """An AppData folder of this test's own, as the user's: what the test
