@@ -9,7 +9,7 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | Safeguard | What it does | Set with |
 |---|---|---|
 | [Transaction policy](#transaction-policy) | Which transactions the assistant may start | `--policy-preset`, `--policy-file`, and `systems.json` for single SAP systems |
-| [Confirmations](CONFIRMATIONS.md) | Saves always wait for your yes, unless a script started the server with `--client-approves save` ([Scripted clients](CONFIRMATIONS.md#scripted-clients)); confirmation points add more | `--confirm`, or in the chat |
+| [Confirmations](CONFIRMATIONS.md) | Saves always wait for your yes, unless a script started the server with `--client-approves save` ([Scripted clients](CONFIRMATIONS.md#scripted-clients)); on single SAP systems `systems.json` can refuse them, or take only a person's yes; confirmation points add more | `--confirm`, or in the chat; `save` in `systems.json` |
 | [Read-only mode](CONFIGURATION.md#options) | Refuses every tool that can change something | `--read-only` |
 | [Profiles](CONFIGURATION.md#profiles) | Which tools the assistant sees at all | `--profile` |
 | [Audit log](#audit-log) | Every call, question and answer as JSON lines | `--audit-log` |
@@ -36,26 +36,29 @@ The policy decides which transactions an assistant may start. What is dangerous 
 
 ### A policy for one SAP system
 
-`systems.json` in your own folder (`%APPDATA%\mcp-sap-gui\systems.json`, beside `policy.json`) sets the policy for single systems. A trial system open, one system as an allowlist, everything else as before:
+`systems.json` in your own folder (`%APPDATA%\mcp-sap-gui\systems.json`, beside `policy.json`) sets the policy for single systems. A trial system open, one system as an allowlist, no save by the server on a third, everything else as before:
 
 ```json
 {
   "systems": {
     "DEV/100": { "transactions": "open" },
-    "QAS":     { "transactions": { "preset": "strict", "allow": ["MM03", "VA03"] } }
+    "QAS":     { "transactions": { "preset": "strict", "allow": ["MM03", "VA03"] } },
+    "PRD":     { "save": "deny" }
   }
 }
 ```
 
-- **How a system is written.** As the server shows it: `DEV/100` is client 100 of system DEV, `DEV` alone is every client of DEV. `"default"`, beside `"systems"`, is the entry for every system that is not named. The server takes the first of the three that sets `transactions`. Patterns are not supported.
+- **How a system is written.** As the server shows it: `DEV/100` is client 100 of system DEV, `DEV` alone is every client of DEV. `"default"`, beside `"systems"`, is the entry for every system that is not named. An entry can set `transactions`, `save` or both, and for each of the two the server takes the first of the three that sets it. Patterns are not supported.
 - **What `transactions` holds.** A preset name, or the object a policy file holds (`preset`, `block`, `allow`). The preset `open` exists only here: every transaction starts. The session commands (`/nex`, `/nend`, `/i`) stay blocked until the `allow` list of the entry names one; a wildcard does not open them. `open`, and an `allow` entry made of wildcards only, are accepted only in an entry with system and client, so every open system is named.
 - **How it counts.** An entry stands in for the general policy (the per-user `policy.json`, else the preset `default`) on its system, as one unit: lists are never merged. A system without an entry keeps the general policy.
 - **Launch options still count.** With `--policy-preset`, `--policy-file` or `MCP_SAP_GUI_POLICY_FILE` in the server entry, a transaction has to pass that policy on every system as well: a launch option is never loosened by `systems.json`. So `open` in the file does not open more than the option permits, and a strict entry in the file still holds under a policy file that someone named in a server entry. `--policy-preset` alone still takes the lists of your own `policy.json`, as it always did: an `allow` entry there opens a code under the preset. `--allowed-transactions` counts on every system.
 - **Which system a session is on.** The server goes by the system ID and the client the SAP session itself reports, read again at each call; never by the name of the SAP Logon entry or a tool argument. A session that is not logged on starts nothing while the file sets `transactions`, and takes no code in its command field: a logon screen reports a client of its own (000 on SAP GUI 8.10), not the one you log on to, so no rule is looked up by it. System ID and client are not unique: an entry for `DEV/100` matches every system that reports DEV and 100.
 - **Where the file is.** Only in your own folder: no option and no variable names another place, so a project file cannot. It is read once at start. A file the server cannot read as intended stops the start with the file and the line. It also stops when `default` sets `transactions` while a `policy.json` stands in the same folder, because both would be your policy for the systems without an entry of their own: keep one of the two. An `allow` entry made of wildcards only cannot move into `default`, which does not take it.
-- **Not yet enforced.** The format has two more keys, `attach` and `save`. A file that sets one stops the server.
+- **What `save` holds.** What happens at a save on that system, one of three values. `"deny"`: the server saves nothing there. F11, the Save button and a popup answer that may save are refused with an error, and nobody is asked; the entries stay on the screen and you save in SAP GUI yourself. `"ask-user"`: you are asked, and only a person's yes counts: `--client-approves save` does not answer on that system, so a yes that comes faster than a person can give one is refused there as it is without the option. `"ask"`: you are asked as without the file. A system that no entry sets `save` for is asked about as before.
+- **What `save` does not do.** It covers what the save question covers, no more: a save through a menu or an application button is not recognised as one ([Known gaps](CONFIRMATIONS.md#known-gaps)), and `deny` does not stop the assistant from filling the screen. `ask-user` is as strong as the check for a person, which goes by how fast the answer comes: a program that waits before it answers reads as a person. Where no program may save, write `deny`. While an entry says `deny` or `ask-user`, a session that is not logged on saves nothing, and a popup answer is pressed only if the session still reports the system the rule was looked up for.
+- **Not yet enforced.** The format has one more key, `attach`. A file that sets it stops the server.
 
-A refusal says what blocked: the entry of the system, the general policy (with the system the session is on), a launch option, or `--allowed-transactions`.
+A refusal says what blocked: the entry of the system, the general policy (with the system the session is on), a launch option, or `--allowed-transactions`; for a save, the entry that says `deny`.
 
 How the policy holds:
 
@@ -74,7 +77,7 @@ It is a guardrail against an assistant's mistakes, not a security boundary: a bl
 | `event` | When | Fields |
 |---|---|---|
 | `settings` | At startup, as the first line | `ts` (the start time; the `policy` and `object_tree` lines of the same start carry the same value), `version` (the server's), and the options as they apply to this run: `read_only`, `profile`, `confirm`, `client_approves`, `code_mode`, `strict_errors`, `detach_on_exit`, `transport`; with `--transport http` also `host`, `port`, `allowed_hosts`, `allowed_origins`. A setting that is off is written as `false` or `[]`, and a value an environment variable set counts (`strict_errors`) |
-| `policy` | At startup | `ts`, `preset`, `source`, `block`, `allow`, `file_sha256` (when a policy file was read), `allowed_transactions` (when `--allowed-transactions` was given); when `systems.json` exists also `systems_file` (`path`, `sha256`, `transactions_set_in`: the entries that set `transactions`) and `policy_from_launch` (a launch option named the policy, so it counts on every system) |
+| `policy` | At startup | `ts`, `preset`, `source`, `block`, `allow`, `file_sha256` (when a policy file was read), `allowed_transactions` (when `--allowed-transactions` was given); when `systems.json` exists also `systems_file` (`path`, `sha256`, `transactions_set_in`: the entries that set `transactions`, `save_set_in`: the entries that set `save`, each with its value) and `policy_from_launch` (a launch option named the policy, so it counts on every system) |
 | `tool_call` | Every tool call | `ts`, `tool`, `args`, `status` (`ok`, `error`, or `input_required` when the call asks you a question on MCP 2026-07-28), `duration_ms`, `error` and `error_msg` on a failure, `sap` (the system, client and user the chat is attached to; read again for a call that is checked by the rules of its system), `protocol` (the MCP protocol version), `mcp_client` (the client's name and version as it reports them) |
 | `confirmation` | Every question and answer | `point`, `tool`, `outcome`, `elapsed_ms`, `no_dialog`, `client_answer`, `approved_by`: see [Confirmations](CONFIRMATIONS.md#in-the-audit-log) |
 | `attach` | The chat is attached to an SAP session | `system`, `client`, `user`, `session`, `chosen_by` (`named`, `dialog` or `index`) |
