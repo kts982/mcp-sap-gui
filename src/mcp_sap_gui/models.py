@@ -135,42 +135,63 @@ _TOOLBAR_BUTTON_TYPES = {
 
 # A code in a namespace: /NAME/CODE. The name has two characters or more, so
 # "/N/..." and "/O/..." are a command prefix in front of a slash, never a
-# namespace.
+# namespace. More parts may follow (/NAME/A/B): whether SAP has such a code
+# does not matter here, only that the text is read as one code.
 _NAMESPACED_CODE_RE = re.compile(
-    rf"/[A-Z0-9_]{{2,}}/{CODE_CHAR}+", re.IGNORECASE
+    rf"/[A-Z0-9_]{{2,}}(?:/{CODE_CHAR}+)+", re.IGNORECASE
 )
 # One command prefix (/n, /o, /*) and the spaces after it.
 _COMMAND_PREFIX_RE = re.compile(r"/(?:N|O|\*)\s*", re.IGNORECASE)
+# Leading "=" signs, with the spaces after each.
+_LEADING_EQUALS_RE = re.compile(r"(?:=\s*)+")
 
 
-def _is_namespaced_code(text: str) -> bool:
-    """True for a transaction code in a namespace, such as /SCWM/MON."""
-    return _NAMESPACED_CODE_RE.fullmatch(text) is not None
+def _is_namespaced_code(text: str, pos: int = 0, endpos: int | None = None) -> bool:
+    """True for a transaction code in a namespace, such as /SCWM/MON.
+
+    *pos* and *endpos* limit the test to a part of *text* without copying it.
+    """
+    if endpos is None:
+        endpos = len(text)
+    return _NAMESPACED_CODE_RE.fullmatch(text, pos, endpos) is not None
 
 
-def _split_command_prefix(text: str) -> tuple[str, str]:
-    """Split a transaction a caller names into its command prefix and the code.
+def _split_transaction(text: str) -> tuple[str, str]:
+    """Read a transaction a caller names: its command prefix and its code.
 
-    Returns the prefix as written (``/n``, ``/O``, ``/*``, or ``""``) and
-    the rest.
+    Returns the first prefix as written (``/n``, ``/O``, ``/*``, or ``""``)
+    and the code.
 
-    - A code in a namespace has no prefix, also when its namespace starts with
-      N or O: ``/OPT/VIM_WP`` is that code, not ``/o`` and ``PT/VIM_WP``.
-    - Otherwise exactly one prefix is taken off, as SAP does. Seen on SAP GUI
-      8.10: ``/n/nSE11`` in the command field answers "Transaction /NSE11 is
-      unknown", and ``/n/OPT/XX01`` answers "Transaction /OPT/XX01 is
-      unknown". ``StartTransaction`` takes its argument as the code, with no
-      prefix at all.
+    - Prefixes come off one at a time, and a code in a namespace is where it
+      stops, also when the namespace starts with N or O: ``/OPT/VIM_WP`` is
+      that code, not ``/o`` and ``PT/VIM_WP``, and ``/n/OPT/VIM_WP`` is ``/n``
+      and that code.
+    - A second prefix comes off as well: ``/n/nSE38`` is ``/n`` and ``SE38``.
+      SAP itself takes one prefix off and reads the rest as the code (seen on
+      SAP GUI 8.10: ``/n/nSE11`` answers "Transaction /NSE11 is unknown"), so
+      no real code is lost by it.
+    - Leading ``=`` signs are dropped.
+
+    This is the one reading of such a text. The transaction policy checks the
+    code it returns, and the controller sends the code it returns. Two
+    readings that could differ are a way past the policy: the server once
+    checked ``/n/OPT/VIM_WP`` as ``PT/VIM_WP`` and started ``/OPT/VIM_WP``.
+    The work is linear in the length of the text.
     """
     text = text.strip()
-    if _is_namespaced_code(text):
-        return "", text
-    match = _COMMAND_PREFIX_RE.match(text)
-    if not match:
-        return "", text
-    return text[:2], text[match.end():].strip()
+    lead = _LEADING_EQUALS_RE.match(text)
+    pos = lead.end() if lead else 0
+    first = ""
+    while not _is_namespaced_code(text, pos):
+        match = _COMMAND_PREFIX_RE.match(text, pos)
+        if not match:
+            break
+        if not first:
+            first = text[pos:pos + 2]
+        pos = match.end()
+    return first, text[pos:].strip()
 
 
 def _strip_tcode_prefix(tcode: str) -> str:
-    """The code of a transaction a caller named, without its command prefix."""
-    return _split_command_prefix(tcode)[1]
+    """The code of a transaction a caller named, without command prefixes."""
+    return _split_transaction(tcode)[1]
