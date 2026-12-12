@@ -23,10 +23,12 @@ import logging
 import os
 import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
+import jsonschema
 from dotenv import load_dotenv
 from fastmcp import Context, FastMCP
 from fastmcp.apps import UI_EXTENSION_ID
@@ -943,9 +945,9 @@ def precheck_before_confirmation(tool_name: str, args,
         raise ToolError(f"Error calling tool '{tool_name}': {exc}") from exc
 
 
-async def precheck_at_gate(tool_name: str, args,
-                           ctx: Context | None = None) -> None:
-    """The precheck as the confirmation gate runs it.
+async def _policy_at_gate(tool_name: str, args,
+                          ctx: Context | None = None) -> None:
+    """The policy part of the precheck at the confirmation gate.
 
     With rules per system the transaction policy depends on the system of
     the bound session, and reading that is a COM call. So the write check
@@ -971,6 +973,103 @@ async def precheck_at_gate(tool_name: str, args,
                      exc_info=True)
         return
     precheck_before_confirmation(tool_name, args, ctx, system=system)
+
+
+# Each write tool's controller method that checks the window on top
+# (``acts_on``), by tool name. The tool's ID arguments carry the method's
+# parameter names (tests/test_gate_window_on_top.py pins both).
+_GATE_METHODS = {
+    "sap_alv_cell_action": "alv_cell_action",
+    "sap_click_tree_link": "click_tree_link",
+    "sap_collapse_tree_node": "collapse_tree_node",
+    "sap_double_click_cell": "double_click_table_cell",
+    "sap_double_click_tree_item": "double_click_tree_item",
+    "sap_double_click_tree_node": "double_click_tree_node",
+    "sap_expand_tree_node": "expand_tree_node",
+    "sap_get_tree_node_children": "get_tree_node_children",
+    "sap_modify_cell": "modify_cell",
+    "sap_press_alv_toolbar_button": "press_alv_toolbar_button",
+    "sap_press_button": "press_button",
+    "sap_press_column_header": "press_column_header",
+    "sap_scroll_table_control": "scroll_table_control",
+    "sap_select_all_rows": "select_all_rows",
+    "sap_select_all_table_control_columns": "select_all_table_control_columns",
+    "sap_select_alv_columns": "select_alv_columns",
+    "sap_select_alv_context_menu_item": "select_alv_context_menu_item",
+    "sap_select_checkbox": "select_checkbox",
+    "sap_select_combobox_entry": "select_combobox_entry",
+    "sap_select_menu": "select_menu",
+    "sap_select_multiple_rows": "select_multiple_rows",
+    "sap_select_radio_button": "select_radio_button",
+    "sap_select_tab": "select_tab",
+    "sap_select_table_row": "select_table_row",
+    "sap_select_tree_node": "select_tree_node",
+    "sap_set_batch_fields": "set_batch_fields",
+    "sap_set_current_cell": "set_current_cell",
+    "sap_set_field": "set_field",
+    "sap_set_focus": "set_focus",
+    "sap_set_textedit": "set_textedit",
+}
+
+
+async def _refusal_at_gate(tool_name: str, args,
+                           ctx: Context | None) -> ToolResult | None:
+    """The result the tool body would refuse the call with because of the
+    window on top, else None: a target below an open popup
+    (``window_covered``), or a key the popup on top would take unseen or a
+    key the screen does not accept (``sap_send_key``, ``check_vkey``).
+
+    Returned by the gate instead of asking: nobody is asked about a call
+    that cannot run, and the result is the body's, converted as the tool
+    converts it, so the gate cannot be told from it. When the refusal
+    cannot be worked out here (no bound session, a COM error), None: the
+    question is asked and the body checks again, in the same COM call as
+    the action. Never the other way round: a call this check lets through
+    is still asked about.
+    """
+    if ctx is None or _session_mgr is None:
+        return None
+    managed = _session_mgr.get_existing(_session_key(ctx))
+    if managed is None or not managed.controller.is_connected:
+        return None
+    c = managed.controller
+    arguments = dict(args) if isinstance(args, Mapping) else {}
+    if tool_name == "sap_send_key":
+        vkey = _KEY_MAP.get(arguments.get("key"))
+        if vkey is None:
+            return None
+        check = lambda: c.check_vkey(vkey)  # noqa: E731
+    elif tool_name in _GATE_METHODS:
+        method = _GATE_METHODS[tool_name]
+        check = lambda: c.covered_refusal_for(method, arguments)  # noqa: E731
+    else:
+        return None
+    try:
+        tool = await ctx.fastmcp.get_tool(tool_name)
+        if tool is None:
+            return None
+        # Arguments the tool would reject get its validation error, with a
+        # gate or without: not a refusal that only the gate gives.
+        schema = tool.parameters or {}
+        if not jsonschema.validators.validator_for(schema)(schema).is_valid(arguments):
+            return None
+        refusal = await _com(check)
+        if not isinstance(refusal, dict):
+            return None
+        return tool.convert_result(refusal)
+    except Exception:  # noqa: BLE001 - asked, and the body checks again
+        logger.debug("Window on top not checked at the gate", exc_info=True)
+        return None
+
+
+async def precheck_at_gate(tool_name: str, args,
+                           ctx: Context | None = None) -> ToolResult | None:
+    """The precheck as the confirmation gate runs it: read-only mode and
+    the transaction policy raise, as in the tool body; then a call the body
+    would refuse because of the window on top returns that refusal, which
+    the gate returns without asking (``_refusal_at_gate``)."""
+    await _policy_at_gate(tool_name, args, ctx)
+    return await _refusal_at_gate(tool_name, args, ctx)
 
 
 # Registered here, not next to AuditMiddleware: the gate needs the RUNNING
