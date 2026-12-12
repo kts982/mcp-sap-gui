@@ -410,10 +410,33 @@ _TAGS_DESTRUCTIVE = {"destructive"}
 # Lifespan
 # ---------------------------------------------------------------------------
 
+# Set by main() once the settings are in force: the command-line flags, the
+# transaction policy, the rules per SAP system and the machine-wide file.
+# A server started another way (``fastmcp run`` on this module, an import
+# and ``mcp.run()``) has read none of them, and the lifespan stops it.
+_started_by_main = False
+
+NOT_STARTED_BY_MAIN = (
+    "mcp-sap-gui was not started by its own command (mcp-sap-gui, or python "
+    "-m mcp_sap_gui.server), for example with fastmcp run. Started that "
+    "way it reads none of its settings: no command-line options, no "
+    "transaction policy file, no rules per SAP system and no machine-wide "
+    "rules file. So it does not start. Start it with the command mcp-sap-gui "
+    "and its options."
+)
+
+
 @lifespan
 async def _lifespan(server: FastMCP):
-    """Create the session manager on startup, clean up on shutdown."""
+    """Create the session manager on startup, clean up on shutdown.
+
+    A server not started through main() stops here, before any tool can
+    run: it would run without the rules an administrator or the user put
+    in force, and without the options it was given."""
     global _session_mgr
+    if not _started_by_main:
+        logger.error(NOT_STARTED_BY_MAIN)
+        raise RuntimeError(NOT_STARTED_BY_MAIN)
     _session_mgr = SessionManager()
     try:
         yield {"session_mgr": _session_mgr}
@@ -4755,7 +4778,7 @@ def http_guard_kwargs(allowed_hosts=(), allowed_origins=()) -> dict:
 def main():
     """Main entry point."""
     import argparse
-    global config
+    global config, _started_by_main
 
     # Load .env file (SAP_USER, SAP_PASSWORD, SAP_CLIENT, SAP_LANGUAGE)
     load_dotenv()
@@ -5069,6 +5092,8 @@ def main():
         logger.info("Code mode: tool catalog replaced with meta-tools "
                     "(search/get_schema/tags/execute)")
 
+    # Every setting is in force: the lifespan may start the server.
+    _started_by_main = True
     if args.transport == "http":
         logger.info("Starting HTTP transport on %s:%d", args.host, args.port)
         if args.host not in ("127.0.0.1", "localhost", "::1") and not args.allowed_host:
