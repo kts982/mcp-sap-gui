@@ -35,6 +35,16 @@ Element IDs differ between SAP systems, releases and customizing. The assistant 
 
 When SAP GUI cannot find an ID (its error 619), the result says so: the `error` text ends with "no element with this ID on the current screen", `error_code` is `element_not_found`, and a `hint` tells the assistant to read the screen again (`sap_get_screen_info`, `sap_get_screen_elements`) instead of trying the same ID. In `sap_set_batch_fields` the line of that field carries the same text.
 
+## "A popup is open"
+
+While a popup is open, SAP GUI hands an action on a window below it to the popup: a key or a toolbar button runs as the popup's own key, a pushbutton, tab or grid event goes to the popup's program, and a value written into a field below it is lost when the popup closes. So the server does nothing to a window below the window on top. The result is an error with `error_code: window_covered`, `window_on_top` names the popup, and `screen` shows the popup's summary. The assistant reads the popup (`sap_get_popup_window`) and answers it (`sap_handle_popup`), or works inside it: its fields, its list lines, its buttons.
+
+Reading below a popup works, but not a read that scrolls (`sap_read_table` with `start_row` on a table control, `sap_read_list` with `scroll_to`): a scroll is a round trip, and below SAP's Status popup it closed the popup instead of scrolling. A popup that opens during a call stops the rest of the call with the same error: a dropdown in `sap_set_batch_fields` whose screen logic opens one leaves the fields after it unset and does not press Enter, and a table-control scroll that opens one stops the rows after it.
+
+`sap_send_key` sends its key to the window on top. On a popup that looks like a save prompt, or whose question cannot be read (SAP's "Data may be lost." shows its text in an HTML viewer that scripts cannot read), a key that would answer the popup in a way nobody has seen is not sent. F12, F1 and F4 are always sent; a key for which the popup has its own toolbar button is judged by that button, so F3 on a Back button goes through. The result is an error with `error_code: popup_needs_an_answer`; answer with `sap_handle_popup`, pressing the button by its text, or cancel.
+
+The window with the highest number counts as on top. A window that is not modal was not tested: while one is open, the main window below it counts as covered too. Close it first.
+
 ## "SAP GUI did not set the focus"
 
 `sap_set_focus` reads the focus back after the call. When SAP GUI left it on another element, the result is an error: `error_code` is `focus_not_set` and `focus` names the element that has the focus. A key sent after it (F2, F4) would act on that other element. `sap_double_click_cell` and `sap_set_current_cell` check the same for a cell of a table control, and the double-click is then not sent.

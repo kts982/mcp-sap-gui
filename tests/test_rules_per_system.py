@@ -603,6 +603,7 @@ def _controller(system=("DEV", "100")):
     controller = MagicMock(Busy=False)
     controller.scripting_read_only = False
     controller.plan_popup_button.return_value = None
+    controller.covered_refusal.return_value = None
     if isinstance(system, BaseException) or isinstance(system, list):
         controller.session_system.side_effect = system
     else:

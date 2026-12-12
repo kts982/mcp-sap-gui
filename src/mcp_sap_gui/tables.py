@@ -10,6 +10,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
+from .controller import acts_on
 from .models import _TOOLBAR_BUTTON_TYPES, VKey
 
 logger = logging.getLogger(__name__)
@@ -233,6 +234,9 @@ class TablesMixin:
         new_pos = max(scrollbar.Minimum, min(abs_row, scrollbar.Maximum))
         scrollbar.Position = new_pos
         table = self._session.findById(full_id)
+        # The scroll ran the screen's logic, which may open a popup: the
+        # rest of the call would go to it.
+        self._check_still_on_top(full_id)
         top = table.VerticalScrollbar.Position
         visible = table.VisibleRowCount
         if need_visible and not top <= abs_row < top + visible:
@@ -709,6 +713,12 @@ class TablesMixin:
             if start_row is not None:
                 new_pos = max(scrollbar.Minimum, min(start_row, scrollbar.Maximum))
                 if new_pos != scrollbar.Position:
+                    # A scroll is a round trip: below a popup it goes to the
+                    # popup (live: it closed SAP's Status popup and did not
+                    # scroll). Reading in place stays allowed.
+                    refusal = self.covered_refusal([table_id], {"table_id": table_id})
+                    if refusal is not None:
+                        return refusal
                     full_id = table.Id  # capture before the reference goes stale
                     try:
                         scrollbar.Position = new_pos
@@ -915,6 +925,7 @@ class TablesMixin:
                 "Could not read ALV toolbar",
             )
 
+    @acts_on("grid_id")
     def press_alv_toolbar_button(self, grid_id: str, button_id: str) -> Dict[str, Any]:
         """
         Press a toolbar button on an ALV grid.
@@ -1030,6 +1041,7 @@ class TablesMixin:
                 continue
         return items
 
+    @acts_on("grid_id")
     def select_alv_context_menu_item(
         self,
         grid_id: str,
@@ -1110,6 +1122,7 @@ class TablesMixin:
                 "Could not select ALV context menu item",
             )
 
+    @acts_on("table_id")
     def select_table_row(self, table_id: str, row: int) -> Dict[str, Any]:
         """Select a row in a table/grid.
 
@@ -1153,6 +1166,7 @@ class TablesMixin:
                 "Could not select table row",
             )
 
+    @acts_on("table_id")
     def double_click_table_cell(self, table_id: str, row: int, column: str) -> Dict[str, Any]:
         """Double-click a cell in a table/grid.
 
@@ -1196,6 +1210,7 @@ class TablesMixin:
                 "Could not double-click table cell",
             )
 
+    @acts_on("grid_id")
     def modify_cell(self, grid_id: str, row: int, column: str, value: str) -> Dict[str, Any]:
         """
         Modify the value of a cell in an ALV grid or table control.
@@ -1236,6 +1251,7 @@ class TablesMixin:
                 "Could not modify cell",
             )
 
+    @acts_on("grid_id")
     def set_current_cell(self, grid_id: str, row: int, column: str) -> Dict[str, Any]:
         """
         Set the current (focused) cell in an ALV grid or table control.
@@ -1345,6 +1361,7 @@ class TablesMixin:
 
     # ---- TableControl-specific operations ----
 
+    @acts_on("table_id")
     def scroll_table_control(self, table_id: str, position: int) -> Dict[str, Any]:
         """
         Scroll a GuiTableControl to a specific row position.
@@ -1478,6 +1495,7 @@ class TablesMixin:
                 "Could not read table row info",
             )
 
+    @acts_on("table_id")
     def select_all_table_control_columns(self, table_id: str,
                                           select: bool = True) -> Dict[str, Any]:
         """
@@ -1589,6 +1607,7 @@ class TablesMixin:
     _ALV_CELL_ACTIONS = ("click", "press_button", "set_checkbox", "f4",
                          "enter", "context_menu", "toggle_total")
 
+    @acts_on("grid_id")
     def alv_cell_action(self, grid_id: str, action: str,
                         row: Optional[int] = None, column: str = "",
                         checked: Optional[bool] = None) -> Dict[str, Any]:
@@ -1803,6 +1822,7 @@ class TablesMixin:
         except Exception as e:
             return self._error_result(base, e, "Could not perform the cell action")
 
+    @acts_on("grid_id")
     def select_alv_columns(self, grid_id: str, columns: List[str],
                            add: bool = False) -> Dict[str, Any]:
         """
@@ -1851,6 +1871,7 @@ class TablesMixin:
         except Exception as e:
             return self._error_result(base, e, "Could not select the columns")
 
+    @acts_on("grid_id")
     def press_column_header(self, grid_id: str,
                              column: str) -> Dict[str, Any]:
         """
@@ -1881,6 +1902,7 @@ class TablesMixin:
                 "Could not press column header",
             )
 
+    @acts_on("grid_id")
     def select_all_rows(self, grid_id: str) -> Dict[str, Any]:
         """
         Select all rows in an ALV grid.
@@ -1946,6 +1968,7 @@ class TablesMixin:
     # Multi-Row Selection
     # =========================================================================
 
+    @acts_on("table_id")
     def select_multiple_rows(
         self, table_id: str, rows: List[int],
     ) -> Dict[str, Any]:

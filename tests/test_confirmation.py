@@ -78,6 +78,7 @@ def _patched_controller(**returns):
     # No popup answer to ask about: sap_press_button asks plan_popup_button
     # first, and a bare MagicMock would read as one.
     controller.plan_popup_button.return_value = None
+    controller.covered_refusal.return_value = None
     for name, value in returns.items():
         getattr(controller, name).return_value = value
     ctx = patch.multiple(

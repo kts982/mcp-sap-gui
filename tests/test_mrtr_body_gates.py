@@ -68,6 +68,7 @@ def _save_controller(titles):
     controller.check_vkey.return_value = None
     controller.send_vkey.return_value = {"status": "ok"}
     controller.press_button.return_value = {"status": "ok"}
+    controller.covered_refusal.return_value = None  # no popup is open
     reads = list(titles)
 
     def save_target():

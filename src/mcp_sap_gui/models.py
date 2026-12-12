@@ -122,6 +122,23 @@ class FocusNotSetError(SAPGUIError):
         super().__init__(text)
 
 
+class WindowCoveredError(SAPGUIError):
+    """A popup opened in the middle of a call, above the window it acts on.
+
+    SAP GUI would hand the rest of the call to that popup (seen on SAP GUI
+    8.10), so the rest is not done. *window_on_top* is the popup's ID.
+    """
+
+    def __init__(self, window_on_top: str, covered: str):
+        self.window_on_top = window_on_top
+        super().__init__(
+            f"A popup opened during the call: {window_on_top} is now on top "
+            f"of {covered}, and the rest of the call was not done. Read the "
+            "popup with sap_get_popup_window and answer it with "
+            "sap_handle_popup."
+        )
+
+
 # GetToolbarButtonType() returns strings per SAP GUI Scripting API v8.00,
 # but some SAP GUI versions may return numeric values. Handle both.
 _TOOLBAR_BUTTON_TYPES = {
