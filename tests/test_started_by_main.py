@@ -51,12 +51,19 @@ async def test_with_the_flag_it_starts():
     assert tools
 
 
+def _hermetic(monkeypatch, *argv):
+    """server.main() without a developer .env; config restored afterwards."""
+    monkeypatch.setattr(server, "config", server.config)
+    monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setattr(sys, "argv", ["mcp-sap-gui", *argv])
+
+
 def test_main_sets_the_flag_before_it_runs(monkeypatch):
     seen = []
+    _hermetic(monkeypatch)
     monkeypatch.setattr(server, "_started_by_main", False)
     monkeypatch.setattr(server.mcp, "run",
                         lambda **kw: seen.append(server._started_by_main))
-    monkeypatch.setattr(sys, "argv", ["mcp-sap-gui"])
 
     server.main()
 
@@ -65,9 +72,9 @@ def test_main_sets_the_flag_before_it_runs(monkeypatch):
 
 def test_main_does_not_set_it_when_it_stops_early(monkeypatch):
     """--show-policy prints and ends; nothing starts."""
+    _hermetic(monkeypatch, "--show-policy")
     monkeypatch.setattr(server, "_started_by_main", False)
     monkeypatch.setattr(server.mcp, "run", lambda **kw: pytest.fail("ran"))
-    monkeypatch.setattr(sys, "argv", ["mcp-sap-gui", "--show-policy"])
 
     server.main()
 
