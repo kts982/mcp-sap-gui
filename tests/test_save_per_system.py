@@ -1166,6 +1166,42 @@ class TestBeforeTheQuestionOfAPoint:
         assert asked == []
         assert _confirmations(caplog) == []
 
+    async def test_a_failed_window_read_keeps_the_bodys_order(
+            self, use, tools, bound, caplog):
+        """The gate could not read the window on top: it does not put the
+        rule's refusal before it. Asked, and the body refuses in its own
+        order, the window first."""
+        use()
+        controller = bound(tools(_save_controller("PRD", "100")))
+        controller.covered_refusal_for.side_effect = RuntimeError("COM")
+        controller.covered_refusal.return_value = {
+            "button_id": SAVE_BUTTON, "error": "covered",
+            "error_code": "window_covered", "window_on_top": "wnd[1]"}
+        caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
+
+        result, asked = await self._call("sap_press_button",
+                                         {"button_id": SAVE_BUTTON})
+
+        assert len(asked) == 1 and "all_writes" in asked[0]
+        assert "window_covered" in _text(result)
+        assert "denied_by_rule" not in [o for _, _, o in _confirmations(caplog)]
+        assert not _sent(controller)
+
+    @pytest.mark.parametrize("text", [RULES, None], ids=["rules", "no rules"])
+    @pytest.mark.parametrize("key", [["F11"], {"k": "F11"}, 11])
+    async def test_a_key_that_is_no_text_gets_the_tools_own_error(
+            self, use, tools, bound, text, key):
+        """Not an internal error of the gate: what the tool answers without
+        a gate."""
+        use(text)
+        bound(tools(_save_controller("PRD", "100")))
+        gated, _ = await self._call("sap_send_key", {"key": key})
+        ungated, _ = await self._call("sap_send_key", {"key": key}, points=())
+
+        assert gated.is_error and ungated.is_error
+        assert "Internal server error" not in _text(gated)
+        assert _text(gated) == _text(ungated)
+
     async def test_a_failed_read_at_the_gate_asks_and_the_body_refuses(
             self, use, tools, bound):
         use()
