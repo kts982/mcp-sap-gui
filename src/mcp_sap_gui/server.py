@@ -1032,8 +1032,19 @@ _GATE_METHODS = {
 }
 
 
+# What _window_at_gate returns when it could not read the window on top.
+_NOT_CHECKED = object()
+
+
 async def _refusal_at_gate(tool_name: str, args,
                            ctx: Context | None) -> ToolResult | None:
+    """The refusal of ``_window_at_gate``, or None where there is none or
+    it could not be worked out."""
+    refusal = await _window_at_gate(tool_name, args, ctx)
+    return None if refusal is _NOT_CHECKED else refusal
+
+
+async def _window_at_gate(tool_name: str, args, ctx: Context | None):
     """The result the tool body would refuse the call with because of the
     window on top, else None: a target below an open popup
     (``window_covered``), or a key the popup on top would take unseen or a
@@ -1045,7 +1056,9 @@ async def _refusal_at_gate(tool_name: str, args,
     cannot be worked out here (no bound session, a COM error), None: the
     question is asked and the body checks again, in the same COM call as
     the action. Never the other way round: a call this check lets through
-    is still asked about.
+    is still asked about. A COM error gives ``_NOT_CHECKED`` instead of
+    None, so that no later check at the gate (``_save_rule_at_gate``) puts
+    its refusal before this one.
     """
     if ctx is None or _session_mgr is None:
         return None
@@ -1055,7 +1068,9 @@ async def _refusal_at_gate(tool_name: str, args,
     c = managed.controller
     arguments = dict(args) if isinstance(args, Mapping) else {}
     if tool_name == "sap_send_key":
-        vkey = _KEY_MAP.get(arguments.get("key"))
+        key = arguments.get("key")
+        # Not a text: the tool's own validation error, not one of the gate.
+        vkey = _KEY_MAP.get(key) if isinstance(key, str) else None
         if vkey is None:
             return None
         check = lambda: c.check_vkey(vkey)  # noqa: E731
@@ -1065,13 +1080,8 @@ async def _refusal_at_gate(tool_name: str, args,
     else:
         return None
     try:
-        tool = await ctx.fastmcp.get_tool(tool_name)
+        tool = await _gate_tool(tool_name, arguments, ctx)
         if tool is None:
-            return None
-        # Arguments the tool would reject get its validation error, with a
-        # gate or without: not a refusal that only the gate gives.
-        schema = tool.parameters or {}
-        if not jsonschema.validators.validator_for(schema)(schema).is_valid(arguments):
             return None
         refusal = await _com(check)
         if not isinstance(refusal, dict):
@@ -1079,17 +1089,109 @@ async def _refusal_at_gate(tool_name: str, args,
         return tool.convert_result(refusal)
     except Exception:  # noqa: BLE001 - asked, and the body checks again
         logger.debug("Window on top not checked at the gate", exc_info=True)
+        return _NOT_CHECKED
+
+
+async def _gate_tool(tool_name: str, arguments: dict, ctx: Context):
+    """The tool *tool_name*, when the gate may work out the body's refusal
+    of *arguments*; else None. Arguments the tool would reject get its
+    validation error, with a gate or without: not a refusal that only the
+    gate gives."""
+    tool = await ctx.fastmcp.get_tool(tool_name)
+    if tool is None:
         return None
+    schema = tool.parameters or {}
+    if not jsonschema.validators.validator_for(schema)(schema).is_valid(arguments):
+        return None
+    return tool
+
+
+async def _save_rule_at_gate(tool_name: str, args,
+                             ctx: Context | None) -> None:
+    """A save the body would refuse by the rules per system is refused at
+    the gate as well, before the question of a confirmation point
+    (``all_writes``): the rule says ``deny``, or the session reports no
+    system to look the rule up by. Raised in the body's own words.
+
+    It reads what the body reads: the save target for F11 and the Save
+    button, the popup plan for a popup answer that may save. Where it cannot
+    work that out (no rule that depends on the system, no bound session, a
+    COM error), it lets the question be asked, and the body checks again in
+    the same COM job as the save.
+    """
+    if not config.save_by_system or ctx is None or _session_mgr is None:
+        return
+    managed = _session_mgr.get_existing(_session_key(ctx))
+    if managed is None or not managed.controller.is_connected:
+        return
+    c = managed.controller
+    arguments = dict(args) if isinstance(args, Mapping) else {}
+
+    def save_target():
+        return _system_of_target(c.save_target()), False
+
+    if tool_name == "sap_send_key":
+        key = arguments.get("key")
+        if not isinstance(key, str) or key not in _SAVE_KEYS:
+            return
+        read = save_target
+    elif tool_name == "sap_press_button":
+        button_id = arguments.get("button_id")
+        if not isinstance(button_id, str):
+            return
+        if is_save_button(button_id):
+            read = save_target
+        else:
+            def read():
+                if c.plan_popup_button(button_id) is None:
+                    return None
+                return c.session_system(), True
+    elif tool_name == "sap_handle_popup":
+        action = arguments.get("action", "read")
+        button_text = arguments.get("button_text", "")
+
+        def read():
+            if not c.plan_popup_action(action, button_text).get("save_risk"):
+                return None
+            return c.session_system(), True
+    else:
+        return
+    try:
+        if await _gate_tool(tool_name, arguments, ctx) is None:
+            return
+        found = await _com(read)
+    except Exception:  # noqa: BLE001 - asked, and the body checks again
+        logger.debug("Save rule not checked at the gate", exc_info=True)
+        return
+    if found is None:
+        return
+    system, popup = found
+    try:
+        rule = _save_rule(system)
+    except ValueError as exc:  # no system: the body's refusal, too
+        raise ToolError(f"Error calling tool '{tool_name}': {exc}") from exc
+    if rule.mode == SAVE_DENY:
+        exc = _save_denied(rule, tool_name, popup=popup)
+        raise ToolError(f"Error calling tool '{tool_name}': {exc}") from exc
 
 
 async def precheck_at_gate(tool_name: str, args,
                            ctx: Context | None = None) -> ToolResult | None:
-    """The precheck as the confirmation gate runs it: read-only mode and
-    the transaction policy raise, as in the tool body; then a call the body
-    would refuse because of the window on top returns that refusal, which
-    the gate returns without asking (``_refusal_at_gate``)."""
+    """The precheck as the confirmation gate runs it, in the body's order:
+    read-only mode and the transaction policy raise; a call the body would
+    refuse because of the window on top returns that refusal, which the
+    gate returns without asking (``_refusal_at_gate``); a save the rules
+    per system refuse raises (``_save_rule_at_gate``)."""
     await _policy_at_gate(tool_name, args, ctx)
-    return await _refusal_at_gate(tool_name, args, ctx)
+    refusal = await _window_at_gate(tool_name, args, ctx)
+    if refusal is _NOT_CHECKED:
+        # The body's first check could not be made here: asked, and the body
+        # makes both, in its own order.
+        return None
+    if refusal is not None:
+        return refusal
+    await _save_rule_at_gate(tool_name, args, ctx)
+    return None
 
 
 # The tools the "attach" check at every call lets pass. Those that make or

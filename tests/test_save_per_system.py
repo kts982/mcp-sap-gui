@@ -34,6 +34,7 @@ from mcp_types import ElicitResult as WireElicitResult
 from mcp_types import InputRequiredResult
 
 from mcp_sap_gui import confirmation, server
+from mcp_sap_gui.session_manager import SessionManager
 from mcp_sap_gui.systems import USER, parse_systems_file
 from tests.conftest import MCP_TEST_ERA
 from tests.test_popup_save_gate import (
@@ -1052,15 +1053,33 @@ class TestThroughAClient:
         assert result.is_error and DENIED in _text(result)
         assert asked == [] and not _sent(controller)
 
-    @pytest.mark.parametrize("tool,args", SAVE_CALLS[:1] + SAVE_CALLS[2:],
-                             ids=["F11", "the Save button"])
-    async def test_a_point_that_covers_every_write_asks_before_the_rule_is_read(
-            self, use, tools, tool, args):
-        """The question of all_writes is about the call and comes before
-        the server looks at the screen, as for every write. The save
-        question is not asked, and nothing is sent whatever the answer."""
-        use(confirmation_floor=["all_writes"])
-        controller = tools(_save_controller("PRD", "100"))
+
+
+@pytest.fixture
+def bound(monkeypatch):
+    """*controller* is the session bound to the chat, as the confirmation
+    gate finds it (the lifespan makes its own SessionManager: patched on
+    the class)."""
+    def _bound(controller):
+        monkeypatch.setattr(SessionManager, "get_existing",
+                            lambda self, key: SimpleNamespace(controller=controller))
+        return controller
+    return _bound
+
+
+def _controller_for(tool, args, system="PRD", client="100", user="TESTUSER"):
+    if (tool, args) in POPUP_CALLS:
+        return _popup_open(_Popups(system, client, user))
+    return _save_controller(system, client, user)
+
+
+class TestBeforeTheQuestionOfAPoint:
+    """With a confirmation point that covers every write (all_writes), a
+    save the rule refuses is refused before that question too: nobody is
+    asked about a save that cannot happen. Same order as a target below a
+    popup (window_covered) and an attach the rules deny."""
+
+    async def _call(self, tool, args, points=("all_writes",)):
         asked = []
 
         async def handler(message, response_type, params, context):
@@ -1068,11 +1087,145 @@ class TestThroughAClient:
             return ElicitResult(action="accept", content=response_type(value=True))
 
         async with Client(server.mcp, elicitation_handler=handler) as client:
+            if points:
+                await client.call_tool("sap_set_confirmation_points",
+                                       {"points": list(points)})
             result = await client.call_tool(tool, args, raise_on_error=False)
+        return result, asked
 
+    @pytest.mark.parametrize("tool,args", SAVE_CALLS + POPUP_CALLS,
+                             ids=SAVE_IDS + POPUP_IDS)
+    async def test_deny_is_refused_before_asking(
+            self, use, tools, bound, caplog, tool, args):
+        use()
+        controller = bound(tools(_controller_for(tool, args)))
+        caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
+
+        result, asked = await self._call(tool, args)
+
+        assert result.is_error
+        assert (POPUP_DENIED if (tool, args) in POPUP_CALLS else DENIED) in _text(result)
+        assert asked == []
+        if (tool, args) in POPUP_CALLS:
+            assert controller.session.log == []
+        else:
+            assert not _sent(controller)
+        # One audit line for the refusal, from the gate; the body never ran.
+        assert [o for _, _, o in _confirmations(caplog)] == ["denied_by_rule"]
+
+    @pytest.mark.parametrize("tool,args", SAVE_CALLS + POPUP_CALLS,
+                             ids=SAVE_IDS + POPUP_IDS)
+    async def test_the_refusal_reads_as_without_the_point(
+            self, use, tools, bound, tool, args):
+        use()
+        bound(tools(_controller_for(tool, args)))
+        gated, _ = await self._call(tool, args)
+        bound(tools(_controller_for(tool, args)))
+        ungated, _ = await self._call(tool, args, points=())
+
+        assert _text(gated) == _text(ungated)
+
+    @pytest.mark.parametrize("tool,args", SAVE_CALLS + POPUP_CALLS,
+                             ids=SAVE_IDS + POPUP_IDS)
+    async def test_ask_user_is_still_asked(self, use, tools, bound, tool, args):
+        use()
+        bound(tools(_controller_for(tool, args, client="200")))
+
+        result, asked = await self._call(tool, args)
+
+        assert asked and "all_writes" in asked[0]
+        assert "is refused on" not in _text(result)
+
+    @pytest.mark.parametrize("tool,args", SAVE_CALLS, ids=SAVE_IDS)
+    async def test_no_system_is_refused_before_asking(
+            self, use, tools, bound, tool, args):
+        """A logon screen: no user, so no client to look the rule up by. The
+        body refuses that before its question; so does the gate."""
+        use()
+        bound(tools(_save_controller("PRD", "000", "")))
+
+        result, asked = await self._call(tool, args)
+
+        assert result.is_error and "this session reports no" in _text(result)
+        assert asked == []
+
+    async def test_a_target_below_a_popup_comes_first(self, use, tools, bound,
+                                                      caplog):
+        """The body's order: the window on top, then the rule."""
+        use()
+        controller = bound(tools(_save_controller("PRD", "100")))
+        controller.covered_refusal_for.return_value = {
+            "button_id": SAVE_BUTTON, "error": "covered",
+            "error_code": "window_covered", "window_on_top": "wnd[1]"}
+        caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
+
+        result, asked = await self._call("sap_press_button",
+                                         {"button_id": SAVE_BUTTON})
+
+        assert "window_covered" in _text(result)
+        assert asked == []
+        assert _confirmations(caplog) == []
+
+    async def test_a_failed_window_read_keeps_the_bodys_order(
+            self, use, tools, bound, caplog):
+        """The gate could not read the window on top: it does not put the
+        rule's refusal before it. Asked, and the body refuses in its own
+        order, the window first."""
+        use()
+        controller = bound(tools(_save_controller("PRD", "100")))
+        controller.covered_refusal_for.side_effect = RuntimeError("COM")
+        controller.covered_refusal.return_value = {
+            "button_id": SAVE_BUTTON, "error": "covered",
+            "error_code": "window_covered", "window_on_top": "wnd[1]"}
+        caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
+
+        result, asked = await self._call("sap_press_button",
+                                         {"button_id": SAVE_BUTTON})
+
+        assert len(asked) == 1 and "all_writes" in asked[0]
+        assert "window_covered" in _text(result)
+        assert "denied_by_rule" not in [o for _, _, o in _confirmations(caplog)]
+        assert not _sent(controller)
+
+    @pytest.mark.parametrize("text", [RULES, None], ids=["rules", "no rules"])
+    @pytest.mark.parametrize("key", [["F11"], {"k": "F11"}, 11])
+    async def test_a_key_that_is_no_text_gets_the_tools_own_error(
+            self, use, tools, bound, text, key):
+        """Not an internal error of the gate: what the tool answers without
+        a gate."""
+        use(text)
+        bound(tools(_save_controller("PRD", "100")))
+        gated, _ = await self._call("sap_send_key", {"key": key})
+        ungated, _ = await self._call("sap_send_key", {"key": key}, points=())
+
+        assert gated.is_error and ungated.is_error
+        assert "Internal server error" not in _text(gated)
+        assert _text(gated) == _text(ungated)
+
+    async def test_a_failed_read_at_the_gate_asks_and_the_body_refuses(
+            self, use, tools, bound):
+        use()
+        controller = bound(tools(_save_controller("PRD", "100")))
+        controller.save_target.side_effect = [RuntimeError("COM"),
+                                              _target("PRD", "100")]
+
+        result, asked = await self._call("sap_send_key", {"key": "F11"})
+
+        assert len(asked) == 1 and "all_writes" in asked[0]
         assert result.is_error and DENIED in _text(result)
         assert not _sent(controller)
-        assert len(asked) == 1 and "all_writes" in asked[0]
+
+    async def test_no_rule_for_saves_reads_nothing_at_the_gate(
+            self, use, tools, bound):
+        use(text=None)
+        reads = []
+        for points in ((), ("all_writes",)):
+            controller = bound(tools(_save_controller("PRD", "100")))
+            await self._call("sap_send_key", {"key": "F11"}, points=points)
+            reads.append(controller.save_target.call_count)
+
+        # The body's own reads only: the gate adds none.
+        assert reads[0] == reads[1] > 0
 
 
 @modern_only
