@@ -37,19 +37,20 @@ The policy decides which transactions an assistant may start. What is dangerous 
 
 ### A policy for one SAP system
 
-`systems.json` in your own folder (`%APPDATA%\mcp-sap-gui\systems.json`, beside `policy.json`) sets the policy for single systems. A trial system open, one system as an allowlist, no save by the server on a third, everything else as before:
+`systems.json` in your own folder (`%APPDATA%\mcp-sap-gui\systems.json`, beside `policy.json`) sets the policy for single systems. A trial system open, one system as an allowlist, no save by the server on a third, a fourth the assistant does not work in at all, everything else as before:
 
 ```json
 {
   "systems": {
     "DEV/100": { "transactions": "open" },
     "QAS":     { "transactions": { "preset": "strict", "allow": ["MM03", "VA03"] } },
-    "PRD":     { "save": "deny" }
+    "TST":     { "save": "deny" },
+    "PRD":     { "attach": "deny" }
   }
 }
 ```
 
-- **How a system is written.** As the server shows it: `DEV/100` is client 100 of system DEV, `DEV` alone is every client of DEV. `"default"`, beside `"systems"`, is the entry for every system that is not named. An entry can set `transactions`, `save` or both, and for each of the two the server takes the first of the three that sets it. Patterns are not supported.
+- **How a system is written.** As the server shows it: `DEV/100` is client 100 of system DEV, `DEV` alone is every client of DEV. `"default"`, beside `"systems"`, is the entry for every system that is not named. An entry can set `attach`, `transactions` and `save`, each optional, and for each key the server takes the first of the three that sets it. Patterns are not supported.
 - **What `transactions` holds.** A preset name, or the object a policy file holds (`preset`, `block`, `allow`). The preset `open` exists only here: every transaction starts. The session commands (`/nex`, `/nend`, `/i`) stay blocked until the `allow` list of the entry names one; a wildcard does not open them. `open`, and an `allow` entry made of wildcards only, are accepted only in an entry with system and client, so every open system is named.
 - **How it counts.** An entry stands in for the general policy (the per-user `policy.json`, else the preset `default`) on its system, as one unit: lists are never merged. A system without an entry keeps the general policy.
 - **Launch options still count.** With `--policy-preset`, `--policy-file` or `MCP_SAP_GUI_POLICY_FILE` in the server entry, a transaction has to pass that policy on every system as well: a launch option is never loosened by `systems.json`. So `open` in the file does not open more than the option permits, and a strict entry in the file still holds under a policy file that someone named in a server entry. `--policy-preset` alone still takes the lists of your own `policy.json`, as it always did: an `allow` entry there opens a code under the preset. `--allowed-transactions` counts on every system.
@@ -57,9 +58,11 @@ The policy decides which transactions an assistant may start. What is dangerous 
 - **Where the file is.** Only in your own folder: no option and no variable names another place, so a project file cannot. It is read once at start. A file the server cannot read as intended stops the start with the file and the line. It also stops when `default` sets `transactions` while a `policy.json` stands in the same folder, because both would be your policy for the systems without an entry of their own: keep one of the two. An `allow` entry made of wildcards only cannot move into `default`, which does not take it.
 - **What `save` holds.** What happens at a save on that system, one of three values. `"deny"`: a save is refused there. F11, the Save button and a popup answer that may save get an error, and the save question is not asked; the entries stay on the screen and you save in SAP GUI yourself. The error tells the assistant to leave every save on that system to you. `"ask-user"`: you are asked, and only a person's yes counts: `--client-approves save` does not answer on that system, so a yes that comes faster than a person can give one is refused there as it is without the option. `"ask"`: you are asked as without the file. A system that no entry sets `save` for is asked about as before.
 - **What `save` does not do.** It covers what the save question covers, no more: a save through a menu or an application button is not recognised as one ([Known gaps](CONFIRMATIONS.md#known-gaps)), and `deny` does not stop the assistant from filling the screen. So `deny` is the strictest value the server has, not a lock on the system: what must never be saved there is a matter of the SAP user's authorizations. With the confirmation point `all_writes` on, its question still comes first, as for every write: it is asked before the server looks at the screen, and the refusal follows whatever the answer. `ask-user` is as strong as the check for a person, which goes by how fast the answer comes: a program that waits before it answers reads as a person. Where a program's yes must not count at all, write `deny`. While an entry says `deny` or `ask-user`, a session that is not logged on saves nothing, and a popup answer is pressed only if the session still reports the system the question was asked on.
-- **Not yet enforced.** The format has one more key, `attach`. A file that sets it stops the server.
+- **What `attach` holds.** `"deny"`: the assistant does not work in a session on that system. `sap_connect_existing` does not attach to it, and every later call is refused too when the session the chat is attached to is on such a system by then: the chat is detached, and the SAP window stays open for you. The second check is there because a session attached on the logon screen gets its client only at the logon. A session that is not logged on is judged by the entry of its system and by `default`, not by an entry for one client. `"allow"` on its own limits nothing; in the same file a more specific `allow` makes an exception to a broader `deny` (`"default": {"attach": "deny"}` with `"DEV/100": {"attach": "allow"}` opens DEV/100 only), but never to the machine-wide file.
+- **`sap_connect` and the password.** It checks before it types anything, by the system the logon screen reports and the client the logon leads to: its `client` argument (or `SAP_CLIENT`), else the client field. With neither, the client is not known, and the logon is refused when an entry for one client of that system says `deny`, because the logon may lead there; the assistant is told to pass the client. It checks again after the logon, and on a deny, or when the system cannot be read, it closes the window it opened.
+- **What `attach` does not do.** The tools that do not act through the session are not refused: `sap_disconnect`, `sap_set_confirmation_points`, the guides, and `sap_list_connections`, which still lists sessions on such a system with their system, client, user and window title. It binds this server, not SAP GUI: you work in that system as before.
 
-A refusal says what blocked: the entry of the system, the general policy (with the system the session is on), a launch option, `--allowed-transactions`, or the machine-wide rules file; for a save, the entry that says `deny`.
+A refusal says what blocked: the entry of the system, the general policy (with the system the session is on), a launch option, `--allowed-transactions`, or the machine-wide rules file; for a save or an attach, the entry that says `deny`.
 
 ### Rules for every user of a PC
 
@@ -89,7 +92,7 @@ A rollout where every save is refused and two groups of transactions do not star
 - **Protect the file.** Only an administrator can write the registry value, and the value is the administrator's word for where the file is. The file is as safe as its folder. A folder under `C:\Program Files` is read by every user and written by administrators only. `C:\ProgramData` is no such place: by default every user may create folders and files in it, so a user can make the folder before you do, and then owns it. Use a local disk, not a mapped drive letter, which a user can point somewhere else. Check with `icacls` that the users of the PC cannot write to the file or its folder. The server does not check that. A rule in a file its user can edit holds nothing.
 - **What it binds.** This server, as it is installed. It does not bind the user: someone who can run other programs on the PC can start a changed copy of the server, or drive SAP GUI without it. What a user must not do in SAP is a matter of SAP authorizations and of the scripting settings of the SAP system ([For Basis and security teams](#for-basis-and-security-teams)).
 - **What a refusal says.** That the machine-wide rules file blocked, with the entry, and that only an administrator can change it. It does not say where the file is: the path is in the server's start log and in the audit log.
-- **Not yet enforced.** `attach`, as in `systems.json`: a file that sets it stops the server.
+- **`attach`.** `"deny"` here counts as in `systems.json`, and an `"allow"` in your own file does not undo it.
 
 ### Checking the rules
 
@@ -109,6 +112,7 @@ The user's rules file: C:\Users\you\AppData\Roaming\mcp-sap-gui\systems.json
   "DEV/100": transactions preset 'open'
   "PRD": save deny
 
+On DEV/100, the assistant may attach to a session (no rule per system says "attach": "deny" for it).
 On DEV/100, a transaction starts when each of these permits it:
   - systems.json, entry "DEV/100": preset 'open'
 On DEV/100, a save is asked about ("ask", no rule sets it).
@@ -118,6 +122,7 @@ The session commands (/nex, /nend, /i) start only where a policy names them in i
 
 - **A way to test a file before a restart.** The files are read as at a start. One that cannot be used stops the check with the message a start would give, the file and the line.
 - **Give it the options of the server entry.** `--policy-preset`, `--policy-file` and `--allowed-transactions` count in the answer, and so does `MCP_SAP_GUI_POLICY_FILE` in the environment the check runs in. A check without them answers for a start without them.
+- **Whether the assistant may work there at all** is the first line under the system; with `"attach": "deny"` it names the file and the entry, and the rest still says what would count there.
 - **Every layer is listed.** A transaction has to pass each line under the system: the machine-wide rules file, a policy named by a launch option, your entry for the system or the general policy, and `--allowed-transactions`. "I wrote `open` and it is still blocked" has its answer in that list.
 - The system is the one you name. The server itself goes by what the SAP session reports.
 

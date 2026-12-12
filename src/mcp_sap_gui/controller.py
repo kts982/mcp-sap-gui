@@ -1058,7 +1058,9 @@ class SAPGUIControllerBase:
                 client: str = None,
                 user: str = None,
                 password: str = None,
-                language: str = None) -> SessionInfo:
+                language: str = None,
+                check: Optional[Callable[[Any, Any], Optional[str]]] = None,
+                ) -> SessionInfo:
         """
         Connect to an SAP system.
 
@@ -1071,6 +1073,16 @@ class SAPGUIControllerBase:
             user: SAP username (optional)
             password: SAP password (optional)
             language: Login language (optional, e.g., "EN")
+            check: Called with system ID and client; a text it returns is a
+                refusal. It is called before anything is typed, with the
+                system the new session reports and the client the logon
+                leads to (the one given here, else the one in the client
+                field, else None; a session that is logged on already gives
+                its own), and again after the logon with what the session
+                then reports (its client, else the one the logon led to).
+                A system that cannot be read is passed as None. On a
+                refusal the connection opened here is closed and the text
+                raised.
 
         Returns:
             SessionInfo with connection details
@@ -1098,6 +1110,22 @@ class SAPGUIControllerBase:
             self._owned_connection = self._connection
             self._owned_sessions = [self._session]
 
+            # Before the password is typed: the system is the one the logon
+            # screen reports, the client the one the logon leads to. The
+            # session's own client is no guide there (it reports 000), unless
+            # it is logged on already (single sign-on): then it is its own.
+            logon_client = None
+            if check is not None:
+                try:
+                    info = self._session.Info
+                    system, own_user, own = (info.SystemName, info.User,
+                                             info.Client)
+                except Exception:  # noqa: BLE001 - not readable: no system
+                    system, own_user, own = None, "", None
+                logon_client = (str(own) if own_user and own
+                                else self._logon_client(client))
+                self._refuse_logon(check(system, logon_client))
+
             # Fill login credentials if provided
             if client:
                 self._safe_set_field("wnd[0]/usr/txtRSYST-MANDT", str(client))
@@ -1112,6 +1140,15 @@ class SAPGUIControllerBase:
             has_credentials = password is not None
             if has_credentials:
                 self.send_vkey(VKey.ENTER)
+            # After the logon, by what the session reports now. A logon held
+            # up by a popup (several logons, a new password) reports no
+            # client yet: it leads to the client it was made in.
+            if check is not None:
+                try:
+                    system, own = self.session_system()
+                except Exception:  # noqa: BLE001 - not readable: no system
+                    system, own = None, None
+                self._refuse_logon(check(system, own or logon_client))
 
             logger.info("Connected successfully to %s as %s",
                          system_description, user or "(existing credentials)")
@@ -1130,6 +1167,35 @@ class SAPGUIControllerBase:
             raise SAPGUIError(
                 "Connection failed. Verify the SAP Logon entry and login screen state."
             )
+
+    def _logon_client(self, client: Optional[str]) -> Optional[str]:
+        """The client a logon from this logon screen leads to: *client* when
+        one is about to be typed, else the client field's text, else None
+        (an empty field: the system's default client, unknown here)."""
+        if client:
+            return str(client)
+        try:
+            shown = self._session.findById("wnd[0]/usr/txtRSYST-MANDT").Text
+        except Exception:  # noqa: BLE001 - no field: no client known
+            return None
+        shown = str(shown or "").strip()
+        return shown or None
+
+    def _refuse_logon(self, refusal: Optional[str]) -> None:
+        """Close the connection connect() opened and raise *refusal*, if
+        there is one."""
+        if refusal is None:
+            return
+        try:
+            closed = self.disconnect()
+        except Exception:  # noqa: BLE001 - the refusal is what counts
+            logger.warning("Closing the refused connection failed",
+                           exc_info=True)
+            closed = []
+        if not closed:
+            refusal += (" Closing that window failed: it may still be open; "
+                        "the user can close it in SAP GUI.")
+        raise SAPGUIError(refusal)
 
     def connect_to_existing_session(self, connection_index: int = 0,
                                      session_index: int = 0) -> SessionInfo:

@@ -1178,28 +1178,20 @@ class TestTheUsersFile:
 
 
 class TestWhatStopsTheStart:
-    @pytest.mark.parametrize("content,key,name,line", [
-        ('{"default": {"attach": "deny"}}', "attach", "default", 1),
-        ('{"systems": {\n "DEV/100": {"transactions": "open"},\n'
-         ' "PRD": {"attach": "deny"}}}', "attach", "PRD", 3),
-        ('{"systems": {\n "DEV/100": {"save": "ask", "attach": "allow"}}}',
-         "attach", "DEV/100", 2),
-        ('{"systems": {"PRD": {"attach": "allow"}}}', "attach", "PRD", 1),
+    @pytest.mark.parametrize("content", [
+        '{"default": {"attach": "deny"}}',
+        '{"systems": {\n "DEV/100": {"transactions": "open"},\n'
+        ' "PRD": {"attach": "deny"}}}',
+        '{"systems": {\n "DEV/100": {"save": "ask", "attach": "allow"}}}',
+        '{"systems": {"PRD": {"attach": "allow"}}}',
     ])
-    def test_a_key_that_is_not_enforced_yet(
-            self, user_appdata, content, key, name, line):
-        """Also a value that changes nothing ("attach": "allow"): the file
-        is refused by what it sets, not by what would follow from it."""
-        path = _write_rules(user_appdata, content)
+    def test_attach_is_enforced_and_stops_nothing(self, user_appdata, content):
+        """"attach" used to stop the start, as a key that was not enforced."""
+        _write_rules(user_appdata, content)
 
-        with pytest.raises(PolicyError) as refused:
-            srv_mod.user_rules_at_start()
+        rules = srv_mod.user_rules_at_start()
 
-        assert str(refused.value) == (
-            f'{path}, line {line}: the entry "{name}" sets "{key}". This '
-            'version of the server enforces only "transactions" and "save" '
-            "from this file and does not start with a rule it would not "
-            f'enforce. Remove "{key}" from the file.')
+        assert rules is not None and rules.places_that_set("attach")
 
     @pytest.mark.parametrize("content", [
         '{"default": {"save": "deny"}}',
@@ -1293,6 +1285,7 @@ class TestTheServerStart:
             "sha256": srv_mod.config.user_rules.sha256,
             "transactions_set_in": ["DEV/100", "DEV", "QAS/200"],
             "save_set_in": {},
+            "attach_set_in": {},
         }
         # The rules as read, so that the log says what was in force
         # without the file: the preset's lists with the entry's own.
@@ -1445,8 +1438,6 @@ class TestTheServerStart:
         ('{"systems": {"DEV/100": {"transactions": "open"},}}', "systems.json, line 1"),
         ('{"systems": {"DEV": {"transactions": "open"}}}',
          "only in an entry for one client"),
-        ('{"systems": {"PRD": {"attach": "deny"}}}', 'sets "attach"'),
-        ('{"default": {"save": "deny", "attach": "deny"}}', 'sets "attach"'),
         ('{"default": {"save": "never"}}', '"save" is "never"'),
         ('{"sytems": {}}', "unknown key"),
     ])
@@ -1516,14 +1507,15 @@ class TestARealServer:
         assert "SE38 is blocked by security policy" in await self._refusal(empty_appdata)
         assert "blocked by security policy" not in await self._refusal(with_rules)
 
-    def test_a_key_that_is_not_enforced_stops_the_process(self, tmp_path):
+    def test_a_file_with_attach_starts(self, tmp_path):
+        """"attach" used to stop the start; --show-policy ends at once."""
         appdata = _appdata_with_rules(tmp_path, '{"default": {"attach": "deny"}}')
 
         result = subprocess.run(
-            [sys.executable, *server_args(appdata)],
+            [sys.executable, *server_args(appdata, "--show-policy", "DEV/100")],
             capture_output=True, text=True, timeout=60,
             env={**__import__("os").environ, "MCP_SAP_GUI_POLICY_FILE": ""})
 
-        assert result.returncode == 2
-        assert 'rules per system: ' in result.stderr
-        assert 'sets "attach"' in result.stderr
+        assert result.returncode == 0, result.stderr
+        assert ('the rules per system say "attach": "deny" in the entry '
+                '"default" of systems.json.') in result.stdout

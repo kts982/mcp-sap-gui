@@ -34,8 +34,9 @@ from fastmcp import Context, FastMCP
 from fastmcp.apps import UI_EXTENSION_ID
 from fastmcp.exceptions import ToolError
 from fastmcp.server.lifespan import lifespan
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
-from mcp.types import ImageContent, TextContent
+from mcp.types import CallToolRequestParams, ImageContent, TextContent
 from mcp_types import InputRequiredResult
 from pydantic import BaseModel, ConfigDict
 
@@ -57,6 +58,7 @@ from .confirmation import (
     SETTABLE_POINTS,
     Ask,
     ConfirmationMiddleware,
+    _local_name,
     ask_user,
     build_relax_prompt,
     client_declared_dialogs,
@@ -78,6 +80,7 @@ from .controller import (
 )
 from .models import (
     _LEADING_EQUALS_RE,
+    SAPGUIError,
     SAPGUINotConnectedError,
     _is_namespaced_code,
     _split_transaction,
@@ -118,6 +121,7 @@ from .sap_controller import VKey
 from .session_manager import SessionManager
 from .strict import STRICT_ERRORS_ENV, StrictErrorMiddleware, strict_errors_from_env
 from .systems import (
+    ATTACH_VALUES,
     MACHINE,
     MACHINE_VALUE_SHOWN,
     SAVE_VALUES,
@@ -125,7 +129,6 @@ from .systems import (
     USER_FILE_NAME,
     RuleInForce,
     SystemsFile,
-    about_the_machine_file,
     load_machine_systems_file,
     load_user_systems_file,
 )
@@ -139,6 +142,7 @@ _DEFAULT_BLOCKED_TRANSACTIONS = list(PRESETS[DEFAULT_PRESET]["block"])
 # What a rule per system says about a save, from strict to loose:
 # refused; asked, and only a person's yes counts; asked as without rules.
 SAVE_DENY, SAVE_ASK_USER, SAVE_ASK = SAVE_VALUES
+ATTACH_ALLOW, ATTACH_DENY = ATTACH_VALUES
 
 # A code starts with a letter, a digit or '_' (a namespace puts /NAME/ in
 # front); after that come the characters policy.CODE_CHAR describes: F-02,
@@ -250,6 +254,16 @@ def _sets_transactions(rules: Optional[SystemsFile]) -> bool:
     return rules is not None and bool(rules.places_that_set("transactions"))
 
 
+def _denies_attach(rules: Optional[SystemsFile]) -> bool:
+    """True when some entry of the rules file says "attach": "deny". Where
+    all of them say "allow", which is what an attach is without rules,
+    nothing can be refused."""
+    return rules is not None and any(
+        rule.attach == ATTACH_DENY
+        for rule in (rules.default, *rules.systems.values())
+    )
+
+
 def _sets_save(rules: Optional[SystemsFile]) -> bool:
     """True when some entry of the rules file sets "save" to something
     other than "ask", which is what a save is without rules."""
@@ -287,8 +301,7 @@ class ServerConfig:
     # Only used to say so in a refusal.
     policy_lists_from_user_file: bool = False
     # The user's rules per SAP system (systems.json in the user's folder);
-    # None when there is no such file. Of its keys "transactions" and "save"
-    # are enforced so far: main() refuses a file that sets "attach".
+    # None when there is no such file.
     user_rules: Optional[SystemsFile] = None
     # The machine-wide rules per SAP system: the file an administrator names
     # in the registry; None when none is named. They can only tighten: a
@@ -349,6 +362,13 @@ class ServerConfig:
         self.user_sets_save = _sets_save(self.user_rules)
         self.machine_sets_save = _sets_save(self.machine_rules)
         self.save_by_system = self.user_sets_save or self.machine_sets_save
+        # An attach can be refused only where an entry says "deny": only
+        # then is the system of a session read for it, at the attach and at
+        # every later call (_attach_refusal).
+        self.user_denies_attach = _denies_attach(self.user_rules)
+        self.machine_denies_attach = _denies_attach(self.machine_rules)
+        self.attach_by_system = (
+            self.user_denies_attach or self.machine_denies_attach)
         unknown = sorted(set(self.confirmation_floor) - set(SETTABLE_POINTS))
         if unknown:
             raise ValueError(
@@ -1072,6 +1092,83 @@ async def precheck_at_gate(tool_name: str, args,
     return await _refusal_at_gate(tool_name, args, ctx)
 
 
+# The tools the "attach" check at every call lets pass. Those that make or
+# drop the binding check it themselves or must always work (a binding must
+# always be droppable); the others never act through the binding: a guide,
+# the confirmation points, the list of open sessions. Every other tool is
+# checked, also one added later.
+_PASS_THE_ATTACH_CHECK = frozenset({
+    "sap_connect", "sap_connect_existing", "sap_disconnect",
+    "sap_get_workflow_guide", "sap_get_transaction_guide",
+    "sap_set_confirmation_points", "sap_list_connections",
+})
+
+
+class _AttachRuleMiddleware(Middleware):
+    """"attach": "deny" at every call, not only at the attach.
+
+    What a binding points to can move to another client: a session attached
+    on the logon screen keeps its binding through the logon (seen on SAP GUI
+    8.10). So the system and client of the bound session are read before
+    every call, and a call on a denied one is refused, the binding dropped
+    and the SAP window left open. Nothing is read without an entry that says
+    deny. Inside audit, so that the refusal is logged, and outside the
+    confirmation gate, so that nobody is asked about a call that will not
+    run. Calls from a code-mode script pass here as well.
+    """
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        ctx = context.fastmcp_context
+        name = _local_name(context.message.name)
+        if (not config.attach_by_system or ctx is None
+                or _session_mgr is None or name in _PASS_THE_ATTACH_CHECK):
+            return await call_next(context)
+        try:
+            key = _session_key(ctx)
+        except Exception:  # noqa: BLE001 - the tool refuses as it does
+            return await call_next(context)
+        managed = _session_mgr.get_existing(key)
+        if managed is None:
+            return await call_next(context)
+        c = managed.controller
+
+        def check():
+            if not c.is_connected:
+                return None
+            refusal = _attach_refusal_of(c)
+            if refusal is not None:
+                _session_mgr.release(key, close_owned=False)
+            return refusal
+
+        try:
+            refusal = await _com(check)
+        except SAPGUINotConnectedError:
+            return await call_next(context)  # gone: the tool says so
+        except SAPGUIError as exc:  # busy and the like: not judged, kept
+            raise ToolError(f"Error calling tool '{name}': {exc}") from exc
+        except Exception as exc:  # noqa: BLE001 - not judged: not run
+            logger.debug("System of the session not readable for attach",
+                         exc_info=True)
+            raise ToolError(
+                f"Error calling tool '{name}': the system of the SAP session "
+                "could not be read to check the rules per system "
+                f"({type(exc).__name__}). Nothing was done; the agent is "
+                "still attached. Try again.") from exc
+        if refusal is not None:
+            raise ToolError(f"Error calling tool '{name}': {refusal}")
+        return await call_next(context)
+
+
+# Before the confirmation gate, so that nobody is asked about a call that
+# will not run; and once more behind it (registered after it, below): on the
+# handshake-era protocol the question waits inside the call for the answer,
+# and a logon made meanwhile would otherwise get this one call through.
+mcp.add_middleware(_AttachRuleMiddleware())
+
 # Registered here, not next to AuditMiddleware: the gate needs the RUNNING
 # module's helpers injected as callables. Importing the server module by name
 # from the middleware instead would load a second module copy under
@@ -1084,6 +1181,8 @@ mcp.add_middleware(ConfirmationMiddleware(
     # Read at call time: main() rebinds config.
     launch_points=lambda: config.client_approves,
 ))
+# The second "attach" check, behind the gate: see _AttachRuleMiddleware.
+mcp.add_middleware(_AttachRuleMiddleware())
 
 
 def _rules_need_system() -> bool:
@@ -1226,6 +1325,117 @@ def _who_can_change(rule: _SaveRule) -> str:
                 "loosen it.")
     return ("Only the user can change this, in that file, with a restart "
             "of the server.")
+
+
+def _attach_denied_by(system, *, logon: bool = False
+                      ) -> Optional[tuple[str, str, str]]:
+    """Which rule denies working in a session on *system*: the layer
+    (``MACHINE`` or ``USER``), the entry that says deny and the name looked
+    up; None where no rule does. The machine-wide file first: where both say
+    deny, it is the one named, because the user's file cannot undo it.
+
+    *system* is system ID and client as the session reports them; the client
+    is None for a session that is not logged on, which is then judged by its
+    system alone (and again once it is logged on). *logon*: a logon the
+    server is about to make, whose client is not known (None). Then an entry
+    for one client of the system that says deny refuses it as well: the
+    logon may lead to that client, and the password would be sent there.
+    Raises TypeError or ValueError when there is no system ID to look the
+    rule up by.
+    """
+    sid, client = system
+    files = [(layer, file) for layer, file in ((MACHINE, config.machine_rules),
+                                               (USER, config.user_rules))
+             if file is not None]
+    for layer, file in files:
+        value, place, name = file.attach_for(sid, client)
+        if value == ATTACH_DENY:
+            return layer, place, name
+    if logon and client is None:
+        for layer, file in files:
+            entries = file.clients_that_deny_attach(sid)
+            if entries:
+                return layer, entries[0], f"{sid}"
+    return None
+
+
+def _attach_where(layer: str, place: str) -> str:
+    if layer == MACHINE:
+        return (f"{_MACHINE_FILE} of this PC says \"attach\": \"deny\" in "
+                f"its entry \"{place}\"")
+    return (f"the rules per system say \"attach\": \"deny\" in the entry "
+            f"\"{place}\" of {USER_FILE_NAME}")
+
+
+# How a refusal of "attach" ends: what became of the session.
+_ATTACHED_LEFT = ("Nothing was done, and the agent is not attached to any "
+                  "SAP session now; the session's window stays open.")
+_OPENED_CLOSED = "The server closes the SAP window it opened for this."
+
+
+def _attach_refusal(system, *, opened: bool = False) -> Optional[str]:
+    """The refusal for working in a session on *system*, else None.
+
+    *opened*: a logon ``sap_connect`` is about to make or has made in a
+    window it opened, which it closes on a refusal (``_attach_denied_by``
+    with *logon*); else the session is left open and the agent detached.
+
+    *system* is system ID and client as the session reports them now
+    (``SAPGUIController.session_system``). "attach" is "deny" when the
+    machine-wide file or the user's file says so for that system and client
+    (in each file the most specific entry counts). With such a rule and no
+    system to look it up by, that is a refusal, never "no entry matches":
+    the entry that does match may be the one that says deny.
+    """
+    if not config.attach_by_system:
+        return None
+    try:
+        denied = _attach_denied_by(system, logon=opened)
+    except (TypeError, ValueError):
+        shown = repr(system)
+        if len(shown) > 60:
+            shown = shown[:57] + "..."
+        files = _rule_files(user=config.user_denies_attach,
+                            machine=config.machine_denies_attach)
+        return (
+            "Whether the assistant may work in a session depends on the SAP "
+            f"system here (rules per system in {files}), and this session "
+            f"reports no system ID to look the rule up by (got {shown}). "
+            + (_OPENED_CLOSED if opened else _ATTACHED_LEFT)
+        )
+    if denied is None:
+        return None
+    layer, place, name = denied
+    if opened and system[1] is None and "/" in place:
+        # The logon's client is not known, and an entry for one client of
+        # the system says deny: it may be the client the logon leads to.
+        what = (f"The assistant may not log on to {name} without naming the "
+                "client: the client field is empty, so the client the logon "
+                f"leads to is not known, and {_attach_where(layer, place)}. "
+                f"{_OPENED_CLOSED} Pass the client the user named as `client`.")
+    else:
+        what = (f"The assistant may not work in a session on {name}: "
+                f"{_attach_where(layer, place)}. "
+                + (_OPENED_CLOSED if opened else _ATTACHED_LEFT))
+    if layer == MACHINE:
+        who = ("Only an administrator of this PC can change this, in that "
+               "file. The user's own files and the launch options cannot "
+               "loosen it.")
+    else:
+        who = ("Only the user can change this, in that file, with a restart "
+               "of the server.")
+    return f"{what} Tell the user. {who}"
+
+
+def _attach_refusal_of(c) -> Optional[str]:
+    """``_attach_refusal`` for the session *c* is bound to, read now. Runs
+    on the COM thread. A read that fails raises (a busy session, a COM
+    error): the call fails without being judged, and ``_com`` retries what
+    is transient. Only values that are no system ID and client are judged,
+    as no system."""
+    if not config.attach_by_system:
+        return None
+    return _attach_refusal(c.session_system())
 
 
 def _save_denied(rule: _SaveRule, tool: str, *, popup: bool = False) -> ValueError:
@@ -2100,6 +2310,11 @@ async def sap_connect(
     kwargs["password"] = os.environ.get("SAP_PASSWORD") or None
     # Strip None values so controller uses its own defaults
     kwargs = {k: v for k, v in kwargs.items() if v is not None}
+    if config.attach_by_system:
+        # Checked on the logon screen before the password is typed, and
+        # again after the logon; a refused connection is closed.
+        kwargs["check"] = lambda system, client: _attach_refusal(
+            (system, client), opened=True)
     info = _to_dict(await _com(lambda: c.connect(**kwargs)))
     return {**info, **_dialog_notice(ctx), **await _rules_notice(c)}
 
@@ -2278,9 +2493,24 @@ async def sap_connect_existing(
     attach_point = ATTACH_POINT in active_confirmation_points(ctx)
 
     if system is None and not attach_point:
-        info = _to_dict(await _com(
-            lambda: c.connect_to_existing_session(connection_index, session_index)
-        ))
+        def attach_by_index():
+            info = c.connect_to_existing_session(connection_index,
+                                                 session_index)
+            # In the same COM call, so that nothing runs on the session
+            # before it is checked.
+            try:
+                refusal = _attach_refusal_of(c)
+            except Exception:
+                c.disconnect()  # not judged: not attached
+                raise
+            if refusal is not None:
+                c.disconnect()  # attached, not opened: nothing is closed
+            return info, refusal
+
+        info, refusal = await _com(attach_by_index)
+        if refusal is not None:
+            raise ValueError(refusal)
+        info = _to_dict(info)
         session_id = await _com(lambda: getattr(getattr(c, "_session", None),
                                                 "Id", None))
         chosen = {"system": info.get("system_name"), "client": info.get("client"),
@@ -2350,11 +2580,20 @@ async def sap_connect_existing(
             if pick.get(key) is not None and attached.get(key) is not None
             and str(pick[key]) != str(attached[key])
         ]
-        if changed:
+        refusal = None
+        if not changed:
+            try:
+                refusal = _attach_refusal_of(c)
+            except Exception:
+                c.disconnect()  # not judged: not attached
+                raise
+        if changed or refusal is not None:
             c.disconnect()  # attached, not opened: nothing is closed
-        return info, attached, changed
+        return info, attached, changed, refusal
 
-    info, attached, changed = await _com(attach_checked)
+    info, attached, changed, refusal = await _com(attach_checked)
+    if refusal is not None:
+        raise ValueError(refusal)
     if changed:
         raise ValueError(
             "The open SAP sessions changed while the session was being chosen: "
@@ -4039,44 +4278,29 @@ def _settings_event(args, config: "ServerConfig", ts: str) -> dict:
     return event
 
 
-# The keys of an entry of systems.json this server enforces. The format has
-# three; a file that sets one of the others stops the start, because a rule
-# that is written and not enforced is looser than the file reads.
-_ENFORCED_RULE_KEYS = ("transactions", "save")
-
-
 def machine_rules_at_start() -> Optional[SystemsFile]:
     """The machine-wide rules file as this run may use it; None when the
     registry names none.
 
     Raises PolicyError, which stops the start, when the registry value does
-    not name one readable rules file, and for a key that is not enforced
-    yet.
+    not name one readable rules file. This server enforces every key of the
+    format; the reader refuses any other.
     """
-    rules = load_machine_systems_file(_normalize_transaction_code)
-    if rules is not None:
-        try:
-            _refuse_unenforced_keys(rules)
-        except PolicyError as exc:
-            # As every message about that file ends: the user who reads it
-            # cannot remove the key.
-            raise PolicyError(about_the_machine_file(str(exc))) from exc
-    return rules
+    return load_machine_systems_file(_normalize_transaction_code)
 
 
 def user_rules_at_start() -> Optional[SystemsFile]:
     """The user's systems.json as this run may use it; None without a file.
 
     Raises PolicyError, which stops the start, for a file that cannot be
-    read as intended, for a key that is not enforced yet, and when "default"
-    sets "transactions" while a policy.json stands in the user's folder as
-    well: both would be the policy for every system, and one of the two
-    block lists would be dropped without notice.
+    read as intended, and when "default" sets "transactions" while a
+    policy.json stands in the user's folder as well: both would be the
+    policy for every system, and one of the two block lists would be
+    dropped without notice.
     """
     rules = load_user_systems_file(_normalize_transaction_code)
     if rules is None:
         return None
-    _refuse_unenforced_keys(rules)
     if rules.default.transactions is not None:
         general = default_policy_path()
         if os.path.isfile(general):
@@ -4091,24 +4315,6 @@ def user_rules_at_start() -> Optional[SystemsFile]:
                 "wildcards only cannot move: \"default\" does not take it."
             )
     return rules
-
-
-def _refuse_unenforced_keys(rules: SystemsFile) -> None:
-    """Raise PolicyError for a rules file that sets a key this version does
-    not enforce: the user's file or the machine-wide one."""
-    for key in ("attach", "transactions", "save"):
-        if key in _ENFORCED_RULE_KEYS:
-            continue
-        places = rules.places_that_set(key)
-        if places:
-            name, line = places[0]
-            raise PolicyError(
-                f"{rules.path}, line {line}: the entry \"{name}\" sets "
-                f"\"{key}\". This version of the server enforces only "
-                + " and ".join(f'"{enforced}"' for enforced in _ENFORCED_RULE_KEYS)
-                + " from this file and does not start with a rule it would "
-                f"not enforce. Remove \"{key}\" from the file."
-            )
 
 
 def _rules_file_event(rules: SystemsFile) -> dict:
@@ -4127,6 +4333,8 @@ def _rules_file_event(rules: SystemsFile) -> dict:
             }
         if rule.save is not None:
             said["save"] = rule.save
+        if rule.attach is not None:
+            said["attach"] = rule.attach
         if said:
             entries[name] = said
     return {
@@ -4140,6 +4348,12 @@ def _rules_file_event(rules: SystemsFile) -> dict:
             for name, rule in [("default", rules.default),
                                *rules.systems.items()]
             if rule.save is not None
+        },
+        "attach_set_in": {
+            name: rule.attach
+            for name, rule in [("default", rules.default),
+                               *rules.systems.items()]
+            if rule.attach is not None
         },
     }
 
@@ -4254,8 +4468,17 @@ def _policy_report(system: Optional[str]) -> str:
             f"{system!r} names no client. A rule is looked up by system ID "
             "and client: write both, such as DEV/100")
     name = f"{sid}/{client}"
-    lines += ["", f"On {name}, a transaction starts when each of these "
-                  "permits it:"]
+    denied = _attach_denied_by((sid, client))
+    lines += ["", (
+        # The rest of the report still says what would count there, for
+        # when the rule is changed.
+        f"On {name}, the assistant may not attach to a session or work in "
+        f"one: {_attach_where(*denied[:2])}."
+        if denied else
+        f"On {name}, the assistant may attach to a session (no rule per "
+        "system says \"attach\": \"deny\" for it).")]
+    lines.append(f"On {name}, a transaction starts when each of these "
+                 "permits it:")
     for layer in _transaction_layers((sid, client)):
         if layer["layer"] == "allowlist":
             lines.append("  - --allowed-transactions: "
@@ -4661,6 +4884,11 @@ def main():
                 "Machine-wide rules: save set in %s",
                 ", ".join(f"{name} {value}" for name, value
                           in described["save_set_in"].items()))
+        if described["attach_set_in"]:
+            logger.info(
+                "Machine-wide rules: attach set in %s",
+                ", ".join(f"{name} {value}" for name, value
+                          in described["attach_set_in"].items()))
     if user_rules is not None:
         described = _rules_file_event(user_rules)
         by_system = described["transactions_set_in"]
@@ -4683,6 +4911,13 @@ def main():
                 "a save is asked about as before",
                 user_rules.path,
                 ", ".join(f"{name} {value}" for name, value in save_by.items()))
+        if described["attach_set_in"]:
+            logger.info(
+                "Rules per system: %s sets attach: %s. Checked at the attach "
+                "and at every later call",
+                user_rules.path,
+                ", ".join(f"{name} {value}" for name, value
+                          in described["attach_set_in"].items()))
     if config.save_by_system and config.client_approves:
         logger.warning(
             "--client-approves counts only where the rule for a save is "

@@ -1252,6 +1252,7 @@ class TestTheServerStart:
             },
             "transactions_set_in": ["default", "PRD", "DEV/100"],
             "save_set_in": {"QAS": "deny"},
+            "attach_set_in": {},
         }
         assert "systems_file" not in event
         said = " ".join(record.getMessage() for record in caplog.records)
@@ -1288,28 +1289,33 @@ class TestTheServerStart:
         assert _layer("VA01", ("DEV", "100")) == "general"
         assert _layer("MM03", ("DEV", "100")) is None
 
-    @pytest.mark.parametrize("content,name,line", [
-        ('{"default": {"attach": "deny"}}', "default", 1),
-        ('{"systems": {\n "PRD": {"save": "deny", "attach": "deny"}}}', "PRD", 2),
-        ('{"systems": {"DEV/100": {"attach": "allow"}}}', "DEV/100", 1),
+    @pytest.mark.parametrize("content,denied,allowed,set_in", [
+        ('{"default": {"attach": "deny"}}', ("DEV", "100"), None,
+         {"default": "deny"}),
+        ('{"systems": {\n "PRD": {"save": "deny", "attach": "deny"}}}',
+         ("PRD", "100"), ("DEV", "100"), {"PRD": "deny"}),
+        ('{"systems": {"DEV/100": {"attach": "allow"}}}', None, ("DEV", "100"),
+         {"DEV/100": "allow"}),
     ])
-    def test_a_key_that_is_not_enforced_yet_stops_it(
-            self, user_appdata, machine_file, monkeypatch, tmp_path, capsys,
-            content, name, line):
-        path = machine_file(content)
+    def test_attach_starts_and_is_in_force(
+            self, user_appdata, machine_file, monkeypatch, tmp_path,
+            content, denied, allowed, set_in):
+        """"attach" used to stop the start, as a key that was not enforced."""
+        machine_file(content)
 
-        with pytest.raises(SystemExit) as stopped:
-            _main(monkeypatch, tmp_path)
+        policy = _main(monkeypatch, tmp_path)
 
-        assert stopped.value.code == 2
-        assert (
-            f'machine-wide rules: {path}, line {line}: the entry "{name}" '
-            'sets "attach". This version of the server enforces only '
-            '"transactions" and "save" from this file and does not start '
-            "with a rule it would not enforce. Remove \"attach\" from the "
-            "file. This is the machine-wide rules file, named by the registry "
-            f"value {VALUE_SHOWN}. {NO_START}"
-        ) in capsys.readouterr().err
+        # The audit log says what was in force, without the file.
+        said = policy["machine_systems_file"]
+        assert said["attach_set_in"] == set_in
+        assert {name: said["rules"][name]["attach"] for name in set_in} == set_in
+        if denied is not None:
+            assert "machine-wide rules file of this PC says" in (
+                server._attach_refusal(denied))
+        if allowed is not None:
+            assert server._attach_refusal(allowed) is None
+        # "allow" everywhere refuses nothing, so nothing is read for it.
+        assert server.config.attach_by_system is (denied is not None)
 
     @pytest.mark.parametrize("content,said", [
         (None, "Cannot read"),
@@ -1444,21 +1450,28 @@ class TestARealServer:
         assert "machine-wide rules: Cannot read" in result.stderr
         assert "named by the registry value" in result.stderr
 
-    def test_a_key_that_is_not_enforced_stops_the_process(
+    async def test_attach_is_refused_in_a_running_server(
             self, empty_appdata, tmp_path):
+        """No SAP here, so no session is attached either way. With a rule
+        that says deny the server starts (it used to stop) and a call goes
+        on to the missing SAP GUI: the rule needs a session to judge."""
+        from fastmcp import Client
+        from fastmcp.client.transports import StdioTransport
+
         machine = tmp_path / "rules.json"
         machine.write_text('{"default": {"attach": "deny"}}', encoding="utf-8")
+        transport = StdioTransport(
+            command=sys.executable,
+            args=server_args(empty_appdata, machine_file=str(machine)),
+            env={"MCP_SAP_GUI_POLICY_FILE": ""})
+        async with Client(transport, init_timeout=30) as client:
+            result = await client.call_tool(
+                "sap_get_session_info", {}, raise_on_error=False)
 
-        result = subprocess.run(
-            [sys.executable,
-             *server_args(empty_appdata, machine_file=str(machine))],
-            capture_output=True, text=True, timeout=60,
-            env={**os.environ, "MCP_SAP_GUI_POLICY_FILE": ""})
-
-        assert result.returncode == 2
-        assert "machine-wide rules: " in result.stderr
-        assert 'sets "attach"' in result.stderr
-        assert "An administrator of this PC has to correct it" in result.stderr
+        assert result.is_error
+        text = "".join(block.text for block in result.content
+                       if hasattr(block, "text"))
+        assert "attach" not in text
 
     async def test_the_running_server_goes_by_the_file(
             self, empty_appdata, tmp_path):
