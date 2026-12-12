@@ -183,12 +183,16 @@ class TestTheReport:
 
     @pytest.mark.parametrize("system,what_counts", [
         ("dev/100",
+         "On DEV/100, the assistant may attach to a session (no rule per "
+         "system says \"attach\": \"deny\" for it).\n"
          "On DEV/100, a transaction starts when each of these permits it:\n"
          "  - the machine-wide rules file, entry \"DEV/100\": preset 'open'\n"
          "  - systems.json, entry \"DEV/100\": preset 'open'\n"
          "On DEV/100, a save is asked about (\"ask\", set by systems.json, "
          "entry \"DEV/100\").\n"),
         ("QAS/100",
+         "On QAS/100, the assistant may attach to a session (no rule per "
+         "system says \"attach\": \"deny\" for it).\n"
          "On QAS/100, a transaction starts when each of these permits it:\n"
          "  - the machine-wide rules file, entry \"default\": preset 'open', "
          "also blocks F-*, FB*\n"
@@ -197,6 +201,8 @@ class TestTheReport:
          "On QAS/100, a save is refused (\"deny\", set by the machine-wide "
          "rules file, entry \"QAS\").\n"),
         ("PRD/100",
+         "On PRD/100, the assistant may attach to a session (no rule per "
+         "system says \"attach\": \"deny\" for it).\n"
          "On PRD/100, a transaction starts when each of these permits it:\n"
          "  - the machine-wide rules file, entry \"PRD\": preset 'strict'\n"
          "  - systems.json, entry \"PRD/100\": preset 'default', also allows "
@@ -210,6 +216,35 @@ class TestTheReport:
         assert server._policy_report(system) == (
             HEAD + "Transaction policy: preset 'default' (built in, no policy "
             "file)\n" + FILES + "\n" + what_counts + SESSION_COMMANDS)
+
+    @pytest.mark.parametrize("machine,user,system,said", [
+        ('{"systems": {"PRD": {"attach": "deny"}}}', None, "PRD/100",
+         "On PRD/100, the assistant may not attach to a session or work in "
+         "one: the machine-wide rules file of this PC says \"attach\": "
+         "\"deny\" in its entry \"PRD\".\n"),
+        (None, '{"default": {"attach": "deny"}, "systems": {"DEV/100": '
+               '{"attach": "allow"}}}', "DEV/200",
+         "On DEV/200, the assistant may not attach to a session or work in "
+         "one: the rules per system say \"attach\": \"deny\" in the entry "
+         "\"default\" of systems.json.\n"),
+        (None, '{"default": {"attach": "deny"}, "systems": {"DEV/100": '
+               '{"attach": "allow"}}}', "DEV/100",
+         "On DEV/100, the assistant may attach to a session (no rule per "
+         "system says \"attach\": \"deny\" for it).\n"),
+        # The machine-wide file cannot be loosened by the user's.
+        ('{"systems": {"DEV": {"attach": "deny"}}}',
+         '{"systems": {"DEV/100": {"attach": "allow"}}}', "DEV/100",
+         "the machine-wide rules file of this PC says \"attach\": \"deny\" "
+         "in its entry \"DEV\".\n"),
+    ])
+    def test_attach(self, use, machine, user, system, said):
+        use(machine, user)
+
+        report = server._policy_report(system)
+
+        assert said in report
+        # The rest still says what would count there.
+        assert f"On {system}, a transaction starts when" in report
 
     def test_a_launch_option_and_the_allowlist(self, use):
         use(MACHINE_RULES, USER_RULES, allowed_transactions=["VA01", "FB01"],
@@ -383,3 +418,21 @@ class TestARealProcess:
         assert ("  - the machine-wide rules file, entry \"PRD\": preset "
                 "'strict'\n") in result.stdout
         assert "  - the general policy: preset 'default'\n" in result.stdout
+
+    def test_a_file_with_attach_starts_and_says_so(self, empty_appdata, tmp_path):
+        """"attach" used to stop the start, as a key that was not enforced."""
+        machine = tmp_path / "rules.json"
+        machine.write_text('{"systems": {"PRD": {"attach": "deny"}}}',
+                           encoding="utf-8")
+
+        result = subprocess.run(
+            [sys.executable,
+             *server_args(empty_appdata, "--show-policy", "PRD/100",
+                          machine_file=str(machine))],
+            capture_output=True, text=True, timeout=60,
+            env={**os.environ, "MCP_SAP_GUI_POLICY_FILE": ""})
+
+        assert result.returncode == 0, result.stderr
+        assert ("On PRD/100, the assistant may not attach to a session or "
+                "work in one: the machine-wide rules file of this PC says "
+                "\"attach\": \"deny\" in its entry \"PRD\".\n") in result.stdout

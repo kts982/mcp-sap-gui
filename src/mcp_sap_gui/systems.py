@@ -15,7 +15,9 @@ system::
 
 An entry holds up to three keys, each optional:
 
-- ``attach``: ``allow`` or ``deny``. May the agent attach to the system.
+- ``attach``: ``allow`` or ``deny``. May the agent attach to a session on
+  the system and work in it. Checked at the attach and at every later call:
+  a session attached on the logon screen gets its client only at the logon.
 - ``transactions``: a preset name, or the object a policy file holds
   (``preset``, ``block``, ``allow``). Which transactions may start there.
 - ``save``: ``deny``, ``ask-user`` or ``ask``. What happens at a save.
@@ -181,6 +183,49 @@ class SystemsFile:
                     set_in[key] = place
                     break
         return RuleInForce(system=name, set_in=set_in, **values)
+
+    def attach_for(
+        self, system: str, client: Optional[str],
+    ) -> Tuple[Optional[str], str, str]:
+        """``attach`` for the system and client a session reports: the value
+        (None where no place sets it), the place that set it (``DEV/100``,
+        ``DEV``, ``default``; empty where none did) and the name looked up.
+
+        *client* None is a session that is not logged on: a logon screen
+        has no client yet (SAP reports 000 there, whatever its field shows).
+        Then only the system's own entry and ``default`` are asked. An
+        entry for one client of that system cannot apply yet: the session is
+        asked again once it reports a client (seen on SAP GUI 8.10: a session
+        attached on the logon screen keeps its binding through the logon).
+
+        Raises ValueError when they do not have the shape of a system ID and
+        a client, as ``rule_for`` does.
+        """
+        if client is not None:
+            rule = self.rule_for(system, client)
+            return rule.attach, rule.set_in.get("attach", ""), rule.system
+        match = (_SYSTEM_KEY_RE.fullmatch(system)
+                 if isinstance(system, str) else None)
+        if not match or match.group(2) is not None:
+            raise ValueError(f"Not a system ID: {system!r}")
+        sid = match.group(1).upper()
+        for place, rule in ((sid, self.systems.get(sid)),
+                            ("default", self.default)):
+            if rule is not None and rule.attach is not None:
+                return rule.attach, place, sid
+        return None, "", sid
+
+    def clients_that_deny_attach(self, system: str) -> List[str]:
+        """The entries for one client of *system* that say "attach":
+        "deny", as written (``DEV/100``). For a logon whose client is not
+        known yet: one of them may be the client it leads to."""
+        match = (_SYSTEM_KEY_RE.fullmatch(system)
+                 if isinstance(system, str) else None)
+        if not match or match.group(2) is not None:
+            raise ValueError(f"Not a system ID: {system!r}")
+        prefix = match.group(1).upper() + "/"
+        return [name for name, rule in self.systems.items()
+                if name.startswith(prefix) and rule.attach == "deny"]
 
     def places_that_set(self, key: str) -> List[Tuple[str, int]]:
         """The entries that set *key*, each with its line: ``default`` first,
