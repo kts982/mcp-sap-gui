@@ -43,6 +43,8 @@ Reading below a popup works, but not a read that scrolls (`sap_read_table` with 
 
 `sap_send_key` sends its key to the window on top. On a popup that looks like a save prompt, or whose question cannot be read (SAP's "Data may be lost." shows its text in an HTML viewer that scripts cannot read), a key that would answer the popup in a way nobody has seen is not sent. F12, F1 and F4 are always sent; a key for which the popup has its own toolbar button is judged by that button, so F3 on a Back button goes through. The result is an error with `error_code: popup_needs_an_answer`; answer with `sap_handle_popup`, pressing the button by its text, or cancel.
 
+With a confirmation point on (`field_writes`, `all_writes`), you are not asked about such a call: the refusal comes before the question.
+
 The window with the highest number counts as on top. A window that is not modal was not tested: while one is open, the main window below it counts as covered too. Close it first.
 
 ## "SAP GUI did not set the focus"

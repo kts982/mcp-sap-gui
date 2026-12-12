@@ -292,7 +292,9 @@ def acts_on(*params: str,
     (``get_tree_node_children`` acts only with ``expand``).
 
     The marker ``acts_on`` on the method lets a test find every write tool
-    whose controller method lacks the check.
+    whose controller method lacks the check; ``covered_refusal_for`` runs
+    the same check without the method (the confirmation gate does, before
+    it asks).
     """
     def decorate(method):
         signature = inspect.signature(method)
@@ -306,25 +308,33 @@ def acts_on(*params: str,
             bound.apply_defaults()
             arguments = bound.arguments
             if when is None or when(arguments):
-                targets: List[Any] = []
-                context: Dict[str, Any] = {}
-                for name in params:
-                    value = arguments.get(name)
-                    if isinstance(value, dict):
-                        # IDs only: the values can be passwords.
-                        targets.extend(value)
-                        context[name] = list(value)
-                    else:
-                        targets.append(value)
-                        context[name] = value
-                refusal = self.covered_refusal(targets, context)
+                refusal = self.covered_refusal(*_acts_on_targets(params, arguments))
                 if refusal is not None:
                     return refusal
             return method(self, *args, **kwargs)
 
         guarded.acts_on = params
+        guarded.acts_on_when = when
         return guarded
     return decorate
+
+
+def _acts_on_targets(params: Iterable[str], arguments: Dict[str, Any]):
+    """The targets and the result context of an ``acts_on`` check: the
+    values of *params* in *arguments*; a dict names its elements by its
+    keys, and the context holds those keys only (the values can be
+    passwords)."""
+    targets: List[Any] = []
+    context: Dict[str, Any] = {}
+    for name in params:
+        value = arguments.get(name)
+        if isinstance(value, dict):
+            targets.extend(value)
+            context[name] = list(value)
+        else:
+            targets.append(value)
+            context[name] = value
+    return targets, context
 
 
 def _identity_dict(system: Any, client: Any, user: Any) -> Dict[str, str]:
@@ -728,6 +738,18 @@ class SAPGUIControllerBase:
         result["window_on_top"] = top_id
         result["screen"] = self.get_screen_info()
         return result
+
+    def covered_refusal_for(
+        self, method_name: str, arguments: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """The refusal the ``acts_on`` method *method_name* would return for
+        *arguments* (by parameter name), without running it; None when it
+        would run. Acts on nothing."""
+        method = getattr(type(self), method_name)
+        when = method.acts_on_when
+        if when is not None and not when(arguments):
+            return None
+        return self.covered_refusal(*_acts_on_targets(method.acts_on, arguments))
 
     def _check_still_on_top(self, element_id: Any) -> None:
         """Raise WindowCoveredError when a popup now lies above the window

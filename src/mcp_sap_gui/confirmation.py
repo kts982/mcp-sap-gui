@@ -961,7 +961,13 @@ class ConfirmationMiddleware(Middleware):
         # system it reads the system of the session first, a COM call.
         checked = self._precheck(tool_name, args, ctx)
         if inspect.isawaitable(checked):
-            await checked
+            checked = await checked
+        if isinstance(checked, ToolResult):
+            # The tool body would refuse the call (a target below an open
+            # popup): its refusal, never a question about it, and no
+            # confirmed_by_user on it.
+            logger.debug("confirmation gate: %s refused before asking", tool_name)
+            return checked
 
         answer = await ask_user(
             ctx,

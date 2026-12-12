@@ -21,6 +21,8 @@ For single SAP systems you can make this stricter with `save` in [`systems.json`
 | `all_writes` | Every tool that can change something, including ones that only select, scroll or navigate. Strict and noisy; a save then asks twice, once for the point and once for the save |
 | `attach` | Attaching to an SAP session: you pick the session from a list of every open one (system, session number, client, user, transaction, window title), unless the assistant names a system with exactly one open session |
 
+You are not asked about a call the server would refuse anyway: in read-only mode, a transaction the policy blocks, an action on a window below an open popup ([A popup is open](TROUBLESHOOTING.md#a-popup-is-open)), or a key the popup on top would take unseen. The assistant gets the refusal at once, the same one it gets without a confirmation point.
+
 ## What a question looks like
 
 The server's text says what is about to happen and where (*"You are about to send 'F11' which triggers Save (F11) in SAP. [...] It goes to screen 'Maintain User Profile (SU3, SAPLSUU5, 100)' on system DEV/100."*), and the answer is labelled with what a yes does: *Yes, save*, *Yes, run it*, *Yes, press 'No'*. Each client draws it its own way: a checkbox and Accept (Claude Code CLI), Yes / No (GitHub Copilot CLI), True / False and Submit (VS Code, Codex). Only a yes goes ahead; anything else, including closing the question, is a no.
