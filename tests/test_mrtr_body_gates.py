@@ -268,6 +268,7 @@ async def test_popup_answer_for_the_same_popup_is_pressed(default_config):
     controller.plan_popup_action.side_effect = (
         lambda action, button_text: _popup_plan(["Save changes?"]))
     controller.apply_popup_plan.return_value = {"action": "pressed"}
+    controller.popup_changed.return_value = None  # the same popup at the press
     with patch.multiple(server, _ctrl=MagicMock(return_value=controller), _com=_inline):
         async with Client(server.mcp, elicitation_handler=_accept) as client:
             _, done = await _rounds(
@@ -286,6 +287,7 @@ async def test_an_approval_from_an_earlier_round_counts_once(monkeypatch):
                  + [dict(_popup_plan(["Continue?"]), save_risk=False)])
     controller.plan_popup_action.side_effect = lambda action, button_text: next(plans)
     controller.apply_popup_plan.return_value = {"action": "pressed"}
+    controller.popup_changed.return_value = None  # the same popup at the press
     args = {"action": "confirm"}
     with patch.multiple(server, _ctrl=MagicMock(return_value=controller), _com=_inline):
         async with Client(server.mcp, elicitation_handler=_accept) as client:

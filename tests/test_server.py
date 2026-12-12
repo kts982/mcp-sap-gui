@@ -966,6 +966,24 @@ class TestInstructionsAndResource:
         assert '"declined" error means the user said no' in rules
         assert "wait for their next instruction" in rules
 
+    def test_the_texts_say_that_a_rule_can_refuse_a_save(self, srv):
+        """Under "save": "deny" a save is refused, not asked about: the
+        instructions and the save tools' descriptions must not say that it
+        is always asked."""
+        import asyncio
+
+        rules = srv.mcp.instructions.split("## Getting Started")[0]
+        assert "unless a rule per SAP system refuses it" in rules
+
+        async def descriptions():
+            return {t.name: " ".join(t.description.split())
+                    for t in await srv.mcp.list_tools()}
+
+        described = asyncio.run(descriptions())
+        for name in ("sap_send_key", "sap_press_button", "sap_handle_popup"):
+            assert "a rule for the SAP system refuses saves" in described[name], name
+            assert "refused with an error instead of" in described[name], name
+
     def test_resource_registered(self, srv):
         """The docs://sap-gui-guide resource is registered."""
         import asyncio

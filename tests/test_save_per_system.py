@@ -949,8 +949,11 @@ class TestAPopupAnswer:
 
     @pytest.mark.parametrize("text", [None, '{"default": {"save": "ask"}}'])
     @pytest.mark.parametrize("tool,call", POPUP_SAVES, ids=POPUP_IDS)
-    def test_without_such_a_rule_the_system_is_not_read(
+    def test_without_such_a_rule_the_question_names_the_system(
             self, use, tools, text, tool, call):
+        """As the Save question does: the user sees where the answer goes,
+        with rules per system or without. Read with the popup and again
+        at the press."""
         use(text)
         controller = tools(_Popups("PRD", "100"))
         _open(controller, SAVE_FIRST)
@@ -959,8 +962,40 @@ class TestAPopupAnswer:
         result = asyncio.run(call(ctx))
 
         assert result["confirmed_by_user"] is True
-        assert controller.system_reads == 0
-        assert len(ctx.prompts) == 1 and controller.session.log == PRESSED
+        assert len(ctx.prompts) == 1 and "on system PRD/100," in ctx.prompts[0]
+        assert controller.system_reads == 2
+        assert controller.session.log == PRESSED
+
+    @pytest.mark.parametrize("tool,call", POPUP_SAVES, ids=POPUP_IDS)
+    def test_without_a_rule_a_session_that_moved_gets_no_press(
+            self, use, tools, caplog, tool, call):
+        """The question named PRD/100; the press does not go to a session
+        that reports another system by then, rules or none."""
+        use(None)
+        controller = tools(_Popups("PRD", "100"))
+        _open(controller, SAVE_FIRST)
+        caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
+
+        def move():
+            controller.session.Info.SystemName = "QAS"
+
+        result = asyncio.run(call(_Ctx(on_ask=move)))
+
+        assert "another SAP system now" in result["error"]
+        assert controller.session.log == []
+        assert _confirmations(caplog) == [
+            ("save", tool, "accepted"), ("save", tool, "changed")]
+
+    def test_a_session_that_is_not_logged_on_is_named_without_a_client(
+            self, use, tools):
+        use(None)
+        controller = tools(_Popups("PRD", "000", ""))
+        _open(controller, SAVE_FIRST)
+        ctx = _Ctx()
+
+        asyncio.run(server.sap_handle_popup(ctx, action="confirm"))
+
+        assert "on system PRD," in ctx.prompts[0]
 
 
 # ===========================================================================
@@ -1352,8 +1387,10 @@ class TestTheTwoRounds:
 
     @pytest.mark.parametrize("text", [None, '{"default": {"save": "ask"}}'])
     @pytest.mark.parametrize("tool,args", POPUP_CALLS, ids=POPUP_IDS)
-    async def test_without_such_a_rule_the_system_is_not_read(
+    async def test_without_such_a_rule_a_yes_for_another_system_does_not_count(
             self, use, tools, real_threshold, frozen_clock, text, tool, args):
+        """The question round named PRD/100; the answer round finds QAS. As
+        for the Save key, the yes was not given for that one."""
         use(text)
         controller = tools(_popup_open(_Popups("PRD", "100")))
 
@@ -1364,6 +1401,7 @@ class TestTheTwoRounds:
         async with Client(server.mcp, elicitation_handler=_accept) as client:
             _, done = await _rounds(client.session, tool, args, between=move)
 
-        assert done.structured_content["confirmed_by_user"] is True
-        assert controller.system_reads == 0
-        assert controller.session.log == PRESSED
+        result = done.structured_content
+        assert (result["status"], result["action"]) == ("cancelled", "changed")
+        assert "confirmed_by_user" not in result
+        assert controller.session.log == []

@@ -467,11 +467,11 @@ systems and customizations.
 - **Check `screen.active_window` after every action.** `wnd[1]` or higher is a \
 popup: read it with `sap_get_popup_window` before you go on; a window below \
 it cannot be acted on (`window_covered`). `screen.new_sessions` means another \
-SAP session opened (a hotspot showing a document in its own window, or the \
-user): you stay in the old one; tell the \
-user, do not attach unasked. It shows seconds after the action: if an action \
+SAP session opened (a hotspot showing a document, or the user): you stay in \
+the old one; tell the user, do not attach unasked. It shows seconds after the action: if an action \
 seems to do nothing, call `sap_get_screen_info` before repeating it.
-- **Confirmations.** F11 / Save always asks the user first; \
+- **Confirmations.** F11 / Save asks the user first, unless a rule per SAP \
+system refuses it; \
 `sap_set_confirmation_points` can add `transactions`, `batch_fields`, \
 `field_writes`, `all_writes` and `attach`. A "declined" error means the user \
 said no: do not retry the call or reach its result another way. Tell the user \
@@ -1637,17 +1637,25 @@ def _system_of_target(target) -> Optional[tuple]:
 
 
 def _system_for_save(c):
-    """On the COM thread: system ID and client of the session, for the rule
-    of a save; None where no rule depends on the system (nothing is read)."""
-    return c.session_system() if config.save_by_system else None
+    """On the COM thread: system ID and client of the session, for the
+    question about a popup answer that may save (it names the system, as
+    the Save question does) and for the rule of a save."""
+    return c.session_system()
+
+
+def _system_text(system) -> str:
+    """*system* (``session_system``) in words: ``DEV/100``, ``DEV`` without
+    a client, nothing where nothing was read."""
+    if not isinstance(system, (tuple, list)):
+        return ""
+    return "/".join(str(v) for v in system if v)
 
 
 def _system_moved(c, system) -> Optional[str]:
     """On the COM thread, in the job that presses: why the press must not
-    go out, or None. The rule for a save was looked up by *system*; a
-    session that reports another one now is under another rule."""
-    if not config.save_by_system:
-        return None
+    go out, or None. The question named *system* and the rule for a save
+    was looked up by it; a session that reports another one now is not the
+    one the user said yes for, and may be under another rule."""
     now = c.session_system()
     if now == system:
         return None
@@ -2329,11 +2337,11 @@ async def _confirm_popup_save(ctx: Context, plan: dict,
     """The Save key's confirmation, for a press on a save-shaped popup or
     an answer to a popup question the tool cannot read.
 
-    *rule* is the rule for a save on *system*, the system read with the
-    popup (None where no rule depends on the system). On MCP 2026-07-28
-    the answer round reads both again and looks the rule up anew: the yes
-    was given for the system of the question round, so it counts only if
-    the session still reports that one.
+    *system* is the system read with the popup, which the question names
+    as the Save question does; *rule* is the rule for a save on it. On MCP
+    2026-07-28 the answer round reads both again and looks the rule up
+    anew: the yes was given for the system of the question round, so it
+    counts only if the session still reports that one.
 
     Returns who approved (``user`` or ``launch``) if the press may go
     ahead, an ``Ask`` to return on MCP 2026-07-28, else the popup read with
@@ -2345,9 +2353,11 @@ async def _confirm_popup_save(ctx: Context, plan: dict,
     label = btn.get("text") or btn.get("tooltip") or "?"
     title = popup.get("title") or popup.get("window_id", "")
     question = " ".join(popup.get("texts", []))[:200]
+    where = _system_text(system)
+    on = f" on system {where}" if where else ""
     if plan.get("unread_question"):
         message = (
-            f"You are about to answer the SAP popup '{title}' with '{label}'. "
+            f"You are about to answer the SAP popup '{title}'{on} with '{label}'. "
             "Its question is shown in a browser control the tool cannot "
             "read, so this answer may save, delete or discard data. Check "
             "the question in the SAP window. Do you want to proceed?"
@@ -2356,12 +2366,12 @@ async def _confirm_popup_save(ctx: Context, plan: dict,
         message = (
             f"You are about to press '{label}' on the SAP popup '{title}'"
             + (f" ({question})" if question else "")
+            + on
             + ", which may save changes to the database. "
             "Do you want to proceed?"
         )
     shown = _popup_shown(plan)
-    if config.save_by_system:
-        shown["system"] = system
+    shown["system"] = system
     # The box names the button: "Yes, save" would be wrong for No.
     declined = await _elicit_save(ctx, message, tool, shown=shown,
                                   title=f"Yes, press '{label[:40]}'",
@@ -2815,7 +2825,9 @@ async def sap_send_key(
     F11 / Save requires user confirmation via elicitation before proceeding;
     the response then has confirmed_by_user: true. A declined save
     returns status 'cancelled' with an error, as does a save whose screen
-    changed after the approval (action 'changed'): nothing was sent."""
+    changed after the approval (action 'changed'): nothing was sent. Where
+    a rule for the SAP system refuses saves, F11 / Save is refused with an
+    error instead of the save question: leave the save to the user."""
     _check_write(ctx)
     vkey = _parse_key(key)
     c = _ctrl(ctx)
@@ -2919,7 +2931,9 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
     when accepted, else status 'cancelled' with an error (nothing pressed).
     A popup button is checked like sap_handle_popup's press: a press that
     may save, or any answer but Cancel to a popup question the tool cannot
-    read, asks the user first (confirmed_by_user: true when accepted)."""
+    read, asks the user first (confirmed_by_user: true when accepted).
+    Where a rule for the SAP system refuses saves, such a press is refused
+    with an error instead of the question: leave it to the user."""
     _check_write(ctx)
     c = _ctrl(ctx)
     if is_save_button(button_id):
@@ -2964,16 +2978,14 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
                              "sap_press_button", popup=True)
 
     def recheck_and_press():
-        moved = _system_moved(c, system)
-        if moved is not None:
-            return {"button_id": button_id, "error": moved}, True
-        changed = c.popup_changed(plan["popup"])
+        # Another system, or another popup than the one asked about.
+        changed = _system_moved(c, system) or c.popup_changed(plan["popup"])
         if changed is not None:
-            return {"button_id": button_id, "error": changed}, False
+            return {"button_id": button_id, "error": changed}, True
         return c.press_button(button_id), False
 
-    result, moved = await _com(recheck_and_press)
-    if moved:
+    result, changed = await _com(recheck_and_press)
+    if changed:
         # The yes is in the audit log as accepted: say what became of it.
         log_confirmation_event(SAVE_POINT, "sap_press_button", "changed")
     if "error" not in result:
@@ -3533,7 +3545,9 @@ async def sap_handle_popup(
     sap_send_key. So does any answer but Cancel when the popup's question
     cannot be read (question_readable: false; SAP GUI's Edge browser
     control). On such a popup, confirm never falls back to Enter, and auto
-    only reads. An accepted press reports confirmed_by_user: true.
+    only reads. An accepted press reports confirmed_by_user: true. Where a
+    rule for the SAP system refuses saves, such a press is refused with an
+    error instead of the question: leave it to the user.
 
     Returns the popup contents plus classification, requested action,
     and post-action screen/popup state when something was pressed."""
@@ -3567,16 +3581,17 @@ async def sap_handle_popup(
         return _not_a_person(rule, button, "sap_handle_popup", popup=True)
 
     def recheck_and_apply():
-        moved = _system_moved(c, system)
-        if moved is not None:
+        # Another system, or another popup than the one asked about.
+        changed = _system_moved(c, system) or c.popup_changed(plan["popup"])
+        if changed is not None:
             popup = plan["popup"]
             popup["action"] = "error"
-            popup["error"] = moved
+            popup["error"] = changed
             return popup, True
         return c.apply_popup_plan(plan, recheck=True), False
 
-    result, moved = await _com(recheck_and_apply)
-    if moved:
+    result, changed = await _com(recheck_and_apply)
+    if changed:
         # The yes is in the audit log as accepted: say what became of it.
         log_confirmation_event(SAVE_POINT, "sap_handle_popup", "changed")
     if result.get("action") != "error":
