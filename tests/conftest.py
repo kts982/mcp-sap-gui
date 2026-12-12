@@ -107,6 +107,18 @@ def no_machine_wide_file_of_this_pc(monkeypatch):
     monkeypatch.setattr(systems, "_machine_values", lambda: [])
 
 
+@pytest.fixture(autouse=True)
+def started_by_main(monkeypatch):
+    """The server starts only when main() set the flag that it read its
+    settings (``server._started_by_main``). The tests drive ``server.mcp``
+    without main(), with the settings they put in force themselves, so the
+    flag is set for them; ``tests/test_started_by_main.py`` tests the
+    refusal."""
+    from mcp_sap_gui import server
+
+    monkeypatch.setattr(server, "_started_by_main", True)
+
+
 @pytest.fixture
 def machine_file(monkeypatch, tmp_path):
     """A machine-wide rules file for this test: call it with the JSON text,
