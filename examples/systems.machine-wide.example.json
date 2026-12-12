@@ -1,0 +1,6 @@
+{
+  "default": {
+    "save": "deny",
+    "transactions": { "preset": "open", "block": ["F-*", "FB*"] }
+  }
+}

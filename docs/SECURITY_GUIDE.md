@@ -28,7 +28,7 @@ The policy decides which transactions an assistant may start. What is dangerous 
 - **`--policy-preset abap-dev`** additionally allows `SA38`, `SE11` and `SE80`, for developers testing their own programs.
 - **`--policy-preset strict`** blocks everything the policy file does not allow: an allowlist.
 - **`--policy-file policy.json`** adds to the preset: `{"preset": "abap-dev", "block": ["ZHR*"], "allow": ["SM59"]}`. Entries are transaction codes or patterns with the wildcards `*` and `?` (`SU*`, `/SCWM/*`, `F-*`), and `allow` always wins over `block`. A code may contain the characters SAP's own codes use (`F-02`, `F.13`, `BRF+`); a set of characters like `[AB]` is not supported and the entry is refused. Write a pattern without a command prefix: `/SCWM/*`, not `/n/SCWM/*`. A pattern is matched as written, so one that starts with `/n/`, `/o/` or `/*` and a code (`/*SE38`) would match nothing you meant, and the server refuses it at start; `/*` alone (every code in a namespace) and `/*/MON` stay valid. Without the option the server reads `$MCP_SAP_GUI_POLICY_FILE`, else `%APPDATA%\mcp-sap-gui\policy.json` if it exists. The server asks Windows for that folder of the account it runs as, so an `APPDATA` variable in the client's server entry does not move it. `--policy-file` and `MCP_SAP_GUI_POLICY_FILE` in a server entry still name the file, and come before the per-user one: who can edit the server entry can choose the policy file. Keep the file outside the assistant's workspace, so it cannot edit it.
-- Two examples ship in the repository's [`examples/`](../examples/) folder: `policy.example.json` starts from `default`, also blocks a customer namespace (`ZHR*`) and `SE16`, and allows `ST22` for dump analysis; `policy.strict.example.json` is an allowlist for a display-only assistant. To make one your own policy:
+- Two policy examples ship in the repository's [`examples/`](../examples/) folder: `policy.example.json` starts from `default`, also blocks a customer namespace (`ZHR*`) and `SE16`, and allows `ST22` for dump analysis; `policy.strict.example.json` is an allowlist for a display-only assistant. To make one your own policy:
 
   ```powershell
   New-Item -ItemType Directory -Force "$env:APPDATA\mcp-sap-gui"
@@ -63,6 +63,34 @@ The policy decides which transactions an assistant may start. What is dangerous 
 - **What `attach` does not do.** The tools that do not act through the session are not refused: `sap_disconnect`, `sap_set_confirmation_points`, the guides, and `sap_list_connections`, which still lists sessions on such a system with their system, client, user and window title. It binds this server, not SAP GUI: you work in that system as before.
 
 A refusal says what blocked: the entry of the system, the general policy (with the system the session is on), a launch option, `--allowed-transactions`, or the machine-wide rules file; for a save or an attach, the entry that says `deny`.
+
+#### Examples to copy
+
+Three examples ship in the repository's [`examples/`](../examples/) folder.
+
+- **`systems.example.json`, for a consultant who works in several customer systems.** Every system the file does not name is *no-save*, the docs' word for `"save": "deny"`: the assistant looks things up and fills in screens there, and you press Save. A save on the development and test systems it names is asked about, and the assistant does not work in production at all. It is an example, not a default: without a file every system is asked about as before.
+
+  ```json
+  {
+    "default": { "save": "deny" },
+    "systems": {
+      "DEV/100": { "save": "ask" },
+      "QAS/200": { "save": "ask" },
+      "PRD":     { "attach": "deny" }
+    }
+  }
+  ```
+
+- **`systems.trial.example.json`**: every transaction starts on one trial system, `DEV/100`, and every other system stays as it was. The session commands stay blocked there as well.
+- **`systems.machine-wide.example.json`**: the rollout example of the [machine-wide file](#rules-for-every-user-of-a-pc), with every save refused and two groups of transactions blocked on every system. It is not for your own folder: there `open` needs an entry with system and client, and the server would not start.
+
+Put your own systems in place of `DEV/100`, `QAS/200` and `PRD`: the system ID and client of each, which `sap_list_connections` shows for every open session. Then copy the file to your folder, check it, and restart the server:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:APPDATA\mcp-sap-gui"
+Copy-Item examples\systems.example.json "$env:APPDATA\mcp-sap-gui\systems.json"
+uvx mcp-sap-gui --show-policy DEV/100
+```
 
 ### Rules for every user of a PC
 
@@ -176,6 +204,7 @@ It is a guardrail against an assistant's mistakes, not a security boundary: a bl
 
 - **Test and trial systems first.** Run against production only when your organisation has decided to, with the controls below.
 - **A dedicated SAP user with minimal authorizations** for the work at hand.
+- **Rules per SAP system** when you work in more than one: name the trial system where the assistant may start every transaction, make the systems you only look at no-save, and keep it out of production with `"attach": "deny"` ([Examples to copy](#examples-to-copy)). Check the file with `--show-policy` before you restart.
 - **Scripting per user, not for everyone:** `sapgui/user_scripting_per_user` with the `S_SCR` authorization limits scripting to named users ([Preparing SAP](SAP_SETUP.md#where-scripting-is-restricted)).
 - **`--read-only`** when the assistant is to change nothing and read only the screens you open; an allowlist (`--policy-preset strict` with a policy file) when it should look things up on its own, and for repeated automation.
 - **`--audit-log`** on the server, together with SAP's own logging.
@@ -184,4 +213,4 @@ It is a guardrail against an assistant's mistakes, not a security boundary: a bl
 
 ## For Basis and security teams
 
-In short: the server is a local process on the user's own Windows PC. It attaches to SAP GUI sessions the user has already opened, through SAP's own Scripting API, and every action runs as that user, under that user's authorizations, and shows as that user's activity in SAP's logs. Scripting can be limited to named users (`S_SCR`) or to read-only on the SAP side ([Preparing SAP](SAP_SETUP.md#where-scripting-is-restricted)); on the server side, the transaction policy, read-only mode, the confirmation questions and the audit log above add control and a record of what the assistant did.
+In short: the server is a local process on the user's own Windows PC. It attaches to SAP GUI sessions the user has already opened, through SAP's own Scripting API, and every action runs as that user, under that user's authorizations, and shows as that user's activity in SAP's logs. Scripting can be limited to named users (`S_SCR`) or to read-only on the SAP side ([Preparing SAP](SAP_SETUP.md#where-scripting-is-restricted)); on the server side, the transaction policy and the rules per SAP system, read-only mode, the confirmation questions and the audit log above add control and a record of what the assistant did. An administrator can name a rules file for every user of a PC that nothing in the users' own files or launch options can loosen. It binds the server as installed, not what a user can do in SAP by other means: [Rules for every user of a PC](#rules-for-every-user-of-a-pc).

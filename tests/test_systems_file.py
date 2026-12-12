@@ -6,6 +6,7 @@ intended stops with the file and the line instead of something looser.
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -812,6 +813,73 @@ class TestLoad:
             load_systems_file(str(path), normalize_code, kind=USER)
 
         assert str(caught.value).startswith(f"{path}, line 1: ")
+
+
+class TestShippedExamples:
+    """The systems*.json files in examples/ are what users copy, and the
+    Security guide says what each does: they must load and do just that."""
+
+    FOLDER = Path(__file__).parent.parent / "examples"
+
+    def load(self, name, kind=USER):
+        return load_systems_file(str(self.FOLDER / name), normalize_code, kind=kind)
+
+    def test_the_examples_are_these(self):
+        assert sorted(p.name for p in self.FOLDER.glob("systems*.json")) == [
+            "systems.example.json",
+            "systems.machine-wide.example.json",
+            "systems.trial.example.json",
+        ]
+
+    def test_consultant_every_system_not_named_is_no_save(self):
+        rules = self.load("systems.example.json")
+
+        for sid, client in [("DEV", "100"), ("QAS", "200")]:
+            named = rules.rule_for(sid, client)
+            assert (named.attach, named.save) == (None, "ask")
+            assert named.set_in == {"save": f"{sid}/{client}"}
+        for sid, client in [("TST", "300"), ("DEV", "200"), ("QAS", "100")]:
+            other = rules.rule_for(sid, client)
+            assert (other.attach, other.save) == (None, "deny")
+            assert other.set_in == {"save": "default"}
+        prd = rules.rule_for("PRD", "100")
+        assert (prd.attach, prd.save) == ("deny", "deny")
+        assert prd.set_in == {"attach": "PRD", "save": "default"}
+        assert rules.places_that_set("transactions") == []
+
+    def test_trial_one_system_open_the_rest_as_before(self):
+        rules = self.load("systems.trial.example.json")
+
+        dev = rules.rule_for("DEV", "100")
+        assert dev.transactions.preset == "open"
+        assert dev.transactions.permits("SE38") is True
+        assert dev.transactions.permits("SU01") is True
+        for command in SESSION_COMMANDS:
+            assert dev.transactions.permits(command) is False
+        assert (dev.attach, dev.save) == (None, None)
+        for sid, client in [("DEV", "000"), ("PRD", "100")]:
+            other = rules.rule_for(sid, client)
+            assert (other.attach, other.transactions, other.save) == (None, None, None)
+
+    def test_machine_wide_rollout_blocks_two_groups_and_every_save(self):
+        rules = self.load("systems.machine-wide.example.json", kind=MACHINE)
+
+        rule = rules.rule_for("PRD", "100")
+        assert rule.save == "deny"
+        assert rule.attach is None
+        assert rule.transactions.permits("F-02") is False
+        assert rule.transactions.permits("FB01") is False
+        # Only those blocks: "open" leaves the rest to the other layers.
+        assert rule.transactions.permits("SE38") is True
+        assert rule.transactions.permits("MM03") is True
+        assert rule.set_in == {"save": "default", "transactions": "default"}
+
+    def test_machine_wide_example_is_refused_as_the_users_own_file(self):
+        """The guide says so: in the user's file "open" needs one client."""
+        with pytest.raises(PolicyError) as caught:
+            self.load("systems.machine-wide.example.json", kind=USER)
+
+        assert 'the preset "open" is accepted only in an entry for one client' in str(caught.value)
 
 
 class TestNotWired:
