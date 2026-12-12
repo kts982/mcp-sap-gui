@@ -33,6 +33,7 @@ from .models import (
     SAPGUINotConnectedError,
     SessionInfo,
     VKey,
+    WindowCoveredError,
     _is_namespaced_code,
     _split_transaction,
     _strip_tcode_prefix,
@@ -659,14 +660,20 @@ class SAPGUIControllerBase:
 
         A window counts when SAP GUI finds it and it reports that window's
         own ID, as SAP GUI's windows do (a fake that returns one element
-        for every ID is no popup).
+        for every ID is no popup). SAP GUI's "not found" (619) means no such
+        window; any other COM error (busy, call rejected, session gone) says
+        nothing about the popup and is raised: the call is retried or
+        refused, never taken for one without a popup.
         """
         top = 0
         for index in range(1, 10):
             window_id = f"wnd[{index}]"
             try:
                 found = self._session.findById(window_id).Id
-            except Exception:
+            except Exception as exc:
+                if (_hresult(exc) is not None
+                        and _sap_error_code(exc) != _GUI_ERR_FIND_BY_ID):
+                    raise
                 break
             if not (isinstance(found, str)
                     and self._normalize_window_id(found) == window_id):
@@ -721,6 +728,17 @@ class SAPGUIControllerBase:
         result["window_on_top"] = top_id
         result["screen"] = self.get_screen_info()
         return result
+
+    def _check_still_on_top(self, element_id: Any) -> None:
+        """Raise WindowCoveredError when a popup now lies above the window
+        of *element_id*: a step of the call (a scroll, a dropdown with a
+        function code) ran the screen's logic, and that opened it."""
+        index = self._window_index(element_id)
+        if index is None:
+            return
+        top_id = self._top_window_id()
+        if int(top_id[4:-1]) > index:
+            raise WindowCoveredError(top_id, f"wnd[{index}]")
 
     def _object_tree(self, root_id: str, props: List[str], *,
                      site: str) -> Optional[Dict[str, Any]]:
@@ -861,6 +879,9 @@ class SAPGUIControllerBase:
                     "and sap_get_screen_elements to rediscover element IDs. "
                     "Do not retry the same ID."
                 )
+        elif isinstance(exc, WindowCoveredError):
+            result["error_code"] = "window_covered"
+            result["window_on_top"] = exc.window_on_top
         elif isinstance(exc, FocusNotSetError):
             result["error_code"] = "focus_not_set"
             result["focus"] = exc.focus

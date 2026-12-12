@@ -550,6 +550,8 @@ def test_one_button_unread_popup_is_not_asked(controller):
     ({"text": "No", "tooltip": "No"}, False),
     ({"text": "Nein", "tooltip": ""}, False),
     ({"text": "Execute in Background", "tooltip": ""}, False),
+    ({"text": "Save and Close", "tooltip": ""}, False),
+    ({"text": "Sichern und Zurück", "tooltip": ""}, False),
 ])
 def test_cancel_button_is_matched_as_a_word(controller, button, is_cancel):
     assert controller._is_cancel_button(button) is is_cancel

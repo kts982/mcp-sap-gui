@@ -234,6 +234,9 @@ class TablesMixin:
         new_pos = max(scrollbar.Minimum, min(abs_row, scrollbar.Maximum))
         scrollbar.Position = new_pos
         table = self._session.findById(full_id)
+        # The scroll ran the screen's logic, which may open a popup: the
+        # rest of the call would go to it.
+        self._check_still_on_top(full_id)
         top = table.VerticalScrollbar.Position
         visible = table.VisibleRowCount
         if need_visible and not top <= abs_row < top + visible:
@@ -710,6 +713,12 @@ class TablesMixin:
             if start_row is not None:
                 new_pos = max(scrollbar.Minimum, min(start_row, scrollbar.Maximum))
                 if new_pos != scrollbar.Position:
+                    # A scroll is a round trip: below a popup it goes to the
+                    # popup (live: it closed SAP's Status popup and did not
+                    # scroll). Reading in place stays allowed.
+                    refusal = self.covered_refusal([table_id], {"table_id": table_id})
+                    if refusal is not None:
+                        return refusal
                     full_id = table.Id  # capture before the reference goes stale
                     try:
                         scrollbar.Position = new_pos

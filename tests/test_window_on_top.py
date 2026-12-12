@@ -129,6 +129,8 @@ CALLS: Dict[str, Dict[str, Any]] = {
     "double_click_tree_item": dict(tree_id=T, node_key="1", item_name="I"),
     "click_tree_link": dict(tree_id=T, node_key="1", item_name="I"),
     "get_tree_node_children": dict(tree_id=T, node_key="1", expand=True),
+    # A read, but its scroll is a round trip that the popup would take.
+    "read_list": dict(window_id="{W}", scroll_to=2),
 }
 
 
@@ -172,6 +174,8 @@ NOT_MARKED = {
     "plan_popup_button": "reads",
     "popup_changed": "reads",
     "covered_refusal": "the check itself",
+    "save_target": "reads",
+    "session_system": "reads",
 }
 
 
@@ -180,17 +184,39 @@ def write_tools() -> List[Any]:
             if "write" in tool.tags]
 
 
+def controller_methods_used(function: Any, depth: int = 2) -> set:
+    """The controller methods *function* uses as ``c.name``, called or
+    passed on (``_com(c.press_enter)``), and those of the server helpers it
+    calls, *depth* levels down."""
+    source = inspect.getsource(function)
+    names = {name for name in re.findall(r"\bc\.(\w+)", source)
+             if inspect.isfunction(getattr(SAPGUIController, name, None))}
+    if depth > 1:
+        for helper in set(re.findall(r"\b(_\w+)\(", source)):
+            target = getattr(server, helper, None)
+            if inspect.isfunction(target) and target.__module__ == server.__name__:
+                names |= controller_methods_used(target, depth - 1)
+    return names
+
+
 def test_every_write_tool_reaches_the_screen_through_the_check():
     tools = write_tools()
     assert len(tools) >= 33
     for tool in tools:
-        source = inspect.getsource(getattr(server, tool.name))
-        calls = set(re.findall(r"\bc\.(\w+)\(", source))
+        calls = controller_methods_used(getattr(server, tool.name))
         assert calls, f"{tool.name} reaches the controller another way"
         for name in calls:
             method = getattr(SAPGUIController, name)
             assert hasattr(method, "acts_on") or name in NOT_MARKED, (
                 f"{tool.name} calls {name}, which does not check the window on top")
+
+
+def test_the_scan_sees_a_method_passed_without_a_call():
+    async def tool(ctx):
+        c = server._ctrl(ctx)
+        return await server._com(c.press_enter)
+
+    assert "press_enter" in controller_methods_used(tool)
 
 
 def test_the_table_here_covers_every_marked_method():
@@ -270,6 +296,166 @@ def test_a_window_that_does_not_report_its_own_id_is_no_popup():
     controller = Controller(windows=2)
     controller._session.findById("wnd[1]").Id = PREFIX + "wnd[0]"
     assert controller._top_window_id() == "wnd[0]"
+
+
+class CallRejectedError(Exception):
+    """A COM error as pywintypes raises it: RPC_E_CALL_REJECTED."""
+
+    def __init__(self) -> None:
+        super().__init__(-2147418111, "Call was rejected by callee.", None, None)
+
+
+class NotFoundError(Exception):
+    """SAP GUI's "not found" as pywintypes raises it (619, seen live)."""
+
+    def __init__(self) -> None:
+        super().__init__(-2147352567, "Exception occurred.", (
+            619, "SAP Frontend Server", "The control could not be found by id.",
+            None, 0, 0), None)
+
+
+def test_a_com_error_on_the_window_lookup_is_raised_not_taken_for_no_popup():
+    """Busy or rejected says nothing about the popup: the call fails (and
+    the server retries a rejected call), it never acts as if none were open."""
+    controller = Controller(windows=1)
+
+    def find(element_id):
+        if element_id == "wnd[1]":
+            raise CallRejectedError()
+        return Session.findById(controller._session, element_id)
+
+    controller._session.findById = find
+    with pytest.raises(CallRejectedError):
+        controller.press_button("wnd[0]/tbar[0]/btn[0]")
+    assert controller.acted_on() == []
+
+
+def test_sap_guis_not_found_means_no_such_window():
+    controller = Controller(windows=1)
+
+    def find(element_id):
+        if element_id == "wnd[1]":
+            raise NotFoundError()
+        return Session.findById(controller._session, element_id)
+
+    controller._session.findById = find
+    assert controller._top_window_id() == "wnd[0]"
+
+
+# --- A popup that opens in the middle of a call -----------------------------
+
+def open_popup_on_write(controller: Controller):
+    """A dropdown with a function code whose screen logic opens a popup."""
+    def choose(element, value):
+        element.Key = value
+        controller._session.windows = 2
+        return (value, value)
+    controller._choose_combobox_entry = choose
+
+
+@pytest.mark.parametrize("validate", [False, True])
+def test_a_dropdown_that_opens_a_popup_stops_the_batch(validate):
+    controller = Controller(windows=1)
+    open_popup_on_write(controller)
+    with patch.object(Controller, "press_enter") as enter:
+        result = controller.set_batch_fields(
+            {"wnd[0]/usr/cmbTYPE": "NB", "wnd[0]/usr/txtVENDOR": "1000"},
+            validate=validate, verbose=True)
+    assert result["error_code"] == "window_covered"
+    assert result["window_on_top"] == "wnd[1]"
+    assert result["results"]["wnd[0]/usr/cmbTYPE"] == "success"
+    assert result["results"]["wnd[0]/usr/txtVENDOR"].startswith("error: not set")
+    assert result["succeeded"] == 1 and result["failed"] == 1
+    assert "wnd[0]/usr/txtVENDOR" not in controller._session.elements
+    enter.assert_not_called()
+    if validate:
+        assert result["validation"]["performed"] is False
+
+
+def test_a_popup_opened_by_the_last_dropdown_stops_validation():
+    controller = Controller(windows=1)
+    open_popup_on_write(controller)
+    with patch.object(Controller, "press_enter") as enter:
+        result = controller.set_batch_fields(
+            {"wnd[0]/usr/txtVENDOR": "1000", "wnd[0]/usr/cmbTYPE": "NB"},
+            validate=True)
+    assert result["error_code"] == "window_covered"
+    assert result["succeeded"] == 2
+    assert result["validation"]["performed"] is False
+    enter.assert_not_called()
+
+
+def test_a_refused_enter_after_a_batch_says_why():
+    controller = Controller(windows=2, popup=UNREAD)
+    result = controller.set_batch_fields({"wnd[1]/usr/txtA": "1"}, validate=True)
+    assert result["validation"]["performed"] is False
+    assert result["validation"]["error_code"] == "popup_needs_an_answer"
+
+
+def test_a_batch_without_a_dropdown_does_not_look_again():
+    controller = Controller(windows=1)
+    controller.set_batch_fields({"wnd[0]/usr/txtA": "1", "wnd[0]/usr/txtB": "2"})
+    assert controller._session.asked.count("wnd[1]") == 1  # the check before
+
+
+class Scrollbar:
+    def __init__(self, on_scroll) -> None:
+        self._position, self.Minimum, self.Maximum = 0, 0, 90
+        self._on_scroll = on_scroll
+
+    @property
+    def Position(self) -> int:  # noqa: N802 - COM name
+        return self._position
+
+    @Position.setter
+    def Position(self, value: int) -> None:  # noqa: N802 - COM name
+        self._position = value
+        self._on_scroll()
+
+
+def table_control(controller: Controller, opens_popup: bool) -> MagicMock:
+    table = MagicMock(name="tblT")
+    table.Id = PREFIX + "wnd[0]/usr/tblT"
+    table.Type = "GuiTableControl"
+    table.RowCount, table.VisibleRowCount = 100, 10
+
+    def scrolled() -> None:
+        if opens_popup:
+            controller._session.windows = 2
+
+    table.VerticalScrollbar = Scrollbar(scrolled)
+    controller._session.elements["wnd[0]/usr/tblT"] = table
+    return table
+
+
+def test_a_scroll_that_opens_a_popup_stops_the_rows_after_it():
+    controller = Controller(windows=1)
+    table = table_control(controller, opens_popup=True)
+    result = controller.select_multiple_rows("wnd[0]/usr/tblT", [0, 50])
+    assert result["error_code"] == "window_covered"
+    assert result["window_on_top"] == "wnd[1]"
+    selected = [c.args[0] for c in table.GetAbsoluteRow.call_args_list]
+    assert selected == [0]
+
+
+def test_a_read_that_would_scroll_below_a_popup_is_refused():
+    """Live: a scroll below SAP's Status popup closed the popup and did not
+    scroll. Reading in place stays allowed."""
+    controller = Controller(windows=2)
+    table = table_control(controller, opens_popup=False)
+    columns = [{"name": "C", "title": "C"}]
+    with patch.object(Controller, "_get_table_control_columns", return_value=columns):
+        refused = controller._read_table_control(table, "wnd[0]/usr/tblT", 10, start_row=40)
+        in_place = controller._read_table_control(table, "wnd[0]/usr/tblT", 10)
+    assert refused["error_code"] == "window_covered"
+    assert table.VerticalScrollbar.Position == 0
+    assert in_place.get("error_code") != "window_covered"
+
+
+def test_reading_a_list_in_place_below_a_popup_passes():
+    controller = Controller(windows=2)
+    result = controller.read_list("wnd[0]")
+    assert result.get("error_code") != "window_covered"
 
 
 # --- Keys go to the window on top and are judged by it ----------------------
@@ -392,6 +578,34 @@ def test_a_key_whose_own_button_is_cancel_goes_through():
     controller = Controller(windows=2, popup=prompt)
     assert "error" not in controller.send_vkey(3)
     assert controller.send_vkey(0)["error_code"] == "popup_needs_an_answer"
+
+
+SAVE_AND_CLOSE = {
+    "window_id": "wnd[1]", "title": "Changes", "texts": ["The data was changed."],
+    "buttons": [{"id": "wnd[1]/tbar[0]/btn[0]", "text": "Save and Close", "tooltip": ""},
+                {"id": "wnd[1]/tbar[0]/btn[12]", "text": "", "tooltip": "Cancel (F12)"}],
+}
+
+
+@pytest.mark.parametrize("text", ["Save and Close", "Save now", "Sichern und Zurück"])
+def test_a_button_that_names_a_save_is_never_a_cancel(text):
+    """"close", "back" and "no" inside its text made it read as a cancel."""
+    buttons = [dict(SAVE_AND_CLOSE["buttons"][0], text=text), SAVE_AND_CLOSE["buttons"][1]]
+    controller = Controller(windows=2, popup=dict(SAVE_AND_CLOSE, buttons=buttons))
+    assert controller.send_vkey(0)["error_code"] == "popup_needs_an_answer"
+    assert controller.plan_popup_button("wnd[1]/tbar[0]/btn[0]") is not None
+    assert controller.plan_popup_action("press", text)["save_risk"] is True
+    cancel = controller.plan_popup_action("cancel")
+    assert cancel["button"]["tooltip"] == "Cancel (F12)"
+    assert sent(controller) == []
+
+
+def test_cancel_without_a_cancel_button_does_not_take_the_save():
+    buttons = [SAVE_AND_CLOSE["buttons"][0],
+               {"id": "wnd[1]/usr/btnNO", "text": "No", "tooltip": ""}]
+    controller = Controller(windows=2, popup=dict(SAVE_AND_CLOSE, buttons=buttons))
+    cancel = controller.plan_popup_action("cancel")
+    assert cancel["button"] is None and cancel["fallback_vkey"] == 12
 
 
 # --- A popup button the popup read does not list -----------------------------

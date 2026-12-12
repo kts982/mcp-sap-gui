@@ -2345,9 +2345,9 @@ async def sap_send_key(
     error and available_keys, the keys this screen accepts.
 
     The key goes to the window on top, a popup when one is open. On a popup
-    that looks like a save prompt or whose question cannot be read, only
-    F12, F1 and F4 are sent (error_code popup_needs_an_answer): answer it
-    with sap_handle_popup.
+    that looks like a save prompt or whose question cannot be read, a key
+    that would answer it is refused (error_code popup_needs_an_answer);
+    F12, F1 and F4 are sent. Answer it with sap_handle_popup.
 
     F11 / Save requires user confirmation via elicitation before proceeding;
     the response then has confirmed_by_user: true. A declined save

@@ -14,7 +14,7 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | [Profiles](CONFIGURATION.md#profiles) | Which tools the assistant sees at all | `--profile` |
 | [Audit log](#audit-log) | Every call, question and answer as JSON lines | `--audit-log` |
 | Credentials | Passwords are never a tool parameter and never reach the client, its history or the audit log | logon in SAP Logon, or `SAP_*` variables |
-| [Window on top](TROUBLESHOOTING.md#a-popup-is-open) | While a popup is open, nothing is done to a window below it: SAP GUI would hand the action to the popup, where it runs with another meaning, does nothing or is lost. A key on a popup that looks like a save prompt or whose question cannot be read is refused, except Cancel, help and value help | always on |
+| [Window on top](TROUBLESHOOTING.md#a-popup-is-open) | While a popup is open, nothing is done to a window below it: SAP GUI would hand the action to the popup, where it runs with another meaning, does nothing or is lost. A key that would answer a popup that looks like a save prompt, or whose question cannot be read, is refused; Cancel, help and value help are sent | always on |
 | Element ID checks | IDs the assistant passes are validated before they reach SAP GUI: visible ASCII characters only, and the element a tool presses, writes to or selects must report the ID that was asked for. Full session paths are shortened to `wnd[0]/...`. A call with a NUL character in any argument, or with an argument that is no text, number, true, false, null, list or object, is refused | always on |
 | [HTTP checks](CONFIGURATION.md#http-transport) | Over HTTP, requests for another host name or from another web origin are refused (DNS rebinding) | `--allowed-host`, `--allowed-origin` |
 
