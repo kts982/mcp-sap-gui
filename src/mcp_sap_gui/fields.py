@@ -8,6 +8,8 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from .controller import acts_on
+
 logger = logging.getLogger(__name__)
 
 
@@ -138,6 +140,7 @@ class FieldsMixin:
                 "Could not read field",
             )
 
+    @acts_on("field_id")
     def set_field(self, field_id: str, value: str) -> Dict[str, Any]:
         """
         Set a field value on the screen.
@@ -214,6 +217,7 @@ class FieldsMixin:
                     "max_length": max_length, "value_length": length}
         return None
 
+    @acts_on("button_id")
     def press_button(self, button_id: str) -> Dict[str, Any]:
         """
         Press a button on the screen.
@@ -252,6 +256,7 @@ class FieldsMixin:
                 "Could not press button",
             )
 
+    @acts_on("menu_id")
     def select_menu(self, menu_id: str) -> Dict[str, Any]:
         """
         Select a menu item from the menu bar or a submenu.
@@ -279,6 +284,7 @@ class FieldsMixin:
                 "Could not select menu item",
             )
 
+    @acts_on("checkbox_id")
     def select_checkbox(self, checkbox_id: str, selected: bool = True) -> Dict[str, Any]:
         """
         Select or deselect a checkbox.
@@ -305,6 +311,7 @@ class FieldsMixin:
                 "Could not change checkbox",
             )
 
+    @acts_on("radio_id")
     def select_radio_button(self, radio_id: str) -> Dict[str, Any]:
         """
         Select a radio button.
@@ -332,6 +339,7 @@ class FieldsMixin:
                 "Could not select radio button",
             )
 
+    @acts_on("combobox_id")
     def select_combobox_entry(self, combobox_id: str, key_or_value: str) -> Dict[str, Any]:
         """
         Select an entry in a combobox/dropdown.
@@ -372,6 +380,7 @@ class FieldsMixin:
         result["status"] = "success"
         return result
 
+    @acts_on("tab_id")
     def select_tab(self, tab_id: str) -> Dict[str, Any]:
         """
         Select a tab in a tab strip.
@@ -438,6 +447,7 @@ class FieldsMixin:
                 "Could not read combobox entries",
             )
 
+    @acts_on("fields")
     def set_batch_fields(
         self,
         fields: Dict[str, str],
@@ -639,6 +649,7 @@ class FieldsMixin:
                 "Could not read text editor",
             )
 
+    @acts_on("textedit_id")
     def set_textedit(self, textedit_id: str, text: str) -> Dict[str, Any]:
         """
         Set the content of a multiline text editor (GuiTextedit).
@@ -674,6 +685,7 @@ class FieldsMixin:
                 "Could not set text editor",
             )
 
+    @acts_on("element_id")
     def set_focus(self, element_id: str) -> Dict[str, Any]:
         """
         Set focus to any screen element.

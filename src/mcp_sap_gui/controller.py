@@ -5,6 +5,8 @@ This module provides the core controller class with connection management,
 transaction execution, and screen information retrieval.
 """
 
+import functools
+import inspect
 import json
 import logging
 import os
@@ -12,7 +14,17 @@ import re
 import time
 from datetime import datetime
 from functools import lru_cache
-from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+)
 
 from .models import (
     FocusNotSetError,
@@ -45,6 +57,8 @@ _WINDOW_ID_RE = re.compile(r"^wnd\[([0-9]+)\]$")
 # went on to every later "wnd[n]" of a text with a line break in it, each
 # time to the end: 45 seconds for 400 KB, on the one COM thread.
 _NORMALIZED_WND_PATH_RE = re.compile(r"(?:^|/)(wnd\[[0-9]+\].*)$", re.DOTALL)
+# The window a short element ID lies in.
+_WINDOW_OF_ID_RE = re.compile(r"wnd\[([0-9]+)\](?:/|$)")
 # SAP GUI 8.x runs sessions in sapguiserver.exe processes. Each registers a
 # process-specific ROT entry "SAPGUISERVER-<hexPID>" (SAP Business Client,
 # ABAP in Eclipse, direct sapgui.exe) plus an unsuffixed "SAPGUISERVER" that
@@ -263,6 +277,53 @@ _BUTTON_ID_RE = re.compile(r"/btn(?:/[A-Za-z0-9_]+/)?[^/\[]*$")
 # differ only in these, and an F-key button changes meaning ("F1 Logoff",
 # "F1 Save"). A screen with more (a busy form) leaves them out: discover.
 _MAX_SCREEN_BUTTONS = 15
+
+
+def acts_on(*params: str,
+            when: Optional[Callable[[Dict[str, Any]], bool]] = None):
+    """Mark a controller method that acts on the screen.
+
+    Before the method runs, every element ID it is given in *params* must
+    lie in the window on top (``covered_refusal``); otherwise the method
+    returns that refusal and does nothing. A parameter that holds a dict
+    names its elements by its keys (``set_batch_fields``). *when* takes the
+    method's arguments by name: the check runs only when it returns true
+    (``get_tree_node_children`` acts only with ``expand``).
+
+    The marker ``acts_on`` on the method lets a test find every write tool
+    whose controller method lacks the check.
+    """
+    def decorate(method):
+        signature = inspect.signature(method)
+
+        @functools.wraps(method)
+        def guarded(self, *args, **kwargs):
+            try:
+                bound = signature.bind(self, *args, **kwargs)
+            except TypeError:
+                return method(self, *args, **kwargs)  # its own TypeError
+            bound.apply_defaults()
+            arguments = bound.arguments
+            if when is None or when(arguments):
+                targets: List[Any] = []
+                context: Dict[str, Any] = {}
+                for name in params:
+                    value = arguments.get(name)
+                    if isinstance(value, dict):
+                        # IDs only: the values can be passwords.
+                        targets.extend(value)
+                        context[name] = list(value)
+                    else:
+                        targets.append(value)
+                        context[name] = value
+                refusal = self.covered_refusal(targets, context)
+                if refusal is not None:
+                    return refusal
+            return method(self, *args, **kwargs)
+
+        guarded.acts_on = params
+        return guarded
+    return decorate
 
 
 def _identity_dict(system: Any, client: Any, user: Any) -> Dict[str, str]:
@@ -591,6 +652,75 @@ class SAPGUIControllerBase:
         """Validate and resolve an SAP element by short ID."""
         normalized = self._validate_element_id(element_id)
         return self._find_by_id(normalized)
+
+    def _top_window_id(self) -> str:
+        """The window on top: the highest ``wnd[n]`` of the session, or
+        ``wnd[0]`` when no popup is open. No tree read.
+
+        A window counts when SAP GUI finds it and it reports that window's
+        own ID, as SAP GUI's windows do (a fake that returns one element
+        for every ID is no popup).
+        """
+        top = 0
+        for index in range(1, 10):
+            window_id = f"wnd[{index}]"
+            try:
+                found = self._session.findById(window_id).Id
+            except Exception:
+                break
+            if not (isinstance(found, str)
+                    and self._normalize_window_id(found) == window_id):
+                break
+            top = index
+        return f"wnd[{top}]"
+
+    def _window_index(self, element_id: Any) -> Optional[int]:
+        """The window number an element ID starts with, or None."""
+        try:
+            match = _WINDOW_OF_ID_RE.match(self._normalize_element_id(element_id))
+        except ValueError:
+            return None  # no text: the method refuses the ID itself
+        return int(match.group(1)) if match else None
+
+    def covered_refusal(
+        self, targets: Iterable[Any], context: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """The error result when a target lies in a window below the window
+        on top, else None. Acts on nothing.
+
+        SAP GUI hands an action on a window below a popup to the popup on
+        top, without an error (seen on SAP GUI 8.10): a key or a toolbar
+        button runs as the popup's own key, a pushbutton, tab, radio button
+        or grid event goes to the popup's program (which may close the
+        popup, ignore the event or take it as its answer), a menu entry is
+        refused, and a value written into a field there is lost when the
+        popup closes. So nothing is done to a window below the one on top.
+        A target in the window on top, or in a window that is not there
+        (the method reports that), passes.
+        """
+        indices = [i for i in map(self._window_index, targets) if i is not None]
+        if not indices:
+            return None
+        self._require_session()
+        top_id = self._top_window_id()
+        top = int(top_id[4:-1])
+        lowest = min(indices)
+        if lowest >= top:
+            return None
+        covered = f"wnd[{lowest}]"
+        logger.info("Refused an action on %s: %s is on top", covered, top_id)
+        result = dict(context)
+        result["error"] = (
+            f"A popup is open: {top_id} is on top of {covered}. SAP GUI hands "
+            f"an action on {covered} to the popup, where it runs with another "
+            "meaning, does nothing or is lost. Nothing was done. Read the "
+            "popup with sap_get_popup_window and answer it with "
+            f"sap_handle_popup, or act on {top_id}."
+        )
+        result["error_code"] = "window_covered"
+        result["window_on_top"] = top_id
+        result["screen"] = self.get_screen_info()
+        return result
 
     def _object_tree(self, root_id: str, props: List[str], *,
                      site: str) -> Optional[Dict[str, Any]]:
@@ -1503,13 +1633,17 @@ class SAPGUIControllerBase:
                 "Could not execute transaction",
             )
 
-    def send_vkey(self, vkey: int, window: str = "wnd[0]") -> Dict[str, Any]:
+    def send_vkey(self, vkey: int, window: Optional[str] = None) -> Dict[str, Any]:
         """
         Send a virtual key to SAP.
 
         Args:
             vkey: Virtual key code (use VKey enum)
-            window: Target window ID (default: main window)
+            window: Target window ID; None (the default) is the window on
+                top, a popup when one is open. SAP GUI runs a key sent to a
+                window below a popup as the popup's own key, so the key is
+                sent to, and judged by, the window on top; a window below it
+                is refused (``covered_refusal``).
 
         Returns:
             Dict with screen info after key press
@@ -1517,9 +1651,7 @@ class SAPGUIControllerBase:
         self._require_session()
 
         try:
-            window = self._validate_window_id(window)
-            target = self._find_window(window)
-            refusal = self._vkey_refusal(target, window, vkey)
+            window, target, refusal = self._key_target(vkey, window)
             if refusal is not None:
                 return refusal
             logger.debug("Sending VKey %s to %s", vkey, window)
@@ -1532,7 +1664,7 @@ class SAPGUIControllerBase:
                 "Could not send SAP key",
             )
 
-    def check_vkey(self, vkey: int, window: str = "wnd[0]") -> Optional[Dict[str, Any]]:
+    def check_vkey(self, vkey: int, window: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Return send_vkey's refusal for *vkey*, or None if it would be sent.
 
         Sends nothing. Lets a caller that asks the user first (the Save key)
@@ -1541,8 +1673,7 @@ class SAPGUIControllerBase:
         self._require_session()
 
         try:
-            window = self._validate_window_id(window)
-            return self._vkey_refusal(self._find_window(window), window, vkey)
+            return self._key_target(vkey, window)[2]
         except Exception as e:
             return self._error_result(
                 {"vkey": vkey, "window": window},
@@ -1550,10 +1681,30 @@ class SAPGUIControllerBase:
                 "Could not send SAP key",
             )
 
+    def _key_target(self, vkey: int, window: Optional[str]):
+        """(window ID, window, refusal or None) for a key send_vkey sends."""
+        if window is None:
+            window = self._top_window_id()
+        else:
+            window = self._validate_window_id(window)
+            covered = self.covered_refusal([window], {"vkey": vkey, "window": window})
+            if covered is not None:
+                return window, None, covered
+        target = self._find_window(window)
+        return window, target, self._vkey_refusal(target, window, vkey)
+
+    def _popup_key_refusal(self, window: str, vkey: int) -> Optional[Dict[str, Any]]:
+        """The refusal of *vkey* on the popup *window*, else None.
+
+        The discovery mixin judges a key on a popup like sap_handle_popup
+        judges an answer; the base class alone has no popup reader.
+        """
+        return None
+
     def _vkey_refusal(self, target, window: str, vkey: int) -> Optional[Dict[str, Any]]:
         """The error result for a key *target* does not accept, else None."""
         if self._vkey_allowed(target, vkey):
-            return None
+            return self._popup_key_refusal(window, vkey)
         # Sending it would raise COM error 617 "The virtual key is
         # not enabled": say so, and which keys the screen does take.
         return {

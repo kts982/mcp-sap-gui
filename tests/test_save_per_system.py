@@ -156,6 +156,7 @@ def _save_controller(system="PRD", client="100", user="TESTUSER"):
     controller.send_vkey.return_value = {"status": "ok"}
     controller.press_button.return_value = {"status": "ok"}
     controller.plan_popup_button.return_value = None  # no popup is open
+    controller.covered_refusal.return_value = None
     controller.save_target.return_value = _target(system, client, user)
     return controller
 

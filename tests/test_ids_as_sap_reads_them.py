@@ -137,9 +137,16 @@ class SapSession:
         read = sap_reads(written)
         if read.startswith(PREFIX):
             read = read[len(PREFIX):]
-        if read not in self.elements:
+        if read not in self.elements or (read == "wnd[1]" and not self.popup_open()):
             raise Exception(f"The control could not be found by id. {written}")
         return self.elements[read]
+
+    @staticmethod
+    def popup_open() -> bool:
+        """Whether wnd[1] is open (the window on top). Its elements resolve
+        either way: these tests are about IDs, not about which window is on
+        top; tests/test_window_on_top.py tests that."""
+        return False
 
 
 class Controller(SAPGUIController):
@@ -148,6 +155,7 @@ class Controller(SAPGUIController):
     def __init__(self) -> None:  # no super(): skips the pywin32 check
         self._session = SapSession()
         self.popups: List[Dict[str, Any]] = []
+        self._session.popup_open = lambda: bool(self.popups)
         self.popup_reads = 0
         self.scripting_read_only = False
 

@@ -749,6 +749,7 @@ def _controller(system):
     controller = MagicMock(Busy=False)
     controller.scripting_read_only = False
     controller.plan_popup_button.return_value = None
+    controller.covered_refusal.return_value = None
     controller.session_system.return_value = system
     return controller
 

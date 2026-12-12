@@ -420,9 +420,10 @@ SAP GUI automation server. Controls SAP GUI for Windows via COM scripting.
 (`sap_get_screen_elements`, `sap_get_toolbar_buttons`): IDs differ between \
 systems and customizations.
 - **Check `screen.active_window` after every action.** `wnd[1]` or higher is a \
-popup: read it with `sap_get_popup_window` before you go on. \
-`screen.new_sessions` means another SAP session opened (a hotspot showing a \
-document in its own window, or the user): you stay in the old one; tell the \
+popup: read it with `sap_get_popup_window` before you go on; a window below \
+it cannot be acted on (`window_covered`). `screen.new_sessions` means another \
+SAP session opened (a hotspot showing a document in its own window, or the \
+user): you stay in the old one; tell the \
 user, do not attach unasked. It shows seconds after the action: if an action \
 seems to do nothing, call `sap_get_screen_info` before repeating it.
 - **Confirmations.** F11 / Save always asks the user first; \
@@ -2343,6 +2344,11 @@ async def sap_send_key(
     A key that is not active on the screen is not sent: the response has an
     error and available_keys, the keys this screen accepts.
 
+    The key goes to the window on top, a popup when one is open. On a popup
+    that looks like a save prompt or whose question cannot be read, only
+    F12, F1 and F4 are sent (error_code popup_needs_an_answer): answer it
+    with sap_handle_popup.
+
     F11 / Save requires user confirmation via elicitation before proceeding;
     the response then has confirmed_by_user: true. A declined save
     returns status 'cancelled' with an error, as does a save whose screen
@@ -2454,6 +2460,12 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
     _check_write(ctx)
     c = _ctrl(ctx)
     if is_save_button(button_id):
+        # A Save button below a popup would reach the popup, not this
+        # screen: refused before the user is asked about it.
+        covered = await _com(
+            lambda: c.covered_refusal([button_id], {"button_id": button_id}))
+        if covered is not None:
+            return covered
         return await _gated_save(
             ctx, c, tool="sap_press_button",
             what=f"press the Save button '{button_id}', which triggers Save",

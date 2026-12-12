@@ -56,6 +56,7 @@ def _save_controller():
     controller.check_vkey.return_value = None
     controller.send_vkey.return_value = {"status": "ok"}
     controller.press_button.return_value = {"status": "ok"}
+    controller.covered_refusal.return_value = None  # no popup is open
     controller.save_target.return_value = {
         "active_window": "wnd[0]", "transaction": "SU3", "program": "SAPLSUU5",
         "screen_number": "100", "title": "Maintain User Profile", "system": "DEV",
