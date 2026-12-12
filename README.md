@@ -49,6 +49,7 @@ Step by step, including updating to a new release: [Getting started](https://git
 
 - **Saves wait for your yes**, and you can make other changes wait too, for example every field write: [Confirmations](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CONFIRMATIONS.md).
 - **A transaction policy** decides which transactions the assistant may start; read-only mode and profiles limit it further.
+- **Rules per SAP system** say where the assistant may work, what it may start there and whether it may save: a trial system open, saves refused on another, production not at all. An administrator can add stricter rules for every user of a PC.
 - **An audit log** records every call, question and answer.
 - **Everything runs as the logged-on SAP user**, under that user's authorizations, which remain the real boundary.
 
