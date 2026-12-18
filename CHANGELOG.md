@@ -2,7 +2,21 @@
 
 Every release and what changed for someone running the server. The [GitHub release pages](https://github.com/kts982/mcp-sap-gui/releases) also list the merged pull requests and their authors.
 
-## Unreleased
+## 0.7.0 — 2026-12-18
+
+Rules per SAP system: `systems.json` in the user's own folder (`%APPDATA%\mcp-sap-gui`) sets three keys for a system and client, a whole system or `default`: `attach` (`allow`, `deny`), `transactions` (a preset, or `block` and `allow` lists; the new preset `open` starts every transaction on a named trial system) and `save` (`ask`, `ask-user`, `deny`). An administrator can put a file of the same format in force for every user of a PC with the registry value `SystemsFile` under `HKEY_LOCAL_MACHINE\SOFTWARE\Policies\mcp-sap-gui`; it can only tighten. `--show-policy` prints the rules a start would run with, and `sap_connect_existing`, `sap_connect` and `sap_get_session_info` return them as `rules`. Safety: a call to a window below an open popup is refused (`window_covered`, `popup_needs_an_answer`) and no longer carried out by the popup, an element ID is visible ASCII and the element found must report it, a command-field value is checked by its first word, a code in a namespace that starts with N or O (`/OPT/...`) is checked under its own name, and the server starts only by its own command. Fixed: paging through a table control with `sap_read_table`, a bare `/n` that closed a SAP Business Client tab, and `sap_set_focus` answering `success` when the focus did not move. `fastmcp` is 4.2.6.
+
+**When you update from 0.6.3.** The rules per SAP system are optional: without a rules file no system has a rule. For an assistant in a chat, with no policy file and the server started as the docs show (`uvx mcp-sap-gui`, `mcp-sap-gui`, `python -m mcp_sap_gui.server`), nothing needs doing. Check these if they apply to you:
+
+- **`APPDATA` in the server entry.** The per-user `policy.json` is found from the Windows account; an `APPDATA` variable in the client's `env` block no longer moves it. Name a moved file with `--policy-file` or `MCP_SAP_GUI_POLICY_FILE`. The server does not start when Windows gives the account no reachable AppData folder (a temporary profile, a redirected folder that is offline) ([#92](https://github.com/kts982/mcp-sap-gui/pull/92)).
+- **Started another way.** A server started with `fastmcp run`, or imported and run with `mcp.run()`, read none of its settings; it now stops at the start ([#101](https://github.com/kts982/mcp-sap-gui/pull/101)).
+- **A policy entry with a command prefix in front of a pattern** (`/*SE38`, `/n/SCWM/*`) stops the server at start, with the entry to write instead ([#87](https://github.com/kts982/mcp-sap-gui/pull/87)).
+- **Namespaces that start with N or O.** `/OPT/...` and `/NFM/...` are checked and started under their own name. A block or allow entry for such a namespace now matches; a broad pattern that caught the misread name (`PT/...`, `FM/...`) no longer does ([#89](https://github.com/kts982/mcp-sap-gui/pull/89)).
+- **An allowlist (`--policy-preset strict`).** A value written into the command field is checked by its first word, also without a prefix: a text of several words in a command-like field needs an `allow` entry for its first word ([#90](https://github.com/kts982/mcp-sap-gui/pull/90)).
+- **Element IDs** are visible ASCII only, and the element found must report the ID that was asked for ([#91](https://github.com/kts982/mcp-sap-gui/pull/91)).
+- **An open popup.** A tool that acts on a window below the popup on top is refused with `error_code: window_covered`, and a key that would answer a save-shaped popup, or one whose question cannot be read, with `popup_needs_an_answer`: answer the popup with `sap_handle_popup` first ([#97](https://github.com/kts982/mcp-sap-gui/pull/97), [#98](https://github.com/kts982/mcp-sap-gui/pull/98)).
+
+To start with the rules: `examples/systems.example.json` and [Rules per SAP system](docs/SYSTEM_RULES.md).
 
 ### Safety
 

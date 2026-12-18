@@ -78,7 +78,7 @@ The **Claude Code CLI**, the **GitHub Copilot CLI**, **VS Code with GitHub Copil
 
 ## What's new
 
-**0.6.3** tells you what to do when your client cannot show the server's questions: a refused save now says that your entries are still on the screen and that you can press Save in SAP GUI yourself, and the assistant learns it as soon as it attaches to a session. A script that starts the server can approve its own saves with `--client-approves save`, and the audit log now begins with the settings each run was started with. Every change: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
+**0.7.0** brings rules per SAP system. One file says where the assistant may work, which transactions it may start there, and whether a save is asked about or refused: a trial system open, saves refused on another, production not at all. An administrator can set such rules for every user of a PC, and `--show-policy` prints what a start would run with. The assistant no longer acts on a window below an open popup, and the checks of element IDs and of the command field are stricter. What to check when you update, and every change: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
 
 ## Contributing
 
