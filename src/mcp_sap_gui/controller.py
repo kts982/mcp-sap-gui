@@ -1115,6 +1115,7 @@ class SAPGUIControllerBase:
             # session's own client is no guide there (it reports 000), unless
             # it is logged on already (single sign-on): then it is its own.
             logon_client = None
+            on_logon_screen = False
             if check is not None:
                 try:
                     info = self._session.Info
@@ -1122,6 +1123,7 @@ class SAPGUIControllerBase:
                                              info.Client)
                 except Exception:  # noqa: BLE001 - not readable: no system
                     system, own_user, own = None, "", None
+                on_logon_screen = not (own_user and own)
                 logon_client = (str(own) if own_user and own
                                 else self._logon_client(client))
                 self._refuse_logon(check(system, logon_client))
@@ -1129,6 +1131,24 @@ class SAPGUIControllerBase:
             # Fill login credentials if provided
             if client:
                 self._safe_set_field("wnd[0]/usr/txtRSYST-MANDT", str(client))
+                if on_logon_screen:
+                    # The check went by the client given here. The logon
+                    # leads to the client the field shows: a field that did
+                    # not take it (display only, no such field, a write that
+                    # was ignored) would send the password to a client that
+                    # was not checked.
+                    shown = self._logon_client(None)
+                    if shown != str(client):
+                        self._refuse_logon(
+                            "The logon screen did not take the client "
+                            f"{client}: its client field "
+                            + (f"shows {shown}" if shown
+                               else "is empty or cannot be read")
+                            + ". The rules per SAP system were checked for "
+                            f"client {client}, so no user name and no "
+                            "password were typed. The server closes the SAP "
+                            "window it opened for this."
+                        )
             if user:
                 self._safe_set_field("wnd[0]/usr/txtRSYST-BNAME", user)
             if password:

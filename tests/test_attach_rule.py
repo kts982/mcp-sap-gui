@@ -664,6 +664,24 @@ class LogonField:
         return self.text
 
 
+class FixedLogonField(LogonField):
+    """A client field that keeps its text: writing to it raises (display
+    only, read-only scripting) or is ignored."""
+
+    def __init__(self, text="", raises=True):
+        self._shown = text
+        self._raises = raises
+
+    @property
+    def text(self):
+        return self._shown
+
+    @text.setter
+    def text(self, value):
+        if self._raises:
+            raise RuntimeError("COM error")
+
+
 class LogonSession:
     """A session on the logon screen: system known, client 000, no user.
     Enter logs on with what was typed."""
@@ -850,6 +868,71 @@ class TestSapConnect:
         assert seen == [("DEV", "100")]
         assert sent == []
         assert connection.closed == ["/app/con[0]/ses[0]"]
+
+    @pytest.mark.parametrize("field", ["refuses", "ignores", "missing"])
+    def test_a_client_the_logon_screen_does_not_take_stops_before_the_password(
+            self, connect, field):
+        """The check went by the client given. The logon leads to the client
+        the field shows: when that is another one, nothing more is typed."""
+        controller, connection = connect()
+        fields = connection.session.fields
+        if field == "missing":
+            del fields["wnd[0]/usr/txtRSYST-MANDT"]
+        else:
+            fields["wnd[0]/usr/txtRSYST-MANDT"] = FixedLogonField(
+                "100", raises=field == "refuses")
+        check, seen = self.checks({("DEV", "100")})
+
+        with pytest.raises(SAPGUIError, match="did not take the client 200"):
+            controller.connect("DEV", client="200", user="TESTUSER",
+                               password="secret", check=check)
+
+        assert seen == [("DEV", "200")]
+        assert fields["wnd[0]/usr/pwdRSYST-BCODE"].text == ""
+        assert fields["wnd[0]/usr/txtRSYST-BNAME"].text == ""
+        assert connection.closed == ["/app/con[0]/ses[0]"]
+        assert controller._session is None
+
+    def test_the_refusal_says_what_the_client_field_shows(self, connect):
+        controller, connection = connect()
+        connection.session.fields["wnd[0]/usr/txtRSYST-MANDT"] = (
+            FixedLogonField("100"))
+        check, _ = self.checks(set())
+
+        with pytest.raises(SAPGUIError) as refused:
+            controller.connect("DEV", client="200", user="TESTUSER",
+                               password="secret", check=check)
+
+        text = str(refused.value)
+        assert "its client field shows 100" in text
+        assert "secret" not in text
+
+    def test_logged_on_already_is_not_asked_for_a_client_field(self, connect):
+        """Single sign-on: there is no logon screen, so no client field to
+        take the client. The session's own client was checked."""
+        controller, connection = connect()
+        connection.session.Info.Client, connection.session.Info.User = "100", "TESTUSER"
+        del connection.session.fields["wnd[0]/usr/txtRSYST-MANDT"]
+        controller.send_vkey = lambda *a, **k: None
+        check, seen = self.checks(set())
+
+        controller.connect("DEV", client="100", check=check)
+
+        assert seen == [("DEV", "100"), ("DEV", "100")]
+        assert connection.closed == []
+
+    def test_without_a_check_the_logon_goes_on_as_before(self, connect):
+        """No rule per system says "attach": nothing is read back, and the
+        result reports the client the session is in."""
+        controller, connection = connect()
+        connection.session.fields["wnd[0]/usr/txtRSYST-MANDT"] = (
+            FixedLogonField("100"))
+
+        controller.connect("DEV", client="200", user="TESTUSER",
+                           password="secret")
+
+        assert connection.session.Info.Client == "100"
+        assert connection.closed == []
 
     def test_a_close_that_fails_is_said(self, connect):
         controller, connection = connect()
