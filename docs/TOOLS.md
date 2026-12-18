@@ -27,7 +27,7 @@ A confirmation point is a category of write operations that waits for the user's
 | `save` | `sap_send_key("F11")` / `sap_send_key("Save")` and `sap_press_button` on the Save toolbar button (`wnd[0]/tbar[0]/btn[11]`). On popups (`sap_handle_popup`, or `sap_press_button` on a popup button): a Save button, Yes/OK on a popup about saving, and any answer but Cancel to a popup question the server cannot read. Always on, cannot be turned off |
 | `transactions` | `sap_execute_transaction` |
 | `batch_fields` | `sap_set_batch_fields` |
-| `field_writes` | `sap_set_field`, `sap_modify_cell`, `sap_set_textedit`, `sap_select_checkbox`, `sap_select_radio_button`, `sap_select_combobox_entry` |
+| `field_writes` | `sap_set_field`, `sap_modify_cell`, `sap_set_textedit`, `sap_select_checkbox`, `sap_select_radio_button`, `sap_select_combobox_entry`, and `sap_alv_cell_action` with `set_checkbox` |
 | `all_writes` | Every `write`-tagged tool. Deliberately strict and noisy: many write tools only select, scroll or navigate. Under `all_writes`, `sap_send_key("F11")` prompts twice — once for the category, once for the unchanged save gate |
 | `attach` | `sap_connect_existing`: the user picks the SAP session in a choice dialog listing every open session (system, session number, client, user, transaction, window title), unless the call names a system with exactly one open session. Declining attaches nothing; a client without dialogs gets an error telling the agent to ask in the chat and pass `system` |
 
@@ -47,7 +47,7 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 
 | Tool | Description |
 |------|-------------|
-| `sap_connect` | Connect to an SAP system by SAP Logon entry name. Credentials resolved from `.env` file — passwords never appear in MCP. The response carries `client_declared_dialogs` and, with rules per SAP system, `rules`, as `sap_connect_existing` does |
+| `sap_connect` | Connect to an SAP system by SAP Logon entry name. The logon data comes from the environment variables `SAP_USER`, `SAP_PASSWORD`, `SAP_CLIENT` and `SAP_LANGUAGE` ([Configuration](CONFIGURATION.md#environment-variables)); a password is never a tool parameter. The response carries `client_declared_dialogs` and, with rules per SAP system, `rules`, as `sap_connect_existing` does |
 | `sap_connect_existing` | Attach to an already open SAP session (SAP Logon or SAP Business Client), by `connection_index` / `session_index` or by `system` (`DEV` or `DEV/100`) when the user named it: one open session on it is attached, several or none return an error listing what is open. The response says how the session was chosen (`chosen_by`) and whether the client declared that it can show the server's questions (`client_declared_dialogs`; `false` comes with `client_dialogs_note`, which tells the agent to tell the user at once that a save will be refused here). With rules per SAP system it also carries `rules` (see `sap_get_session_info`). The audit log records an `attach` event |
 | `sap_list_connections` | List all currently open SAP connections and sessions, incl. SAP Business Client; reports `host` and `scripting_disabled`, and per session its system, client, user, transaction, `session_number` and window `title` |
 | `sap_get_session_info` | Get current session metadata like system, client, user, transaction, and screen, plus the SAP GUI release (`sap_gui_version`, e.g. `8.10 PL0`) and whether the server allows only read-only scripting (`scripting_read_only`). Where a rules file sets `transactions` or `save` for some system, also `rules`: the system the rules were looked up by, every layer a transaction has to pass there with the file that set it, and the rule for a save. A `deny` comes with a note that tells the agent to leave saves to the user and to say so at once ([Security guide](SECURITY_GUIDE.md#checking-the-rules)) |
@@ -211,6 +211,7 @@ A session is reported once, with the first response that carries `screen` after 
 1. Start with `sap_read_table`
 2. Check `table_type`
 3. Use ALV-specific or TableControl-specific tools if needed
+4. Page through a long table: one call returns at most 500 rows (`max_rows`, 100 by default). A higher value is lowered to 500, and the result says so in `capped_to`. The same limit holds for `max_nodes` of `sap_read_tree` and `max_results` of `sap_search_tree_nodes`
 
 ### Form Fill
 

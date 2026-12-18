@@ -10,7 +10,7 @@
 
 The client lists the server as failed. The reason is the server's last message: the client's MCP log has it. For the rules files you can also run the command of the server entry in a terminal with `--show-policy` added (`uvx mcp-sap-gui --show-policy`, with the entry's options): it reads the files as a start does and prints the same message.
 
-- **`transaction policy:`** or **`rules per system:`**: your `policy.json` or `systems.json` cannot be read as intended. The message names the file and the line. Correct it and start again: the server never goes on with rules looser than the file.
+- **`transaction policy:`** or **`rules per system:`**: your `policy.json` or `systems.json` cannot be read as intended. The message says what is wrong: for `systems.json` with the file and the line, for `policy.json` with the file or with the entry that cannot be used. Correct it and start again: the server never goes on with rules looser than the file.
 - **`machine-wide rules:`**: the rules file an administrator named for this PC, or the registry value that names it, cannot be used. Only an administrator of the PC can correct it.
 - **"reads the user's own rules from that folder"**: Windows gave the account no AppData folder the server can reach, for example a temporary profile. Log on to Windows again, or reconnect a redirected folder.
 - **"was not started by its own command"**: it was started another way, for example with `fastmcp run`, and then reads none of its settings. Start it with `mcp-sap-gui` (which `uvx mcp-sap-gui` runs) and its options.

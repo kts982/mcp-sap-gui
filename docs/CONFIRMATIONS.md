@@ -21,7 +21,7 @@ For single SAP systems you can make this stricter with `save` in [`systems.json`
 | `all_writes` | Every tool that can change something, including ones that only select, scroll or navigate. Strict and noisy; a save then asks twice, once for the point and once for the save |
 | `attach` | Attaching to an SAP session: you pick the session from a list of every open one (system, session number, client, user, transaction, window title), unless the assistant names a system with exactly one open session |
 
-You are not asked about a call the server would refuse anyway: in read-only mode, a transaction the policy blocks, an action on a window below an open popup ([A popup is open](TROUBLESHOOTING.md#a-popup-is-open)), or a key the popup on top would take unseen. The assistant gets the refusal at once, the same one it gets without a confirmation point.
+You are not asked about a call the server would refuse anyway: in read-only mode, a transaction the policy blocks, an action on a window below an open popup ([A popup is open](TROUBLESHOOTING.md#a-popup-is-open)), a key the popup on top would take unseen, or a save on a system whose rule says `"save": "deny"`. The assistant gets the refusal at once, the same one it gets without a confirmation point.
 
 ## What a question looks like
 

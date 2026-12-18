@@ -38,7 +38,7 @@ Restart the client (or reload its MCP servers) after adding the server.
 
 ## 3. Log on to SAP
 
-Open SAP Logon and log on as usual. The server attaches to the session that is already open, so your password never passes through the assistant. (`sap_connect` can open an SAP Logon entry and take credentials from a local `.env` file, but logging on yourself is the safer way.)
+Open SAP Logon and log on as usual. The server attaches to the session that is already open, so your password never passes through the assistant. (`sap_connect` can open an SAP Logon entry with logon data from [environment variables](CONFIGURATION.md#environment-variables), but logging on yourself is the safer way.)
 
 ## 4. Ask something
 
