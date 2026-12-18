@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import time
+import unicodedata
 from typing import Any, Callable, Mapping, Optional
 
 import mcp.types
@@ -23,8 +24,25 @@ _SECRET_PATTERNS = frozenset({"password", "pwd", "bcode", "secret", "token"})
 logger = logging.getLogger("mcp_sap_gui.audit")
 
 
+def _folded(text: Any) -> str:
+    """*text* in lower case, with look-alike characters as plain ones and
+    without the characters that cannot be seen.
+
+    SAP GUI reads an element ID through the PC's code page: full-width
+    forms and accented letters the code page lacks find the plain ASCII
+    element (seen on SAP GUI 8.10). The server refuses such an ID, but the
+    audit line is written before that, so the name is read here the way SAP
+    GUI would read it. Folding more than SAP GUI does only masks more.
+    """
+    decomposed = unicodedata.normalize("NFKD", str(text))
+    return "".join(
+        ch for ch in decomposed
+        if ch.isprintable() and not unicodedata.combining(ch)
+    ).lower()
+
+
 def _is_secret_key(key: Any) -> bool:
-    key_lower = str(key).lower()
+    key_lower = _folded(key)
     return any(p in key_lower for p in _SECRET_PATTERNS)
 
 

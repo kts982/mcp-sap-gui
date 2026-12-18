@@ -550,6 +550,8 @@ def test_one_button_unread_popup_is_not_asked(controller):
     ({"text": "No", "tooltip": "No"}, False),
     ({"text": "Nein", "tooltip": ""}, False),
     ({"text": "Execute in Background", "tooltip": ""}, False),
+    ({"text": "Save and Close", "tooltip": ""}, False),
+    ({"text": "Sichern und Zurück", "tooltip": ""}, False),
 ])
 def test_cancel_button_is_matched_as_a_word(controller, button, is_cancel):
     assert controller._is_cancel_button(button) is is_cancel
@@ -644,6 +646,37 @@ def test_press_button_refuses_when_the_popup_changed(tools):
     result = _run(server.sap_press_button("wnd[1]/usr/btnBUTTON_1", NewPopupCtx()))
     assert "changed" in result["error"]
     assert tools.session.log == []
+
+
+@pytest.mark.parametrize("tool,call", [
+    ("sap_press_button",
+     lambda ctx: server.sap_press_button("wnd[1]/usr/btnBUTTON_1", ctx)),
+    ("sap_handle_popup",
+     lambda ctx: server.sap_handle_popup(ctx, action="press", button_text="Yes")),
+], ids=["press_button", "handle_popup"])
+def test_a_changed_popup_has_its_audit_line(tools, caplog, tool, call):
+    """The yes is in the audit log as accepted: a line says what became of
+    it, as for a session that moved to another system."""
+    import json
+    import logging
+
+    _open(tools, UNREAD)
+
+    class NewPopupCtx(FakeCtx):
+        async def elicit(self, message, response_type=None, **_):
+            tools.session.add("wnd[2]", text="Something else")  # opened meanwhile
+            return await super().elicit(message, response_type)
+
+    with caplog.at_level(logging.INFO, logger="mcp_sap_gui.audit"):
+        result = _run(call(NewPopupCtx("accept", True)))
+    events = [json.loads(r.getMessage()) for r in caplog.records
+              if '"confirmation"' in r.getMessage()]
+
+    assert "changed before it was acted on" in result["error"]
+    assert "confirmed_by_user" not in result
+    assert tools.session.log == []
+    assert [(e["tool"], e["outcome"]) for e in events
+            if e["outcome"] != "asked"] == [(tool, "accepted"), (tool, "changed")]
 
 
 def test_popup_confirmation_is_audited_under_its_tool(tools, caplog):

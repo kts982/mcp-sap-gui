@@ -22,7 +22,8 @@ from .capture import (
     print_window_png,
     scale_outward,
 )
-from .models import SAPGUIError, ScreenElement
+from .controller import acts_on
+from .models import SAPGUIError, ScreenElement, VKey
 
 
 @dataclass
@@ -694,9 +695,25 @@ class DiscoveryMixin:
         re.IGNORECASE,
     )
 
+    def _names_a_save(self, btn: Dict[str, Any]) -> bool:
+        return self._match_button([btn], self._SAVE_PATTERNS) is not None
+
     def _is_cancel_button(self, btn: Dict[str, Any]) -> bool:
+        """A button that backs out. One that names a save never does:
+        "Save and Close" saves."""
+        if self._names_a_save(btn):
+            return False
         return any(self._CANCEL_BUTTON_RE.search(btn.get(key) or "")
                    for key in ("text", "tooltip"))
+
+    def _may_go_ahead(self, btn: Dict[str, Any] | None) -> bool:
+        """True unless pressing *btn* reads as a cancel or a no (None: the
+        Enter fallback goes ahead). A word test on parts of words, so it errs
+        towards going ahead; a button that names a save always goes ahead:
+        "Save now" holds "no", "Save and Close" holds "close"."""
+        if btn is None or self._names_a_save(btn):
+            return True
+        return self._match_button([btn], self._CANCEL_PATTERNS) is None
 
     def _unread_answer(
         self, popup: Dict[str, Any], btn: Dict[str, Any] | None,
@@ -710,6 +727,48 @@ class DiscoveryMixin:
         if len(popup.get("buttons", [])) < 2:
             return False
         return btn is None or not self._is_cancel_button(btn)
+
+    # Keys that answer no popup: Cancel, help and value help.
+    _KEYS_THAT_DO_NOT_ANSWER = frozenset((VKey.F12, VKey.F1, VKey.F4))
+
+    def _popup_key_refusal(self, window: str, vkey: int) -> Dict[str, Any] | None:
+        """The refusal of *vkey* on the popup *window*, else None.
+
+        A key sent while a popup is open runs as that popup's key. Key N is
+        the popup's toolbar button btn[N] where it has one (seen on SAP GUI
+        8.10), so the key is judged as sap_press_button judges that button
+        (plan_popup_button). Without such a button, which answer the key
+        gives cannot be seen: then, on a popup that looks like a save
+        prompt, or whose question cannot be read and that offers more than
+        one answer, it is refused, as sap_handle_popup refuses Enter there.
+        Cancel, help and value help are always sent; any other popup takes
+        any key, as before (Enter picks a hit-list line).
+        """
+        if window == "wnd[0]" or vkey in self._KEYS_THAT_DO_NOT_ANSWER:
+            return None
+        popup = self.get_popup_window()
+        if not popup.get("popup_exists"):
+            return None
+        own = f"{popup.get('window_id', window)}/tbar[0]/btn[{int(vkey)}]"
+        btn = next((b for b in popup.get("buttons", []) if b.get("id") == own), None)
+        save_risk = self._may_go_ahead(btn) and self._popup_save_risk(popup, btn)
+        if not (save_risk or self._unread_answer(popup, btn)):
+            return None
+        why = ("looks like a save prompt" if save_risk
+               else "shows a question that cannot be read")
+        return {
+            "vkey": vkey,
+            "window": window,
+            "error": (
+                f"The popup {popup.get('window_id', window)} {why}, and "
+                f"{self._vkey_name(vkey)} would answer it in a way that "
+                "cannot be seen. Nothing was sent. Answer it with "
+                "sap_handle_popup: action='press' with the button's text, "
+                "or action='cancel'."
+            ),
+            "error_code": "popup_needs_an_answer",
+            "popup": popup,
+        }
 
     def _top_popup_id(self) -> str | None:
         """The ID of the topmost window above wnd[0], or None. No tree read."""
@@ -840,8 +899,7 @@ class DiscoveryMixin:
         # A press counts as affirmative unless the button reads as a
         # cancel: "Ja" or an icon-only button may well be the save.
         affirmative = action == "confirm" or (
-            action == "press"
-            and self._match_button([btn], self._CANCEL_PATTERNS) is None
+            action == "press" and self._may_go_ahead(btn)
         )
         save_risk = affirmative and self._popup_save_risk(popup, btn)
         unread = action != "cancel" and self._unread_answer(popup, btn)
@@ -877,12 +935,18 @@ class DiscoveryMixin:
         The rules of plan_popup_action's press: a Save button, Yes/OK on a
         popup about saving, or any answer but Cancel to a question the tool
         cannot read. Without this, pressing wnd[1]/usr/btnBUTTON_1 by ID
-        answered what sap_handle_popup asks about. Reads the popup only for
-        a button outside wnd[0]; presses nothing.
+        answered what sap_handle_popup asks about. A button of the topmost
+        popup that the popup read does not list is judged by its own text.
+        A button in a window below the topmost one gets no plan here:
+        press_button refuses it (``acts_on``). Reads the popup only for a
+        button outside wnd[0]; presses nothing.
         """
         self._require_session()
-        element_id = self._normalize_element_id(button_id)
-        match = re.match(r"(wnd\[(\d+)\])/", element_id)
+        try:
+            element_id = self._validate_element_id(button_id)
+        except ValueError:
+            return None  # no button: press_button refuses the ID
+        match = re.match(r"(wnd\[([0-9]+)\])/", element_id)
         if not match or match.group(2) == "0":
             return None
         popup = self.get_popup_window()
@@ -891,9 +955,12 @@ class DiscoveryMixin:
         btn = next((b for b in popup.get("buttons", [])
                     if b.get("id") == element_id), None)
         if btn is None:
-            return None
-        affirmative = self._match_button([btn], self._CANCEL_PATTERNS) is None
-        save_risk = affirmative and self._popup_save_risk(popup, btn)
+            # Not in the popup read (nested deeper than it looks, or no
+            # button at all): judged by its own text, not let through.
+            btn = self._button_as_read(element_id)
+            if btn is None:
+                return None  # not there: press_button reports it
+        save_risk = self._may_go_ahead(btn) and self._popup_save_risk(popup, btn)
         unread = self._unread_answer(popup, btn)
         if not (save_risk or unread):
             return None
@@ -903,6 +970,23 @@ class DiscoveryMixin:
             "fallback_vkey": None, "save_risk": True,
             "unread_question": unread, "done": False,
         }
+
+    def _button_as_read(self, element_id: str) -> Dict[str, Any] | None:
+        """A button entry (id, text, tooltip) read from the element itself,
+        or None when there is no such element."""
+        try:
+            element = self._find_by_id(element_id)
+        except Exception:
+            return None
+
+        def read(name: str) -> str:
+            try:
+                value = getattr(element, name, "")
+            except Exception:
+                value = ""
+            return value.strip() if isinstance(value, str) else ""
+
+        return {"id": element_id, "text": read("Text"), "tooltip": read("Tooltip")}
 
     def popup_changed(self, popup: Dict[str, Any]) -> str | None:
         """Why *popup* (a popup read) is no longer the one on top, or None.
@@ -1173,6 +1257,9 @@ class DiscoveryMixin:
     }
     _LIST_CELL_RE = re.compile(r"/([a-z]+)\[(\d+),(\d+)\]$")
 
+    # A scroll is a round trip: below a popup it goes to the popup (live: it
+    # closed SAP's Status popup and did not scroll). Reading in place passes.
+    @acts_on("window_id", when=lambda args: args.get("scroll_to", -1) >= 0)
     def read_list(self, window_id: str = "wnd[0]", max_lines: int = 200,
                   scroll_to: int = -1, with_ids: bool = False) -> Dict[str, Any]:
         """
@@ -2012,7 +2099,17 @@ class DiscoveryMixin:
         except SAPGUIError:
             raise
         except Exception as exc:
-            raise SAPGUIError(f"Cannot locate {element_id!r} on screen: {exc}") from exc
+            # The raw COM text stays in the log: it carries the path of SAP
+            # GUI's help file, and a SAPGUIError's text goes to the client as
+            # it is.
+            prefix = f"Cannot locate {element_id!r} on screen"
+            logger.warning(
+                "%s: %s", prefix, exc, exc_info=logger.isEnabledFor(logging.DEBUG),
+            )
+            detail = self._sanitize_error_message(exc, prefix)
+            if not detail.startswith(prefix):
+                detail = f"{prefix}: {detail}"
+            raise SAPGUIError(detail) from exc
         return box
 
     @staticmethod
@@ -2037,11 +2134,11 @@ class DiscoveryMixin:
 
     def _require_within(self, box: tuple, element_id: str, window_id: str) -> None:
         """Refuse a box outside the user area (or, for the rest, the window) it belongs to."""
-        found = re.match(r"(.*?wnd\[\d+\])(/usr)?(?:/|$)", element_id)
+        found = re.match(r"(.*?wnd\[[0-9]+\])(/usr)?(?:/|$)", element_id)
         if not found:
             raise SAPGUIError(f"Cannot tell which window {element_id!r} is in")
         container_id = found.group(1) + (found.group(2) or "")
-        shown, own = (re.search(r"wnd\[\d+\]", i).group() for i in (window_id, container_id))
+        shown, own = (re.search(r"wnd\[[0-9]+\]", i).group() for i in (window_id, container_id))
         if shown != own:
             raise SAPGUIError(
                 f"{element_id!r} is in {own}, but the capture is {shown} "

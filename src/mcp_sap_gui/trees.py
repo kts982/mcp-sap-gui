@@ -8,6 +8,8 @@ SAP GUI tree controls (SimpleTree, ListTree, ColumnTree).
 import logging
 from typing import Any, Dict, List, Optional, Set
 
+from .controller import acts_on
+
 logger = logging.getLogger(__name__)
 
 # GuiShell.OcxEvents lists the events the application registered on a tree:
@@ -428,6 +430,7 @@ class TreesMixin:
                 "Could not read tree",
             )
 
+    @acts_on("tree_id")
     def expand_tree_node(self, tree_id: str, node_key: str) -> Dict[str, Any]:
         """
         Expand a folder node in a tree control.
@@ -458,6 +461,7 @@ class TreesMixin:
                 "Could not expand tree node",
             )
 
+    @acts_on("tree_id")
     def collapse_tree_node(self, tree_id: str, node_key: str) -> Dict[str, Any]:
         """
         Collapse a folder node in a tree control.
@@ -488,6 +492,7 @@ class TreesMixin:
                 "Could not collapse tree node",
             )
 
+    @acts_on("tree_id")
     def select_tree_node(self, tree_id: str, node_key: str) -> Dict[str, Any]:
         """
         Select a node in a tree control.
@@ -518,6 +523,7 @@ class TreesMixin:
                 "Could not select tree node",
             )
 
+    @acts_on("tree_id")
     def double_click_tree_node(self, tree_id: str, node_key: str) -> Dict[str, Any]:
         """
         Double-click a node in a tree control (often opens details).
@@ -549,6 +555,7 @@ class TreesMixin:
                 "Could not double-click tree node",
             )
 
+    @acts_on("tree_id")
     def double_click_tree_item(self, tree_id: str, node_key: str,
                                item_name: str) -> Dict[str, Any]:
         """
@@ -590,6 +597,7 @@ class TreesMixin:
                 "Could not double-click tree item",
             )
 
+    @acts_on("tree_id")
     def click_tree_link(self, tree_id: str, node_key: str,
                         item_name: str) -> Dict[str, Any]:
         """
@@ -775,6 +783,7 @@ class TreesMixin:
                 "Could not search tree nodes",
             )
 
+    @acts_on("tree_id", when=lambda args: bool(args.get("expand")))
     def get_tree_node_children(self, tree_id: str, node_key: str = "",
                                expand: bool = False) -> Dict[str, Any]:
         """

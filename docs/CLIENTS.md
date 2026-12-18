@@ -4,20 +4,21 @@ The server works with any MCP client that can start a local `stdio` server. What
 
 ## Which clients show the confirmation questions
 
-Tested on 2026-10-28; VS Code again on 2026-11-29, the Claude desktop app on 2026-12-01:
-
-| Client | Version tested | MCP protocol | Confirmation questions |
-|---|---|---|---|
-| Claude Code CLI | 2.1.312 | 2026-07-28 | Shown: a checkbox ("Yes, save") and Accept |
-| GitHub Copilot CLI | 1.0.105 | 2026-07-28 | Shown: Yes / No |
-| VS Code with GitHub Copilot | 1.148.0 | 2026-07-28 | Shown |
-| Codex CLI | 0.165.0 | 2025-06-18 | Shown: True / False |
-| Claude desktop app, Code tab | 6.28899.6 (bundled Claude Code 2.1.330) | 2026-07-28 | Not shown: the app declines at once, without showing anything |
-| Claude desktop app, Chat (Cowork is part of it now) | 6.28899.6 | 2025-11-25 | Not supported |
+| Client | Version tested | Tested on | MCP protocol | Confirmation questions |
+|---|---|---|---|---|
+| Claude Code CLI | 2.1.312 | 2026-10-28 | 2026-07-28 | Shown: a checkbox ("Yes, save") and Accept |
+| GitHub Copilot CLI | 1.0.105 | 2026-10-28 | 2026-07-28 | Shown: Yes / No |
+| VS Code with GitHub Copilot | 1.148.0 | 2026-11-29 | 2026-07-28 | Shown |
+| Codex CLI | 0.165.0 | 2026-10-28 | 2025-06-18 | Shown: True / False |
+| Claude desktop app, Code tab | 6.28899.6 (bundled Claude Code 2.1.330) | 2026-12-01 | 2026-07-28 | Not shown: the app declines at once, without showing anything |
+| Claude desktop app, Chat (includes Cowork) | 6.28899.6 | 2026-12-01 | 2025-11-25 | Not supported |
 
 In a client that does not show them, the assistant can still work: it starts transactions, reads screens and fills them. A save, a popup answer that may save and any call at a confirmation point are refused, and the refusal says why and what you can do: what the assistant entered stays on the screen, and you can press Save in SAP GUI yourself. Nothing is ever done without an answer. When the client declared no support for the questions, the assistant learns it as soon as it attaches to a SAP session, and is told to tell you.
 
-Start the server with `--read-only` only when the assistant is to change nothing at all. It then cannot start a transaction, press a button or send a key either, so it reads only the screens you open yourself. For an assistant that should look things up on its own and no more, limit the transactions instead: `--policy-preset strict` with a policy file that allows the display transactions it needs ([Transaction policy](SECURITY_GUIDE.md#transaction-policy)).
+To limit the assistant further, there are two ways:
+
+- **`--read-only`**, only when the assistant is to change nothing at all. It then cannot start a transaction, press a button or send a key either, so it reads only the screens you open yourself.
+- **An allowlist** when the assistant should look things up on its own and no more: `--policy-preset strict` with a policy file that allows the display transactions it needs ([Transaction policy](SECURITY_GUIDE.md#transaction-policy)).
 
 Clients not listed here (Google Antigravity, Cursor and others) are untested: try a save on a test system and see whether the question appears.
 
@@ -71,14 +72,17 @@ Copilot CLI puts a server's instructions into its system prompt only for servers
 
 ## VS Code with GitHub Copilot
 
-Since version 1.146 (November 2026), VS Code's documentation names two files for a new setup, the same ones Copilot CLI reads:
+1. Add the server in one of the two files that VS Code's documentation names for a new setup since version 1.146 (November 2026). They are the same files Copilot CLI reads:
+   - **For one workspace (tested):** `.mcp.json` in the workspace root, the same file as for Claude Code above. This is what the test in the table used: VS Code 1.148 started the server from it and showed the confirmation question.
+   - **For every workspace (not tested with VS Code yet):** `~/.copilot/mcp-config.json`. Run **MCP: Add Server** from the Command Palette and choose **Global** > **Copilot Global**, with the command `uvx` and the argument `mcp-sap-gui[screenshots]`. The `copilot mcp add` line above writes the same file.
+2. Open Copilot Chat and switch to Agent mode.
+3. Start the server from the tools list.
 
-- **For every workspace:** `~/.copilot/mcp-config.json`. Run **MCP: Add Server** from the Command Palette and choose **Global** > **Copilot Global**, with the command `uvx` and the argument `mcp-sap-gui[screenshots]`. The `copilot mcp add` line above writes the same file.
-- **For one workspace:** `.mcp.json` in the workspace root, the same file as for Claude Code above. This is what the test in the table used: VS Code 1.148 started the server from it and showed the confirmation question. VS Code's reference shows the entry with one more line, `"tools": ["*"]` (every tool of the server); the test worked without it.
+Notes:
 
-The older file, `.vscode/mcp.json`, has `servers` in place of `mcpServers`. VS Code still passes an existing entry on to Copilot, but the file belongs to its Local harness, which is deprecated and to be removed in February 2027. The user file is not tested here with VS Code yet.
-
-Then open Copilot Chat, switch to Agent mode, and start the server from the tools list. VS Code also shows `sap_preview` as a rendered card with the screenshot and the values about to be written (install with `mcp-sap-gui[screenshots,apps]`; see [Configuration](CONFIGURATION.md#preview-cards)).
+- VS Code's reference shows the entry with one more line, `"tools": ["*"]` (every tool of the server); the test worked without it.
+- The older file, `.vscode/mcp.json`, has `servers` in place of `mcpServers`. VS Code passes an existing entry in it on to Copilot, but the file belongs to its Local harness, which is deprecated and to be removed in February 2027.
+- VS Code shows `sap_preview` as a rendered card with the screenshot and the values about to be written (install with `mcp-sap-gui[screenshots,apps]`; see [Configuration](CONFIGURATION.md#preview-cards)).
 
 ## Codex CLI
 
@@ -101,7 +105,7 @@ For one project only, put the same section in `.codex/config.toml` in that folde
 
 Neither tab of the app shows the confirmation questions (see the table above). The assistant can start transactions, read screens and fill them there; a save is refused, and you press Save in SAP GUI yourself. Add `--read-only` when it is to change nothing and read only the screens you open ([above](#which-clients-show-the-confirmation-questions)).
 
-- **Chat** (Cowork is part of it now) reads `%APPDATA%\Claude\claude_desktop_config.json`:
+- **Chat** (includes Cowork) reads `%APPDATA%\Claude\claude_desktop_config.json`:
 
   ```json
   {

@@ -8,6 +8,9 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from .controller import acts_on
+from .models import WindowCoveredError
+
 logger = logging.getLogger(__name__)
 
 
@@ -138,6 +141,7 @@ class FieldsMixin:
                 "Could not read field",
             )
 
+    @acts_on("field_id")
     def set_field(self, field_id: str, value: str) -> Dict[str, Any]:
         """
         Set a field value on the screen.
@@ -214,6 +218,7 @@ class FieldsMixin:
                     "max_length": max_length, "value_length": length}
         return None
 
+    @acts_on("button_id")
     def press_button(self, button_id: str) -> Dict[str, Any]:
         """
         Press a button on the screen.
@@ -230,7 +235,7 @@ class FieldsMixin:
 
         try:
             element_id = self._validate_element_id(button_id)
-            element = self._session.findById(element_id)
+            element = self._find_by_id(element_id)
             if element_id.endswith("/sbar"):
                 # GuiStatusbar has no press(); DoubleClick opens the long text
                 # (a list popup with Diagnosis / Procedure, or the docked
@@ -252,6 +257,7 @@ class FieldsMixin:
                 "Could not press button",
             )
 
+    @acts_on("menu_id")
     def select_menu(self, menu_id: str) -> Dict[str, Any]:
         """
         Select a menu item from the menu bar or a submenu.
@@ -279,6 +285,7 @@ class FieldsMixin:
                 "Could not select menu item",
             )
 
+    @acts_on("checkbox_id")
     def select_checkbox(self, checkbox_id: str, selected: bool = True) -> Dict[str, Any]:
         """
         Select or deselect a checkbox.
@@ -305,6 +312,7 @@ class FieldsMixin:
                 "Could not change checkbox",
             )
 
+    @acts_on("radio_id")
     def select_radio_button(self, radio_id: str) -> Dict[str, Any]:
         """
         Select a radio button.
@@ -332,6 +340,7 @@ class FieldsMixin:
                 "Could not select radio button",
             )
 
+    @acts_on("combobox_id")
     def select_combobox_entry(self, combobox_id: str, key_or_value: str) -> Dict[str, Any]:
         """
         Select an entry in a combobox/dropdown.
@@ -372,6 +381,7 @@ class FieldsMixin:
         result["status"] = "success"
         return result
 
+    @acts_on("tab_id")
     def select_tab(self, tab_id: str) -> Dict[str, Any]:
         """
         Select a tab in a tab strip.
@@ -438,6 +448,7 @@ class FieldsMixin:
                 "Could not read combobox entries",
             )
 
+    @acts_on("fields")
     def set_batch_fields(
         self,
         fields: Dict[str, str],
@@ -479,7 +490,23 @@ class FieldsMixin:
 
         results: Dict[str, str] = {}
         skipped = 0
+        # A dropdown with a function code runs the screen's logic when it is
+        # set, and that may open a popup: a field after it would be written
+        # below the popup and lost, and Enter would go to the popup.
+        round_trip = False
+        opened: Optional[WindowCoveredError] = None
         for field_id, value in fields.items():
+            if round_trip and opened is None:
+                try:
+                    self._check_still_on_top(field_id)
+                except WindowCoveredError as e:
+                    opened = e
+            if opened is not None:
+                results[field_id] = (
+                    f"error: not set, the popup {opened.window_on_top} "
+                    "opened before it"
+                )
+                continue
             # Reset per field: a failed lookup must not leave the previous
             # field's element behind for the explanation below.
             element = None
@@ -490,6 +517,7 @@ class FieldsMixin:
                     skipped += 1
                     continue
                 if self._COMBOBOX_ID_RE.search(field_id):
+                    round_trip = True
                     if self._choose_combobox_entry(element, value) is None:
                         results[field_id] = (
                             f"error: no dropdown entry '{value}' "
@@ -514,6 +542,12 @@ class FieldsMixin:
                         + self._sanitize_error_message(e, "Could not set field")
                     )
 
+        if round_trip and opened is None and fields:
+            try:
+                self._check_still_on_top(next(iter(fields)))
+            except WindowCoveredError as e:
+                opened = e
+
         succeeded = sum(1 for v in results.values() if v == "success")
         failed = len(fields) - succeeded - skipped
         result: Dict[str, Any] = {
@@ -527,7 +561,17 @@ class FieldsMixin:
             },
         }
 
-        if validate:
+        if opened is not None:
+            result["error"] = str(opened)
+            result["error_code"] = "window_covered"
+            result["window_on_top"] = opened.window_on_top
+            if validate:
+                result["validation"] = {
+                    "performed": False,
+                    "reason": f"the popup {opened.window_on_top} opened; "
+                              "Enter not pressed",
+                }
+        elif validate:
             succeeded_ids = [
                 fid for fid, status in results.items() if status == "success"
             ]
@@ -565,8 +609,9 @@ class FieldsMixin:
                 "error": enter_result.get("error")
                 or "Enter returned no screen",
             }
-            if "available_keys" in enter_result:
-                refused["available_keys"] = enter_result["available_keys"]
+            for key in ("error_code", "available_keys"):
+                if key in enter_result:
+                    refused[key] = enter_result[key]
             if "screen" in enter_result:
                 refused["screen"] = enter_result["screen"]
             return refused
@@ -639,6 +684,7 @@ class FieldsMixin:
                 "Could not read text editor",
             )
 
+    @acts_on("textedit_id")
     def set_textedit(self, textedit_id: str, text: str) -> Dict[str, Any]:
         """
         Set the content of a multiline text editor (GuiTextedit).
@@ -674,21 +720,36 @@ class FieldsMixin:
                 "Could not set text editor",
             )
 
+    @acts_on("element_id")
     def set_focus(self, element_id: str) -> Dict[str, Any]:
         """
         Set focus to any screen element.
+
+        SetFocus() can return without an error and leave the focus where it
+        was (SAP Business Client does while another application is the
+        active window), so the focus is read back: see _focus_after_set.
 
         Args:
             element_id: SAP GUI element ID
 
         Returns:
-            Dict with result status
+            Dict with result status. ``focus`` names the element that has
+            the focus when that is not the element itself (a child of it, or
+            an element whose focus cannot be judged). When the focus is not
+            on an input field, checkbox, radio button, dropdown, label, box
+            or button after the call, the result is an error with
+            ``error_code: focus_not_set``.
         """
         self._require_session()
 
         try:
-            self._find_element(element_id).SetFocus()
-            return {"element_id": element_id, "status": "success"}
+            element = self._find_element(element_id)
+            element.SetFocus()
+            focus = self._require_focus(element)
+            result = {"element_id": element_id, "status": "success"}
+            if focus:
+                result["focus"] = focus
+            return result
         except Exception as e:
             return self._error_result(
                 {"element_id": element_id},

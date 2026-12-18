@@ -26,9 +26,10 @@ Options go after the package name in the client's server configuration, for exam
 | `--client-approves save` | For a script that starts the server, never for a chat client: every yes to a save question counts as the launching program's approval (`confirmed_by_launch`). stdio only; not with `--code-mode`. See [Scripted clients](CONFIRMATIONS.md#scripted-clients) |
 | `--policy-preset default\|abap-dev\|strict` | Which transactions the assistant may start (default: the preset named in the policy file, else `default`) |
 | `--policy-file FILE` | A JSON transaction policy with your own blocks and allows |
-| `--allowed-transactions T ...` | Older allowlist of exact codes (no patterns); it restricts on top of the policy |
+| `--allowed-transactions T ...` | An allowlist of exact codes (no patterns); it restricts on top of the policy. For patterns, use a policy file with `--policy-preset strict` |
 | `--audit-log FILE` | Writes every tool call, question and answer as JSON lines. See [Audit log](SECURITY_GUIDE.md#audit-log) |
 | `--strict-errors` | Returns a failed result as an MCP error. See [Strict errors](#strict-errors) |
+| `--show-policy [SYSTEM]` | Prints the rules this start would run with and exits; nothing is started. See [Checking the rules](SYSTEM_RULES.md#checking-the-rules) |
 | `--detach-on-exit` | On shutdown, leaves every SAP session open, also the ones the server opened with `sap_connect` |
 | `--transport stdio\|http` | `stdio` (default) or streamable HTTP. See [HTTP transport](#http-transport) |
 | `--host`, `--port` | HTTP bind address and port (default `127.0.0.1:8000`) |
@@ -37,7 +38,7 @@ Options go after the package name in the client's server configuration, for exam
 | `--code-mode` | Experimental. See [Code mode](#code-mode-experimental) |
 | `--debug` | Debug logging (to stderr) |
 
-The transaction policy, the presets and the policy file are described in the [Security guide](SECURITY_GUIDE.md#transaction-policy).
+The transaction policy, the presets and the policy file are described in the [Security guide](SECURITY_GUIDE.md#transaction-policy), the rules for single SAP systems in [Rules per SAP system](SYSTEM_RULES.md). Where the server looks for each file: [Files](#files).
 
 ## Environment variables
 
@@ -45,11 +46,23 @@ Set them in the client's server configuration (`env`, as in the example above).
 
 | Variable | What it does |
 |---|---|
-| `MCP_SAP_GUI_POLICY_FILE` | The policy file, when `--policy-file` is not given. Without either, the server reads `%APPDATA%\mcp-sap-gui\policy.json` if it exists |
+| `MCP_SAP_GUI_POLICY_FILE` | The policy file, when `--policy-file` is not given: [Files](#files) |
 | `MCP_SAP_GUI_STRICT_ERRORS=1` | The same as `--strict-errors` |
 | `MCP_SAP_GUI_DISABLE_OBJECT_TREE`, `MCP_SAP_GUI_TRACE_FILE` | Switches for a SAP GUI build that misbehaves on one-call reads: [SAP GUI versions](SAP_GUI_VERSIONS.md#switches-for-a-misbehaving-sap-gui-build) |
 | `PREFAB_BUNDLED_RENDERER=1` | Builds the preview card without loading its renderer from a CDN: [Preview cards](#preview-cards) |
 | `SAP_USER`, `SAP_PASSWORD`, `SAP_CLIENT`, `SAP_LANGUAGE` | Logon data for `sap_connect`. Passwords are never a tool parameter and never reach the client or the audit log. Logging on in SAP Logon yourself and attaching with `sap_connect_existing` is the safer way, since these values sit in a configuration file in plain text. In a source checkout a `.env` file in the repository root works too |
+
+## Files
+
+| File | Where the server looks for it | What it sets |
+|---|---|---|
+| `policy.json` | The file `--policy-file` names, else the one `MCP_SAP_GUI_POLICY_FILE` names, else `%APPDATA%\mcp-sap-gui\policy.json` if it exists | The [transaction policy](SECURITY_GUIDE.md#transaction-policy) |
+| `systems.json` | Only `%APPDATA%\mcp-sap-gui\systems.json` | The [rules per SAP system](SYSTEM_RULES.md): `attach`, `transactions`, `save` |
+| Machine-wide rules file | The path in the registry value `SystemsFile` under `HKEY_LOCAL_MACHINE\SOFTWARE\Policies\mcp-sap-gui`; no option and no variable names it | The same three keys, for [every user of a PC](SYSTEM_RULES.md#rules-for-every-user-of-a-pc). An administrator sets it, and it can only tighten |
+
+`%APPDATA%\mcp-sap-gui` is the folder Windows gives for the account the server runs as; setting `APPDATA` or `USERPROFILE` in the client's server entry does not move it. The server does not start when Windows names no such folder, with or without a named policy file: `systems.json` is read from it as well.
+
+The files are read once, at the start. `--show-policy` prints what a start would run with: [Checking the rules](SYSTEM_RULES.md#checking-the-rules).
 
 ## Extras
 
@@ -69,7 +82,7 @@ Every tool is tagged `read` or `write`, and the profile decides which ones the a
 |---|---|---|
 | `exploration` | `read` | Look only: inspect screens, read tables, take screenshots. It cannot navigate or change anything |
 | `operator` | `read`, `write` | Normal SAP work: start transactions, fill fields, press buttons. The transaction policy and the confirmation questions still apply |
-| `full` | all | All tools. The default. Today the same tools as `operator`: `full` would add tools tagged `destructive`, and no tool has that tag yet |
+| `full` | all | All tools. The default. The same tools as `operator` in this release: `full` adds tools tagged `destructive`, and no tool has that tag |
 
 The profile applies to every chat the server serves. A call to a tool the profile hides is refused as an unknown tool, and no confirmation question is asked about it. To be asked before writes in one chat only, use confirmation points.
 

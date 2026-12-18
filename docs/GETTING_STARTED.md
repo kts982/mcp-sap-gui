@@ -38,7 +38,7 @@ Restart the client (or reload its MCP servers) after adding the server.
 
 ## 3. Log on to SAP
 
-Open SAP Logon and log on as usual. The server attaches to the session that is already open, so your password never passes through the assistant. (`sap_connect` can open an SAP Logon entry and take credentials from a local `.env` file, but logging on yourself is the safer way.)
+Open SAP Logon and log on as usual. The server attaches to the session that is already open, so your password never passes through the assistant. (`sap_connect` can open an SAP Logon entry with logon data from [environment variables](CONFIGURATION.md#environment-variables), but logging on yourself is the safer way.)
 
 ## 4. Ask something
 
@@ -56,6 +56,8 @@ More ideas of what to ask: [What it can do](OVERVIEW.md).
 ## When the assistant wants to change something
 
 A save with F11 or the Save button asks you first: the server puts a question in front of you (*"Yes, save"*), and nothing is saved until you answer yes. You can make the assistant ask before other kinds of changes too, for example before every field it fills: say *"ask me before every field write"*. How the questions look and what each answer does: [Confirmations](CONFIRMATIONS.md).
+
+You can also set rules for single SAP systems. On a system where a rule refuses saves, the save is refused instead of asked about, and the assistant leaves it to you: [Rules per SAP system](SYSTEM_RULES.md).
 
 ## Updating to a new release
 

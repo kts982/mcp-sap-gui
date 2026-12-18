@@ -577,7 +577,8 @@ class TestPreviewCardBranch:
         async with Client(_server_mod.mcp) as client:
             tools = {t.name: t for t in await client.list_tools()}
             uri = (tools["sap_preview"].meta or {}).get("ui", {}).get("resourceUri", "")
-            assert uri.startswith("ui://prefab/tool/")
+            # ui://prefab/tool/... up to FastMCP 4.1, ui://prefab/renderer/... since 4.2
+            assert uri.startswith("ui://prefab/")
             assert uri in [str(r.uri) for r in await client.list_resources()]
 
     @pytest.mark.skipif(

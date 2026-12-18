@@ -1729,7 +1729,10 @@ class TestReadList:
         assert result["scroll"]["vertical"]["maximum"] == 500
         assert result["scroll"]["vertical"]["page_size"] == 40
         # re-acquired after the scroll: the first reference is stale by then
-        assert controller._session.findById.call_count == 2
+        # (the other lookups are the window-on-top check's)
+        usr_lookups = [c for c in controller._session.findById.call_args_list
+                       if c.args[0] == "wnd[0]/usr"]
+        assert len(usr_lookups) == 2
 
     def test_max_lines_truncates(self):
         controller, _ = self._controller([self._label(0, r, f"l{r}") for r in range(5)])

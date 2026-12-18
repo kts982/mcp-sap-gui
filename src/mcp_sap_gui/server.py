@@ -23,23 +23,28 @@ import logging
 import os
 import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
+import jsonschema
 from dotenv import load_dotenv
 from fastmcp import Context, FastMCP
 from fastmcp.apps import UI_EXTENSION_ID
 from fastmcp.exceptions import ToolError
 from fastmcp.server.lifespan import lifespan
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
-from mcp.types import ImageContent, TextContent
+from mcp.types import CallToolRequestParams, ImageContent, TextContent
 from mcp_types import InputRequiredResult
 from pydantic import BaseModel, ConfigDict
 
 from . import __version__
+from .arguments import ArgumentMiddleware
 from .audit import AuditMiddleware
 from .confirmation import (
+    APPROVED_BY_USER,
     APPROVERS,
     ATTACH_POINT,
     CANNOT_ASK,
@@ -53,6 +58,7 @@ from .confirmation import (
     SETTABLE_POINTS,
     Ask,
     ConfirmationMiddleware,
+    _local_name,
     ask_user,
     build_relax_prompt,
     client_declared_dialogs,
@@ -72,16 +78,25 @@ from .controller import (
     OBJECT_TREE_TRACE_ENV,
     object_tree_disabled_sites,
 )
-from .models import SAPGUINotConnectedError
+from .models import (
+    _LEADING_EQUALS_RE,
+    SAPGUIError,
+    SAPGUINotConnectedError,
+    _is_namespaced_code,
+    _split_transaction,
+)
 from .policy import (
     CODE_CHAR,
     DEFAULT_PRESET,
     POLICY_FILE_ENV,
     PRESETS,
     SESSION_COMMANDS,
+    SYSTEM_PRESETS,
     PolicyError,
     TransactionPolicy,
+    default_policy_path,
     load_policy,
+    named_policy_file,
     normalize_pattern,
     resolve_policy_file,
 )
@@ -105,6 +120,18 @@ from .prompts import (
 from .sap_controller import VKey
 from .session_manager import SessionManager
 from .strict import STRICT_ERRORS_ENV, StrictErrorMiddleware, strict_errors_from_env
+from .systems import (
+    ATTACH_VALUES,
+    MACHINE,
+    MACHINE_VALUE_SHOWN,
+    SAVE_VALUES,
+    USER,
+    USER_FILE_NAME,
+    RuleInForce,
+    SystemsFile,
+    load_machine_systems_file,
+    load_user_systems_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +139,11 @@ logger = logging.getLogger(__name__)
 # Kept under this name for callers and tests; the presets live in policy.py.
 _DEFAULT_BLOCKED_TRANSACTIONS = list(PRESETS[DEFAULT_PRESET]["block"])
 
-_TRANSACTION_PREFIX_RE = re.compile(r"^(?:/(?:N|O|\*)\s*)+", re.IGNORECASE)
+# What a rule per system says about a save, from strict to loose:
+# refused; asked, and only a person's yes counts; asked as without rules.
+SAVE_DENY, SAVE_ASK_USER, SAVE_ASK = SAVE_VALUES
+ATTACH_ALLOW, ATTACH_DENY = ATTACH_VALUES
+
 # A code starts with a letter, a digit or '_' (a namespace puts /NAME/ in
 # front); after that come the characters policy.CODE_CHAR describes: F-02,
 # F.13, BRF+, MC=1. A value that starts with another character (%PC, &ALL)
@@ -125,9 +156,12 @@ _TRANSACTION_CODE_RE = re.compile(
 # space is ignored). No transaction code has this shape: a namespaced code
 # always has a second slash.
 _SESSION_CLOSE_RE = re.compile(r"/I(?:\s*\d+)?")
-# Command-field prefixes that start a transaction: /n, /o, /* and a bare *.
-# A value without one of them is a function code (%PC, &ALL, BACK) or a code.
-_OKCODE_START_PREFIX_RE = re.compile(r"^(?:(?:/(?:N|O|\*)|\*)\s*)+", re.IGNORECASE)
+# One command-field prefix that starts a transaction: /n, /o, /* or a bare *.
+# A value without one is a function code (%PC, &ALL, BACK) or a code. SAP
+# takes one prefix off and reads the rest as the code.
+_OKCODE_ONE_PREFIX_RE = re.compile(r"(?:/(?:N|O|\*)|\*)\s*", re.IGNORECASE)
+# Where the first word of a command-field value ends.
+_OKCODE_TOKEN_END_RE = re.compile(r"[\s;]")
 _COMMAND_FIELD_EXACT_NAMES = {
     "okcd",
     "okcode",
@@ -157,15 +191,19 @@ def _normalize_transaction_code(raw: str, *, strict: bool = True) -> str | None:
             raise ValueError("Transaction code must be a string")
         return None
 
-    value = raw.strip().upper()
+    value = raw.strip()
     if not value:
         if strict:
             raise ValueError("Transaction code cannot be empty")
         return None
 
-    while value.startswith("="):
-        value = value[1:].lstrip()
-    value = _TRANSACTION_PREFIX_RE.sub("", value).strip()
+    # The same reading the controller sends (models._split_transaction):
+    # prefixes come off one at a time and a code in a namespace is where it
+    # stops, so /n/OPT/VIM_WP is /OPT/VIM_WP. Taking every /n and /o off in
+    # one go also ate the start of a namespace that begins with N or O (it
+    # was checked as PT/VIM_WP). Upper case comes after the split, so the
+    # code checked here is the code the controller sends, in capitals.
+    value = _split_transaction(value)[1].upper()
     if not value:
         if strict:
             raise ValueError("Transaction code cannot be empty")
@@ -211,6 +249,30 @@ _PROFILES: dict[str, set[str]] = {
 }
 
 
+def _sets_transactions(rules: Optional[SystemsFile]) -> bool:
+    """True when some entry of the rules file sets "transactions"."""
+    return rules is not None and bool(rules.places_that_set("transactions"))
+
+
+def _denies_attach(rules: Optional[SystemsFile]) -> bool:
+    """True when some entry of the rules file says "attach": "deny". Where
+    all of them say "allow", which is what an attach is without rules,
+    nothing can be refused."""
+    return rules is not None and any(
+        rule.attach == ATTACH_DENY
+        for rule in (rules.default, *rules.systems.values())
+    )
+
+
+def _sets_save(rules: Optional[SystemsFile]) -> bool:
+    """True when some entry of the rules file sets "save" to something
+    other than "ask", which is what a save is without rules."""
+    return rules is not None and any(
+        rule.save not in (None, SAVE_ASK)
+        for rule in (rules.default, *rules.systems.values())
+    )
+
+
 @dataclass
 class ServerConfig:
     """Configuration for the MCP SAP GUI server."""
@@ -228,6 +290,24 @@ class ServerConfig:
     policy_preset: str = DEFAULT_PRESET
     policy_source: str = "preset"
     policy_file_sha256: Optional[str] = None
+    # True when a launch option named the policy above (--policy-preset,
+    # --policy-file or its environment variable). A launch option is never
+    # loosened by systems.json: the rules per system then cannot stand in
+    # for it. (The lists of the per-user policy.json are added to a preset
+    # named at launch, as they always were: load_policy.)
+    policy_from_launch: bool = False
+    # True when that launch option was --policy-preset alone and the lists
+    # of the per-user policy.json were added to it, as they always were.
+    # Only used to say so in a refusal.
+    policy_lists_from_user_file: bool = False
+    # The user's rules per SAP system (systems.json in the user's folder);
+    # None when there is no such file.
+    user_rules: Optional[SystemsFile] = None
+    # The machine-wide rules per SAP system: the file an administrator names
+    # in the registry; None when none is named. They can only tighten: a
+    # transaction has to pass them as well, and of the two rules for a save
+    # the stricter one counts. A key they do not set limits nothing.
+    machine_rules: Optional[SystemsFile] = None
     # Server-level policy profile (--profile): the tools every chat can list
     # and call. Modelled on --read-only: no runtime mutator exists.
     profile: str = "full"
@@ -269,6 +349,26 @@ class ServerConfig:
             file_sha256=self.policy_file_sha256,
         )
         self.allowed_transactions = _normalize_transaction_list(self.allowed_transactions)
+        # Only when an entry sets "transactions" does the policy depend on
+        # the system of the session, and only then is the system read for a
+        # check (_rules_need_system). Either file can make it so.
+        self.user_sets_transactions = _sets_transactions(self.user_rules)
+        self.machine_sets_transactions = _sets_transactions(self.machine_rules)
+        self.transactions_by_system = (
+            self.user_sets_transactions or self.machine_sets_transactions)
+        # A save depends on the system only when an entry says something
+        # other than the built-in "ask": then the system is read for every
+        # save (_save_rule). A file of "ask" alone changes nothing.
+        self.user_sets_save = _sets_save(self.user_rules)
+        self.machine_sets_save = _sets_save(self.machine_rules)
+        self.save_by_system = self.user_sets_save or self.machine_sets_save
+        # An attach can be refused only where an entry says "deny": only
+        # then is the system of a session read for it, at the attach and at
+        # every later call (_attach_refusal).
+        self.user_denies_attach = _denies_attach(self.user_rules)
+        self.machine_denies_attach = _denies_attach(self.machine_rules)
+        self.attach_by_system = (
+            self.user_denies_attach or self.machine_denies_attach)
         unknown = sorted(set(self.confirmation_floor) - set(SETTABLE_POINTS))
         if unknown:
             raise ValueError(
@@ -310,10 +410,33 @@ _TAGS_DESTRUCTIVE = {"destructive"}
 # Lifespan
 # ---------------------------------------------------------------------------
 
+# Set by main() once the settings are in force: the command-line flags, the
+# transaction policy, the rules per SAP system and the machine-wide file.
+# A server started another way (``fastmcp run`` on this module, an import
+# and ``mcp.run()``) has read none of them, and the lifespan stops it.
+_started_by_main = False
+
+NOT_STARTED_BY_MAIN = (
+    "mcp-sap-gui was not started by its own command (mcp-sap-gui, or python "
+    "-m mcp_sap_gui.server), for example with fastmcp run. Started that "
+    "way it reads none of its settings: no command-line options, no "
+    "transaction policy file, no rules per SAP system and no machine-wide "
+    "rules file. So it does not start. Start it with the command mcp-sap-gui "
+    "and its options."
+)
+
+
 @lifespan
 async def _lifespan(server: FastMCP):
-    """Create the session manager on startup, clean up on shutdown."""
+    """Create the session manager on startup, clean up on shutdown.
+
+    A server not started through main() stops here, before any tool can
+    run: it would run without the rules an administrator or the user put
+    in force, and without the options it was given."""
     global _session_mgr
+    if not _started_by_main:
+        logger.error(NOT_STARTED_BY_MAIN)
+        raise RuntimeError(NOT_STARTED_BY_MAIN)
     _session_mgr = SessionManager()
     try:
         yield {"session_mgr": _session_mgr}
@@ -342,12 +465,13 @@ SAP GUI automation server. Controls SAP GUI for Windows via COM scripting.
 (`sap_get_screen_elements`, `sap_get_toolbar_buttons`): IDs differ between \
 systems and customizations.
 - **Check `screen.active_window` after every action.** `wnd[1]` or higher is a \
-popup: read it with `sap_get_popup_window` before you go on. \
-`screen.new_sessions` means another SAP session opened (a hotspot showing a \
-document in its own window, or the user): you stay in the old one; tell the \
-user, do not attach unasked. It shows seconds after the action: if an action \
+popup: read it with `sap_get_popup_window` before you go on; a window below \
+it cannot be acted on (`window_covered`). `screen.new_sessions` means another \
+SAP session opened (a hotspot showing a document, or the user): you stay in \
+the old one; tell the user, do not attach unasked. It shows seconds after the action: if an action \
 seems to do nothing, call `sap_get_screen_info` before repeating it.
-- **Confirmations.** F11 / Save always asks the user first; \
+- **Confirmations.** F11 / Save asks the user first, unless a rule per SAP \
+system refuses it; \
 `sap_set_confirmation_points` can add `transactions`, `batch_fields`, \
 `field_writes`, `all_writes` and `attach`. A "declined" error means the user \
 said no: do not retry the call or reach its result another way. Tell the user \
@@ -451,7 +575,8 @@ Detailed reference guide for automating SAP GUI via MCP tools.
 - Standard: `MM03` (display material), `VA03` (display sales order)
 - With /n prefix: `/nMM03` — closes current transaction, opens new one
 - With /o prefix: `/oMM03` — opens in new session (new window)
-- SCWM transactions need /n: `/n/SCWM/MON`, `/n/SCWM/PRDO`
+- In a namespace: `/SCWM/MON` or `/n/SCWM/MON` in `sap_execute_transaction`;
+  typed into the command field it needs the prefix (`/n/SCWM/MON`)
 
 ## Table Type Comparison
 
@@ -580,6 +705,9 @@ mcp.add_middleware(AuditMiddleware(identity=lambda ctx: _sap_identity(ctx)))
 # error) is already in the result it flags. The lambda reads the running
 # module's config at call time, because main() rebinds it.
 mcp.add_middleware(StrictErrorMiddleware(enabled=lambda: config.strict_errors))
+# Inside audit, so that the refusal is logged, and outside the confirmation
+# gate, so that nobody is asked about a call that will not run.
+mcp.add_middleware(ArgumentMiddleware())
 # ConfirmationMiddleware is registered further down, after its injected
 # helpers are defined. add_middleware is outermost-first, so audit (added
 # here) stays outside the confirmation gate and blocked calls keep their
@@ -808,8 +936,16 @@ def active_confirmation_points(ctx: Context) -> set[str]:
     return effective_points(config.confirmation_floor, session_points)
 
 
+# The tools whose body checks a value against the transaction policy.
+_POLICY_CHECKED_TOOLS = frozenset({
+    "sap_execute_transaction", "sap_set_field", "sap_set_batch_fields",
+    "sap_set_textedit",
+})
+
+
 def precheck_before_confirmation(tool_name: str, args,
-                                 ctx: Context | None = None) -> None:
+                                 ctx: Context | None = None, *,
+                                 system=None, policy: bool = True) -> None:
     """Re-run the cheap in-body policy checks before eliciting.
 
     The confirmation middleware runs upstream of the tool body, so without
@@ -820,26 +956,343 @@ def precheck_before_confirmation(tool_name: str, args,
     Rejections are re-raised in fastmcp's own "Error calling tool 'x': ..."
     shape so a gated rejection is byte-identical to an ungated one; otherwise
     the error text is an oracle for which points are active.
+
+    *system* is the system of the bound session, for the rules per system
+    (precheck_at_gate reads it). *policy* false runs the write check alone.
     """
     get = args.get if hasattr(args, "get") else (lambda _k, _d=None: None)
     try:
         _check_write(ctx)
+        if not policy:
+            return
         if tool_name == "sap_execute_transaction":
             tcode = get("tcode")
             if isinstance(tcode, str):
-                _enforce_transaction_policy(tcode)
+                _enforce_transaction_policy(tcode, system=system)
         elif tool_name == "sap_set_field":
-            _check_okcode_bypass(get("field_id"), get("value"))
+            # A value that is no text never reaches the body: the call
+            # fails its validation there, and here it is left to that.
+            if isinstance(get("value"), str):
+                _check_okcode_bypass(
+                    get("field_id"), get("value"), system=system)
         elif tool_name == "sap_set_batch_fields":
             fields = get("fields")
             if isinstance(fields, dict):
                 for fid, val in fields.items():
-                    _check_okcode_bypass(fid, str(val))
+                    _check_okcode_bypass(fid, val, system=system)
         elif tool_name == "sap_set_textedit":
-            _check_okcode_bypass(get("textedit_id"), get("text"))
+            if isinstance(get("text"), str):
+                _check_okcode_bypass(
+                    get("textedit_id"), get("text"), system=system)
     except ValueError as exc:
         raise ToolError(f"Error calling tool '{tool_name}': {exc}") from exc
 
+
+async def _policy_at_gate(tool_name: str, args,
+                          ctx: Context | None = None) -> None:
+    """The policy part of the precheck at the confirmation gate.
+
+    With rules per system the transaction policy depends on the system of
+    the bound session, and reading that is a COM call. So the write check
+    runs first, as in the tool body, then the system is read, then the
+    policy is checked for it. Without a bound session, and when the system
+    cannot be read, the policy is not checked here: the tool body refuses
+    such a call in its own words, and a check here could only guess them.
+    The body is what decides in every case; it reads the system again.
+    """
+    if not _rules_need_system() or tool_name not in _POLICY_CHECKED_TOOLS:
+        precheck_before_confirmation(tool_name, args, ctx)
+        return
+    precheck_before_confirmation(tool_name, args, ctx, policy=False)
+    if ctx is None or _session_mgr is None:
+        return
+    managed = _session_mgr.get_existing(_session_key(ctx))
+    if managed is None or not managed.controller.is_connected:
+        return
+    try:
+        system = await _com(managed.controller.session_system)
+    except Exception:  # noqa: BLE001 - the body reports it
+        logger.debug("System of the session not readable at the gate",
+                     exc_info=True)
+        return
+    precheck_before_confirmation(tool_name, args, ctx, system=system)
+
+
+# Each write tool's controller method that checks the window on top
+# (``acts_on``), by tool name. The tool's ID arguments carry the method's
+# parameter names (tests/test_gate_window_on_top.py pins both).
+_GATE_METHODS = {
+    "sap_alv_cell_action": "alv_cell_action",
+    "sap_click_tree_link": "click_tree_link",
+    "sap_collapse_tree_node": "collapse_tree_node",
+    "sap_double_click_cell": "double_click_table_cell",
+    "sap_double_click_tree_item": "double_click_tree_item",
+    "sap_double_click_tree_node": "double_click_tree_node",
+    "sap_expand_tree_node": "expand_tree_node",
+    "sap_get_tree_node_children": "get_tree_node_children",
+    "sap_modify_cell": "modify_cell",
+    "sap_press_alv_toolbar_button": "press_alv_toolbar_button",
+    "sap_press_button": "press_button",
+    "sap_press_column_header": "press_column_header",
+    "sap_scroll_table_control": "scroll_table_control",
+    "sap_select_all_rows": "select_all_rows",
+    "sap_select_all_table_control_columns": "select_all_table_control_columns",
+    "sap_select_alv_columns": "select_alv_columns",
+    "sap_select_alv_context_menu_item": "select_alv_context_menu_item",
+    "sap_select_checkbox": "select_checkbox",
+    "sap_select_combobox_entry": "select_combobox_entry",
+    "sap_select_menu": "select_menu",
+    "sap_select_multiple_rows": "select_multiple_rows",
+    "sap_select_radio_button": "select_radio_button",
+    "sap_select_tab": "select_tab",
+    "sap_select_table_row": "select_table_row",
+    "sap_select_tree_node": "select_tree_node",
+    "sap_set_batch_fields": "set_batch_fields",
+    "sap_set_current_cell": "set_current_cell",
+    "sap_set_field": "set_field",
+    "sap_set_focus": "set_focus",
+    "sap_set_textedit": "set_textedit",
+}
+
+
+# What _window_at_gate returns when it could not read the window on top.
+_NOT_CHECKED = object()
+
+
+async def _refusal_at_gate(tool_name: str, args,
+                           ctx: Context | None) -> ToolResult | None:
+    """The refusal of ``_window_at_gate``, or None where there is none or
+    it could not be worked out."""
+    refusal = await _window_at_gate(tool_name, args, ctx)
+    return None if refusal is _NOT_CHECKED else refusal
+
+
+async def _window_at_gate(tool_name: str, args, ctx: Context | None):
+    """The result the tool body would refuse the call with because of the
+    window on top, else None: a target below an open popup
+    (``window_covered``), or a key the popup on top would take unseen or a
+    key the screen does not accept (``sap_send_key``, ``check_vkey``).
+
+    Returned by the gate instead of asking: nobody is asked about a call
+    that cannot run, and the result is the body's, converted as the tool
+    converts it, so the gate cannot be told from it. When the refusal
+    cannot be worked out here (no bound session, a COM error), None: the
+    question is asked and the body checks again, in the same COM call as
+    the action. Never the other way round: a call this check lets through
+    is still asked about. A COM error gives ``_NOT_CHECKED`` instead of
+    None, so that no later check at the gate (``_save_rule_at_gate``) puts
+    its refusal before this one.
+    """
+    if ctx is None or _session_mgr is None:
+        return None
+    managed = _session_mgr.get_existing(_session_key(ctx))
+    if managed is None or not managed.controller.is_connected:
+        return None
+    c = managed.controller
+    arguments = dict(args) if isinstance(args, Mapping) else {}
+    if tool_name == "sap_send_key":
+        key = arguments.get("key")
+        # Not a text: the tool's own validation error, not one of the gate.
+        vkey = _KEY_MAP.get(key) if isinstance(key, str) else None
+        if vkey is None:
+            return None
+        check = lambda: c.check_vkey(vkey)  # noqa: E731
+    elif tool_name in _GATE_METHODS:
+        method = _GATE_METHODS[tool_name]
+        check = lambda: c.covered_refusal_for(method, arguments)  # noqa: E731
+    else:
+        return None
+    try:
+        tool = await _gate_tool(tool_name, arguments, ctx)
+        if tool is None:
+            return None
+        refusal = await _com(check)
+        if not isinstance(refusal, dict):
+            return None
+        return tool.convert_result(refusal)
+    except Exception:  # noqa: BLE001 - asked, and the body checks again
+        logger.debug("Window on top not checked at the gate", exc_info=True)
+        return _NOT_CHECKED
+
+
+async def _gate_tool(tool_name: str, arguments: dict, ctx: Context):
+    """The tool *tool_name*, when the gate may work out the body's refusal
+    of *arguments*; else None. Arguments the tool would reject get its
+    validation error, with a gate or without: not a refusal that only the
+    gate gives."""
+    tool = await ctx.fastmcp.get_tool(tool_name)
+    if tool is None:
+        return None
+    schema = tool.parameters or {}
+    if not jsonschema.validators.validator_for(schema)(schema).is_valid(arguments):
+        return None
+    return tool
+
+
+async def _save_rule_at_gate(tool_name: str, args,
+                             ctx: Context | None) -> None:
+    """A save the body would refuse by the rules per system is refused at
+    the gate as well, before the question of a confirmation point
+    (``all_writes``): the rule says ``deny``, or the session reports no
+    system to look the rule up by. Raised in the body's own words.
+
+    It reads what the body reads: the save target for F11 and the Save
+    button, the popup plan for a popup answer that may save. Where it cannot
+    work that out (no rule that depends on the system, no bound session, a
+    COM error), it lets the question be asked, and the body checks again in
+    the same COM job as the save.
+    """
+    if not config.save_by_system or ctx is None or _session_mgr is None:
+        return
+    managed = _session_mgr.get_existing(_session_key(ctx))
+    if managed is None or not managed.controller.is_connected:
+        return
+    c = managed.controller
+    arguments = dict(args) if isinstance(args, Mapping) else {}
+
+    def save_target():
+        return _system_of_target(c.save_target()), False
+
+    if tool_name == "sap_send_key":
+        key = arguments.get("key")
+        if not isinstance(key, str) or key not in _SAVE_KEYS:
+            return
+        read = save_target
+    elif tool_name == "sap_press_button":
+        button_id = arguments.get("button_id")
+        if not isinstance(button_id, str):
+            return
+        if is_save_button(button_id):
+            read = save_target
+        else:
+            def read():
+                if c.plan_popup_button(button_id) is None:
+                    return None
+                return c.session_system(), True
+    elif tool_name == "sap_handle_popup":
+        action = arguments.get("action", "read")
+        button_text = arguments.get("button_text", "")
+
+        def read():
+            if not c.plan_popup_action(action, button_text).get("save_risk"):
+                return None
+            return c.session_system(), True
+    else:
+        return
+    try:
+        if await _gate_tool(tool_name, arguments, ctx) is None:
+            return
+        found = await _com(read)
+    except Exception:  # noqa: BLE001 - asked, and the body checks again
+        logger.debug("Save rule not checked at the gate", exc_info=True)
+        return
+    if found is None:
+        return
+    system, popup = found
+    try:
+        rule = _save_rule(system)
+    except ValueError as exc:  # no system: the body's refusal, too
+        raise ToolError(f"Error calling tool '{tool_name}': {exc}") from exc
+    if rule.mode == SAVE_DENY:
+        exc = _save_denied(rule, tool_name, popup=popup)
+        raise ToolError(f"Error calling tool '{tool_name}': {exc}") from exc
+
+
+async def precheck_at_gate(tool_name: str, args,
+                           ctx: Context | None = None) -> ToolResult | None:
+    """The precheck as the confirmation gate runs it, in the body's order:
+    read-only mode and the transaction policy raise; a call the body would
+    refuse because of the window on top returns that refusal, which the
+    gate returns without asking (``_refusal_at_gate``); a save the rules
+    per system refuse raises (``_save_rule_at_gate``)."""
+    await _policy_at_gate(tool_name, args, ctx)
+    refusal = await _window_at_gate(tool_name, args, ctx)
+    if refusal is _NOT_CHECKED:
+        # The body's first check could not be made here: asked, and the body
+        # makes both, in its own order.
+        return None
+    if refusal is not None:
+        return refusal
+    await _save_rule_at_gate(tool_name, args, ctx)
+    return None
+
+
+# The tools the "attach" check at every call lets pass. Those that make or
+# drop the binding check it themselves or must always work (a binding must
+# always be droppable); the others never act through the binding: a guide,
+# the confirmation points, the list of open sessions. Every other tool is
+# checked, also one added later.
+_PASS_THE_ATTACH_CHECK = frozenset({
+    "sap_connect", "sap_connect_existing", "sap_disconnect",
+    "sap_get_workflow_guide", "sap_get_transaction_guide",
+    "sap_set_confirmation_points", "sap_list_connections",
+})
+
+
+class _AttachRuleMiddleware(Middleware):
+    """"attach": "deny" at every call, not only at the attach.
+
+    What a binding points to can move to another client: a session attached
+    on the logon screen keeps its binding through the logon (seen on SAP GUI
+    8.10). So the system and client of the bound session are read before
+    every call, and a call on a denied one is refused, the binding dropped
+    and the SAP window left open. Nothing is read without an entry that says
+    deny. Inside audit, so that the refusal is logged, and outside the
+    confirmation gate, so that nobody is asked about a call that will not
+    run. Calls from a code-mode script pass here as well.
+    """
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        ctx = context.fastmcp_context
+        name = _local_name(context.message.name)
+        if (not config.attach_by_system or ctx is None
+                or _session_mgr is None or name in _PASS_THE_ATTACH_CHECK):
+            return await call_next(context)
+        try:
+            key = _session_key(ctx)
+        except Exception:  # noqa: BLE001 - the tool refuses as it does
+            return await call_next(context)
+        managed = _session_mgr.get_existing(key)
+        if managed is None:
+            return await call_next(context)
+        c = managed.controller
+
+        def check():
+            if not c.is_connected:
+                return None
+            refusal = _attach_refusal_of(c)
+            if refusal is not None:
+                _session_mgr.release(key, close_owned=False)
+            return refusal
+
+        try:
+            refusal = await _com(check)
+        except SAPGUINotConnectedError:
+            return await call_next(context)  # gone: the tool says so
+        except SAPGUIError as exc:  # busy and the like: not judged, kept
+            raise ToolError(f"Error calling tool '{name}': {exc}") from exc
+        except Exception as exc:  # noqa: BLE001 - not judged: not run
+            logger.debug("System of the session not readable for attach",
+                         exc_info=True)
+            raise ToolError(
+                f"Error calling tool '{name}': the system of the SAP session "
+                "could not be read to check the rules per system "
+                f"({type(exc).__name__}). Nothing was done; the agent is "
+                "still attached. Try again.") from exc
+        if refusal is not None:
+            raise ToolError(f"Error calling tool '{name}': {refusal}")
+        return await call_next(context)
+
+
+# Before the confirmation gate, so that nobody is asked about a call that
+# will not run; and once more behind it (registered after it, below): on the
+# handshake-era protocol the question waits inside the call for the answer,
+# and a logon made meanwhile would otherwise get this one call through.
+mcp.add_middleware(_AttachRuleMiddleware())
 
 # Registered here, not next to AuditMiddleware: the gate needs the RUNNING
 # module's helpers injected as callables. Importing the server module by name
@@ -849,20 +1302,554 @@ def precheck_before_confirmation(tool_name: str, args,
 # outermost.
 mcp.add_middleware(ConfirmationMiddleware(
     active_points=active_confirmation_points,
-    precheck=precheck_before_confirmation,
+    precheck=precheck_at_gate,
     # Read at call time: main() rebinds config.
     launch_points=lambda: config.client_approves,
 ))
+# The second "attach" check, behind the gate: see _AttachRuleMiddleware.
+mcp.add_middleware(_AttachRuleMiddleware())
 
 
-def _is_transaction_allowed(tcode: str) -> tuple[bool, str]:
-    """Return allow/deny decision plus the canonical transaction code."""
+def _rules_need_system() -> bool:
+    """True when a rules file sets "transactions" for some system: the
+    user's systems.json or the machine-wide file.
+
+    Only then does the transaction policy depend on the system of the
+    session. Without such an entry no check reads the system, and every
+    check is the one it was before there were rules per system.
+    """
+    return config.transactions_by_system
+
+
+# The machine-wide rules file, as a refusal names it. A refusal goes to the
+# assistant: it says which file, never where the file is. The path is in the
+# log of the start and in the audit log.
+_MACHINE_FILE = "the machine-wide rules file"
+
+
+def _rule_files(*, user: bool, machine: bool) -> str:
+    """The files whose rules a check depends on, for a text."""
+    return " and ".join(
+        ([USER_FILE_NAME] if user else [])
+        + ([_MACHINE_FILE] if machine else [])
+    )
+
+
+def _no_system_text(system) -> str:
+    shown = repr(system)
+    if len(shown) > 60:
+        shown = shown[:57] + "..."
+    files = _rule_files(user=config.user_sets_transactions,
+                        machine=config.machine_sets_transactions)
+    return (
+        "The transaction policy depends on the SAP system here (rules per "
+        f"system in {files}), and this session reports no system ID "
+        f"and client to look the rule up by (got {shown}). Nothing was "
+        "started. A session that is not logged on has no client yet, "
+        "whatever its logon screen shows: log on first."
+    )
+
+
+def _system_rules(system) -> tuple[Optional[RuleInForce], Optional[RuleInForce]]:
+    """The machine-wide rule and the user's rule for the system of the
+    session, in that order. None for a file that sets "transactions"
+    nowhere, and for both without rules per system.
+
+    *system* is what ``SAPGUIController.session_system`` returned: system ID
+    and client as the session reports them, never the name of the SAP Logon
+    entry and never a tool argument. With rules per system and no system
+    there is nothing to look the rule up by. That is a refusal, never "no
+    entry matches": the entry that does match may be the strict one.
+    """
+    if not _rules_need_system():
+        return None, None
+    try:
+        sid, client = system
+        return (
+            config.machine_rules.rule_for(sid, client)
+            if config.machine_sets_transactions else None,
+            config.user_rules.rule_for(sid, client)
+            if config.user_sets_transactions else None,
+        )
+    except (TypeError, ValueError):
+        raise ValueError(_no_system_text(system)) from None
+
+
+@dataclass(frozen=True)
+class _SaveRule:
+    """What the rules per system say about a save on one system.
+
+    Without rules that depend on the system it is ``ask`` with no system:
+    the save is asked about as it always was.
+    """
+
+    mode: str = SAVE_ASK
+    # The system the rule was looked up by (DEV/100) and the entry of the
+    # file that set "save" (DEV/100, DEV or default); empty where none did.
+    system: str = ""
+    entry: str = ""
+    # Whose file that entry is in: the user's or the machine-wide one.
+    layer: str = ""
+
+
+def _save_rule(system) -> _SaveRule:
+    """The rule for a save on the system of the session.
+
+    *system* is system ID and client as the session reports them. With a
+    rule that depends on the system and no system there is nothing to look
+    the rule up by. That is a refusal, never "no entry matches": the entry
+    that does match may be the one that says deny.
+    """
+    if not config.save_by_system:
+        return _SaveRule()
+    try:
+        sid, client = system
+        # The machine-wide rule first: where both files say the same, it is
+        # the one the refusal names, because the user's file cannot undo it.
+        rules = [
+            (layer, file.rule_for(sid, client))
+            for layer, file in ((MACHINE, config.machine_rules),
+                                (USER, config.user_rules))
+            if file is not None
+        ]
+    except (TypeError, ValueError):
+        shown = repr(system)
+        if len(shown) > 60:
+            shown = shown[:57] + "..."
+        files = _rule_files(user=config.user_sets_save,
+                            machine=config.machine_sets_save)
+        raise ValueError(
+            "What happens at a save depends on the SAP system here (rules "
+            f"per system in {files}), and this session reports no "
+            f"system ID and client to look the rule up by (got {shown}). "
+            "Nothing was sent to SAP. A session that is not logged on has "
+            "no client yet, whatever its logon screen shows."
+        ) from None
+    # The stricter of the two counts. SAVE_VALUES runs from strict to
+    # loose, and min() keeps the first of two that are equally strict.
+    said = [(layer, rule) for layer, rule in rules if rule.save is not None]
+    if not said:
+        return _SaveRule(system=rules[0][1].system)
+    layer, rule = min(said, key=lambda one: SAVE_VALUES.index(one[1].save))
+    return _SaveRule(rule.save, rule.system, rule.set_in["save"], layer)
+
+
+def _set_by(rule: _SaveRule) -> str:
+    if rule.layer == MACHINE:
+        return (f"{_MACHINE_FILE} of this PC: \"save\": "
+                f"\"{rule.mode}\" in its entry \"{rule.entry}\"")
+    return (f"rules per system: \"save\": \"{rule.mode}\" in the entry "
+            f"\"{rule.entry}\" of {USER_FILE_NAME}")
+
+
+def _who_can_change(rule: _SaveRule) -> str:
+    """Who can change the rule for a save, as a sentence of a refusal."""
+    if rule.layer == MACHINE:
+        return ("Only an administrator of this PC can change this, in that "
+                "file. The user's own files and the launch options cannot "
+                "loosen it.")
+    return ("Only the user can change this, in that file, with a restart "
+            "of the server.")
+
+
+def _attach_denied_by(system, *, logon: bool = False
+                      ) -> Optional[tuple[str, str, str]]:
+    """Which rule denies working in a session on *system*: the layer
+    (``MACHINE`` or ``USER``), the entry that says deny and the name looked
+    up; None where no rule does. The machine-wide file first: where both say
+    deny, it is the one named, because the user's file cannot undo it.
+
+    *system* is system ID and client as the session reports them; the client
+    is None for a session that is not logged on, which is then judged by its
+    system alone (and again once it is logged on). *logon*: a logon the
+    server is about to make, whose client is not known (None). Then an entry
+    for one client of the system that says deny refuses it as well: the
+    logon may lead to that client, and the password would be sent there.
+    Raises TypeError or ValueError when there is no system ID to look the
+    rule up by.
+    """
+    sid, client = system
+    files = [(layer, file) for layer, file in ((MACHINE, config.machine_rules),
+                                               (USER, config.user_rules))
+             if file is not None]
+    for layer, file in files:
+        value, place, name = file.attach_for(sid, client)
+        if value == ATTACH_DENY:
+            return layer, place, name
+    if logon and client is None:
+        for layer, file in files:
+            entries = file.clients_that_deny_attach(sid)
+            if entries:
+                return layer, entries[0], f"{sid}"
+    return None
+
+
+def _attach_where(layer: str, place: str) -> str:
+    if layer == MACHINE:
+        return (f"{_MACHINE_FILE} of this PC says \"attach\": \"deny\" in "
+                f"its entry \"{place}\"")
+    return (f"the rules per system say \"attach\": \"deny\" in the entry "
+            f"\"{place}\" of {USER_FILE_NAME}")
+
+
+# How a refusal of "attach" ends: what became of the session.
+_ATTACHED_LEFT = ("Nothing was done, and the agent is not attached to any "
+                  "SAP session now; the session's window stays open.")
+_OPENED_CLOSED = "The server closes the SAP window it opened for this."
+
+
+def _attach_refusal(system, *, opened: bool = False) -> Optional[str]:
+    """The refusal for working in a session on *system*, else None.
+
+    *opened*: a logon ``sap_connect`` is about to make or has made in a
+    window it opened, which it closes on a refusal (``_attach_denied_by``
+    with *logon*); else the session is left open and the agent detached.
+
+    *system* is system ID and client as the session reports them now
+    (``SAPGUIController.session_system``). "attach" is "deny" when the
+    machine-wide file or the user's file says so for that system and client
+    (in each file the most specific entry counts). With such a rule and no
+    system to look it up by, that is a refusal, never "no entry matches":
+    the entry that does match may be the one that says deny.
+    """
+    if not config.attach_by_system:
+        return None
+    try:
+        denied = _attach_denied_by(system, logon=opened)
+    except (TypeError, ValueError):
+        shown = repr(system)
+        if len(shown) > 60:
+            shown = shown[:57] + "..."
+        files = _rule_files(user=config.user_denies_attach,
+                            machine=config.machine_denies_attach)
+        return (
+            "Whether the assistant may work in a session depends on the SAP "
+            f"system here (rules per system in {files}), and this session "
+            f"reports no system ID to look the rule up by (got {shown}). "
+            + (_OPENED_CLOSED if opened else _ATTACHED_LEFT)
+        )
+    if denied is None:
+        return None
+    layer, place, name = denied
+    if opened and system[1] is None and "/" in place:
+        # The logon's client is not known, and an entry for one client of
+        # the system says deny: it may be the client the logon leads to.
+        what = (f"The assistant may not log on to {name} without naming the "
+                "client: the client field is empty, so the client the logon "
+                f"leads to is not known, and {_attach_where(layer, place)}. "
+                f"{_OPENED_CLOSED} Pass the client the user named as `client`.")
+    else:
+        what = (f"The assistant may not work in a session on {name}: "
+                f"{_attach_where(layer, place)}. "
+                + (_OPENED_CLOSED if opened else _ATTACHED_LEFT))
+    if layer == MACHINE:
+        who = ("Only an administrator of this PC can change this, in that "
+               "file. The user's own files and the launch options cannot "
+               "loosen it.")
+    else:
+        who = ("Only the user can change this, in that file, with a restart "
+               "of the server.")
+    return f"{what} Tell the user. {who}"
+
+
+def _attach_refusal_of(c) -> Optional[str]:
+    """``_attach_refusal`` for the session *c* is bound to, read now. Runs
+    on the COM thread. A read that fails raises (a busy session, a COM
+    error): the call fails without being judged, and ``_com`` retries what
+    is transient. Only values that are no system ID and client are judged,
+    as no system."""
+    if not config.attach_by_system:
+        return None
+    return _attach_refusal(c.session_system())
+
+
+def _save_denied(rule: _SaveRule, tool: str, *, popup: bool = False) -> ValueError:
+    """The refusal of a save on a system whose rule says deny.
+
+    It is a refusal by rule, not a person's no, so it is an error like a
+    blocked transaction and has its own audit line. The save question is
+    not asked.
+
+    The text says what the rule is and no more: the server refuses the
+    saves it recognises (the key, the Save button, a popup answer), so it
+    does not say that nothing can be saved there. It tells the assistant
+    to leave every save on that system to the user.
+    """
+    log_confirmation_event(SAVE_POINT, tool, "denied_by_rule")
+    if popup:
+        start = ("Popup button not pressed: this press may save, and a "
+                 f"save is refused on {rule.system}")
+        end = (". Nothing was pressed. " + _who_can_change(rule)
+               + _NOT_FROM_INSIDE
+               + " The popup is on the screen: leave every save on "
+               f"{rule.system} to the user, who can answer it in SAP GUI.")
+    else:
+        start = f"Save not sent: a save is refused on {rule.system}"
+        end = (". Nothing was sent. " + _who_can_change(rule)
+               + _NOT_FROM_INSIDE
+               + " The entries are on the screen: leave every save on "
+               f"{rule.system} to the user, who can press Save in SAP GUI.")
+    return ValueError(f"{start} ({_set_by(rule)}){end}")
+
+
+def _person_only(rule: _SaveRule) -> str:
+    """The sentence for a save that no person approved where the rule
+    says ask-user; empty for every other rule."""
+    if rule.mode != SAVE_ASK_USER:
+        return ""
+    return (f" On {rule.system} only a person's yes counts for a save "
+            f"({_set_by(rule)}).")
+
+
+def _not_a_person(rule: _SaveRule, subject: dict, tool: str, *,
+                  popup: bool = False) -> dict:
+    """The refusal when a yes that is not a person's reaches a save on a
+    system whose rule says ask-user. ask_user has logged the yes as
+    accepted, so the refusal gets its own audit line.
+
+    A second line of defence: where the rule says ask-user the question is
+    asked without the launch points (_elicit_save), so ask_user itself
+    refuses a yes that came too fast for a person and logs it as declined.
+    Nothing reaches this refusal unless that changes."""
+    log_confirmation_event(SAVE_POINT, tool, "not_a_person")
+    return {
+        "status": "cancelled",
+        "action": "not_a_person",
+        **subject,
+        "reason": "The approval was not a person's",
+        "error": (
+            ("Popup button not pressed" if popup else "Save not sent")
+            + ": the approval was not a person's." + _person_only(rule)
+            + (" Nothing was pressed." if popup else " Nothing was sent.")
+        ),
+    }
+
+
+def _system_of_target(target) -> Optional[tuple]:
+    """System ID and client of a save target (``save_target``), by the
+    rule of ``session_system``: without a user there is no client. A logon
+    screen reports one that the logon does not lead to. The target holds
+    every value as text, and nothing where SAP gave none."""
+    if not isinstance(target, dict):
+        return None
+    return (target.get("system"),
+            target.get("client") if target.get("user") else None)
+
+
+def _system_for_save(c):
+    """On the COM thread: system ID and client of the session, for the
+    question about a popup answer that may save (it names the system, as
+    the Save question does) and for the rule of a save."""
+    return c.session_system()
+
+
+def _system_text(system) -> str:
+    """*system* (``session_system``) in words: ``DEV/100``, ``DEV`` without
+    a client, nothing where nothing was read."""
+    if not isinstance(system, (tuple, list)):
+        return ""
+    return "/".join(str(v) for v in system if v)
+
+
+def _system_moved(c, system) -> Optional[str]:
+    """On the COM thread, in the job that presses: why the press must not
+    go out, or None. The question named *system* and the rule for a save
+    was looked up by it; a session that reports another one now is not the
+    one the user said yes for, and may be under another rule."""
+    now = c.session_system()
+    if now == system:
+        return None
+    return ("The session reports another SAP system now than when the "
+            "press was checked. Nothing was pressed; read the popup again.")
+
+
+@dataclass(frozen=True)
+class _Refusal:
+    """Why a transaction does not start: the layer that said no.
+
+    ``machine``: the "transactions" of the machine-wide rule for the
+    system.
+    ``general``: the general policy (the per-user policy.json, else the
+    preset "default"), where no rule per system stands in for it.
+    ``launch``: the general policy, named by a launch option.
+    ``system``: the "transactions" of the user's rule for the system.
+    ``allowlist``: --allowed-transactions.
+    """
+
+    layer: str
+    policy: Optional[TransactionPolicy] = None
+    # The user's rule for the system; None where the user's file sets
+    # "transactions" for no system.
+    rule: Optional[RuleInForce] = None
+    # The machine-wide rule for the system, for the layer ``machine``.
+    machine: Optional[RuleInForce] = None
+
+
+def _transaction_refusal(canonical: str, system=None) -> Optional[_Refusal]:
+    """None when *canonical* may start on *system*, else the refusal.
+
+    Every layer has to permit the code. Without rules per system that is
+    the general policy and --allowed-transactions, as it always was. A rule
+    per system that sets "transactions" in the user's file stands in for
+    the general policy on that system, as one unit. It does not when a
+    launch option named the general policy: a launch option is never
+    loosened by systems.json, so the code then has to pass both.
+    --allowed-transactions counts on every system.
+
+    The machine-wide rule stands in for nothing: where it sets
+    "transactions" for the system the code has to pass that too, whatever
+    the other layers say. It is asked first, so that a code it refuses is
+    reported as its refusal: nothing the user changes would open that code.
+    """
+    machine, rule = _system_rules(system)
+    by_machine = machine.transactions if machine is not None else None
+    if by_machine is not None and not by_machine.permits(canonical):
+        return _Refusal("machine", by_machine, rule, machine)
+    by_system = rule.transactions if rule is not None else None
+    if by_system is None or config.policy_from_launch:
+        if not config.policy.permits(canonical):
+            return _Refusal(
+                "launch" if config.policy_from_launch else "general",
+                config.policy, rule)
+    if by_system is not None and not by_system.permits(canonical):
+        return _Refusal("system", by_system, rule)
+    if (config.allowed_transactions is not None
+            and canonical not in config.allowed_transactions):
+        return _Refusal("allowlist", None, rule)
+    return None
+
+
+_NOT_FROM_INSIDE = (
+    " It cannot be changed from inside the session - tell the user instead "
+    "of looking for another way in."
+)
+
+
+def _how_to_allow(canonical: str, refusal: _Refusal) -> str:
+    """Text for a 'blocked' error: which layer blocked, and what the USER
+    can do about it. Without rules per system it is the text it always was."""
+    policy, rule = refusal.policy, refusal.rule
+    if refusal.layer == "machine":
+        machine = refusal.machine
+        return (
+            f" on {machine.system} ({_MACHINE_FILE} of this PC: "
+            f"\"transactions\" of its entry "
+            f"\"{machine.set_in['transactions']}\", "
+            f"preset '{policy.preset}'). Only an administrator of this PC "
+            "can change this, in that file. The user's own files and the "
+            "launch options cannot loosen it."
+            + _NOT_FROM_INSIDE
+        )
+    if rule is None:
+        return policy.how_to_allow(canonical)
+    by_system = rule.transactions is not None
+    if refusal.layer == "system":
+        entry = rule.set_in["transactions"]
+        how = (
+            f"name {canonical} in the allow list of that entry (a wildcard "
+            "does not open a session command)"
+            if canonical in SESSION_COMMANDS
+            else f"allow {canonical} in that entry"
+        )
+        return (
+            f" on {rule.system} (rules per system: \"transactions\" of the "
+            f"entry \"{entry}\" in {USER_FILE_NAME}, preset "
+            f"'{policy.preset}'). Only the user can change this: {how}, "
+            "then restart the server." + _NOT_FROM_INSIDE
+        )
+    if refusal.layer == "launch":
+        return (
+            " (the transaction policy of the server's launch options, "
+            f"preset '{policy.preset}'; it counts on every system"
+            + (
+                f". {USER_FILE_NAME} sets \"transactions\" for "
+                f"{rule.system}, but a launch option is never loosened by "
+                f"{USER_FILE_NAME}: a transaction has to pass both"
+                if by_system else ""
+            )
+            + "). Only the user can change this: in the launch options of "
+            f"the server entry (--policy-preset, --policy-file or "
+            f"{POLICY_FILE_ENV})"
+            + (
+                ", or in the per-user policy.json, whose lists are added to "
+                "--policy-preset"
+                if config.policy_lists_from_user_file else ""
+            )
+            + ", then restart the server." + _NOT_FROM_INSIDE
+        )
+    # Not a launch option here: with rules per system it would count on
+    # every system, also on those with an entry of their own.
+    return (
+        f" (transaction policy preset '{policy.preset}'; {USER_FILE_NAME} "
+        f"sets no \"transactions\" for {rule.system}, the system of this "
+        "session, so the general policy counts there). Only the user can "
+        f"change this: allow {canonical} in the per-user policy.json, or "
+        f"set \"transactions\" for {rule.system} in {USER_FILE_NAME}, then "
+        "restart the server." + _NOT_FROM_INSIDE
+    )
+
+
+def _second_reading_reason(refusal: _Refusal) -> str:
+    """Which layer does not permit the second reading of a command-field
+    value, as the start of "... <code>". Without rules per system it is the
+    text it always was."""
+    rule = refusal.rule
+    if refusal.layer == "allowlist":
+        return "the allowed transaction list does not have"
+    if refusal.layer == "machine":
+        machine = refusal.machine
+        return (
+            f"the machine-wide rule for {machine.system} (\"transactions\" "
+            f"of the entry \"{machine.set_in['transactions']}\" in "
+            f"{_MACHINE_FILE} of this PC) does not permit"
+        )
+    if rule is None:
+        return "the transaction policy does not permit"
+    if refusal.layer == "system":
+        return (
+            f"the rule for {rule.system} (\"transactions\" of the entry "
+            f"\"{rule.set_in['transactions']}\" in {USER_FILE_NAME}) does "
+            "not permit"
+        )
+    if refusal.layer == "launch":
+        return ("the transaction policy of the server's launch options "
+                "does not permit")
+    return (f"the general transaction policy, which counts on {rule.system}, "
+            "does not permit")
+
+
+def _refusal_text(canonical: str, refusal: _Refusal, source: str) -> str:
+    via = f" (attempted via {source})" if source != "transaction" else ""
+    if refusal.layer == "allowlist":
+        text = f"Transaction {canonical} is not in the allowed transaction list{via}"
+        rule = refusal.rule
+        if rule is not None and rule.transactions is not None:
+            text += (
+                " (--allowed-transactions, a launch option: it counts on "
+                f"every system, also on {rule.system}, where "
+                f"{USER_FILE_NAME} sets \"transactions\")"
+            )
+        return text
+    what = (
+        f"{canonical} is a session command, not a transaction "
+        f"({SESSION_COMMANDS[canonical]}). It"
+        if canonical in SESSION_COMMANDS
+        else f"Transaction {canonical}"
+    )
+    return (
+        f"{what} is blocked by security policy{via}"
+        f"{_how_to_allow(canonical, refusal)}"
+    )
+
+
+def _is_transaction_allowed(tcode: str, system=None) -> tuple[bool, str]:
+    """Return allow/deny decision plus the canonical transaction code.
+
+    *system*: see ``_system_rules``. Raises ValueError when the rules per
+    system need one and it is not given or not a system.
+    """
     canonical = _normalize_transaction_code(tcode)
-    if not config.policy.permits(canonical):
-        return False, canonical
-    if config.allowed_transactions is not None and canonical not in config.allowed_transactions:
-        return False, canonical
-    return True, canonical
+    return _transaction_refusal(canonical, system) is None, canonical
 
 
 def _is_leave_transaction_command(tcode: object) -> bool:
@@ -870,35 +1857,23 @@ def _is_leave_transaction_command(tcode: object) -> bool:
     return isinstance(tcode, str) and tcode.strip().upper() == "/N"
 
 
-def _enforce_transaction_policy(tcode: str, *, source: str = "transaction") -> str:
-    """Raise when a transaction is not permitted by the active policy."""
+def _enforce_transaction_policy(tcode: str, *, source: str = "transaction",
+                                system=None) -> str:
+    """Raise when a transaction is not permitted by the active policy.
+
+    *system* is the system of the bound session, for the rules per system
+    (``_system_rules``); without such rules it is not looked at.
+    """
     # A bare /n starts nothing, so there is no code to check against the
     # block/allow lists; it returns to the session's start screen.
     if _is_leave_transaction_command(tcode):
         return "/N"
 
-    allowed, canonical = _is_transaction_allowed(tcode)
-    if allowed:
+    canonical = _normalize_transaction_code(tcode)
+    refusal = _transaction_refusal(canonical, system)
+    if refusal is None:
         return canonical
-
-    if not config.policy.permits(canonical):
-        if canonical in SESSION_COMMANDS:
-            raise ValueError(
-                f"{canonical} is a session command, not a transaction "
-                f"({SESSION_COMMANDS[canonical]}). It is blocked by security "
-                f"policy"
-                f"{f' (attempted via {source})' if source != 'transaction' else ''}"
-                f"{config.policy.how_to_allow(canonical)}"
-            )
-        raise ValueError(
-            f"Transaction {canonical} is blocked by security policy"
-            f"{f' (attempted via {source})' if source != 'transaction' else ''}"
-            f"{config.policy.how_to_allow(canonical)}"
-        )
-    raise ValueError(
-        f"Transaction {canonical} is not in the allowed transaction list"
-        f"{f' (attempted via {source})' if source != 'transaction' else ''}"
-    )
+    raise ValueError(_refusal_text(canonical, refusal, source))
 
 
 def _compact_command_field_name(field_id: str) -> str:
@@ -936,34 +1911,126 @@ def _is_okcode_field(field_id: str) -> bool:
 def _okcode_start_token(value: object) -> str | None:
     """Return the code a command-field value tries to start, or None.
 
-    Only for values the normalizer could not parse. A value that starts with
-    /n, /o, /* or * (after any leading '=') starts a transaction; the code is
-    the first token after the prefix, up to whitespace or ';'. Anything else
-    (``%PC``, ``&ALL``) is a function code and returns None, as does a bare
-    prefix, which names no code.
+    Only for values the normalizer could not parse as a whole. The code is
+    the first word of the value: SAP ends it at the first space, with a
+    prefix and without one (seen on SAP GUI 8.10: ``SE11 X`` and
+    ``/nSE11 X`` start SE11; what follows the space does not count).
+
+    - A value that starts with /n, /o, /* or * (after any leading '=')
+      starts a transaction. The word behind the prefixes is returned
+      whatever it is, so that the caller can refuse what it cannot check.
+      Where that word is empty and text follows (``/n;SU01``), the text up
+      to the next space is returned, which is the name SAP looks up; it is
+      no code, so the caller refuses it. Only a bare prefix returns None.
+    - A value without a prefix (``SU01 X``) returns its first word when that
+      is a transaction code. Anything else (``%PC X``, ``&ALL``) is a
+      function code and returns None.
+
+    The word ends at whitespace or ';'. SAP ends it at a space only and
+    reads ``SU01;X`` as one name, which it does not know. Ending it in more
+    places checks more than SAP starts, never less.
     """
     if not isinstance(value, str):
         return None
     text = value.strip()
-    while text.startswith("="):
-        text = text[1:].lstrip()
-    match = _OKCODE_START_PREFIX_RE.match(text)
-    if not match:
+    lead = _LEADING_EQUALS_RE.match(text)
+    pos = lead.end() if lead else 0
+    has_prefix = _OKCODE_ONE_PREFIX_RE.match(text, pos) is not None
+    # Prefixes come off one at a time, and a code in a namespace is where it
+    # stops, also when the namespace starts with N or O
+    # (/*/OPT/VIM_WP FIELD=VALUE names /OPT/VIM_WP, not PT/VIM_WP). By
+    # position, without copying the text: a value can be long.
+    end = -1
+    while True:
+        if end < pos:
+            stop = _OKCODE_TOKEN_END_RE.search(text, pos)
+            end = stop.start() if stop else len(text)
+        if _is_namespaced_code(text, pos, end):
+            break
+        one = _OKCODE_ONE_PREFIX_RE.match(text, pos)
+        if not one:
+            break
+        pos = one.end()
+    token = text[pos:end]
+    if has_prefix:
+        return token or text[pos:].split(" ", 1)[0] or None
+    if _normalize_transaction_code(token, strict=False) is None:
         return None
-    rest = text[match.end():]
-    token = re.split(r"[\s;]", rest, maxsplit=1)[0]
-    return token or None
+    return token
 
 
-def _check_okcode_bypass(field_id: str, value: str):
-    """Block attempts to execute blocked transactions via the OK-code field."""
+def _command_field_code(value: object) -> str | None:
+    """The code SAP starts for a value typed into the command field, or None.
+
+    The command field takes one prefix off whatever follows, also off a code
+    in a namespace that was typed without a prefix: there ``/OPT/VIM_WP`` is
+    ``/o`` and the code ``PT/VIM_WP`` (seen on SAP GUI 8.10: it opens a
+    session that answers "Transaction PT/XX01 is unknown"). The code is the
+    first word of what is left (``/*XD03 KUNNR=1``, ``SE11 X``). None when
+    that word is not a code.
+
+    Behind a leading ``=`` no prefix comes off: ``=/OPT/VIM_WP`` is the code
+    ``/OPT/VIM_WP``, and ``=/nSE11`` is the name ``/NSE11``, which SAP does
+    not know (both seen on SAP GUI 8.10).
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip().upper()
+    lead = _LEADING_EQUALS_RE.match(text)
+    if lead:
+        rest = text[lead.end():]
+    else:
+        match = _OKCODE_ONE_PREFIX_RE.match(text)
+        rest = text[match.end():].strip() if match else text
+    if _SESSION_CLOSE_RE.fullmatch(rest):
+        return "/I"
+    token = _OKCODE_TOKEN_END_RE.split(rest, maxsplit=1)[0]
+    return token if _TRANSACTION_CODE_RE.fullmatch(token) else None
+
+
+def _check_okcode_bypass(field_id: str, value: str, system=None):
+    """Block attempts to execute blocked transactions via the OK-code field.
+
+    *system*: the system of the bound session (``_system_rules``).
+    """
     if not _is_okcode_field(field_id):
         return
+    if not isinstance(value, str):
+        # sap_set_batch_fields takes any JSON value. SAP GUI converts one
+        # that is no text its own way (100.0 arrives as 100, 1.5 as 1,5,
+        # true as -1), so the text checked here would not be the text SAP
+        # reads.
+        raise ValueError(
+            f"The value for the command field {field_id!r} is no text "
+            f"({type(value).__name__}). SAP GUI would convert it its own "
+            "way, and the security policy could not check what SAP then "
+            "reads; refused. Send the value as text."
+        )
+    if not value.isprintable():
+        # The second layer behind ArgumentMiddleware, which refuses a NUL
+        # in any argument: SAP GUI stops reading a text there, so SU01 with
+        # a NUL and anything behind it is SU01 for SAP and a function code
+        # for a check that reads the whole text. No command needs a
+        # character that cannot be seen (a control character, a tab, a line
+        # break, a zero-width or no-break space), so none gets through:
+        # what SAP makes of each of them is not something to find out one
+        # by one. Visible characters outside ASCII pass. SAP looks a code
+        # up as it is written (seen on SAP GUI 8.10 with a Unicode system:
+        # full-width "SU01" is an unknown transaction, not SU01).
+        raise ValueError(
+            f"The value for the command field {field_id!r} holds a "
+            "character that cannot be seen (a control character, a tab, a "
+            "line break, or a space other than the plain one). SAP GUI may "
+            "read such a text another way than it is written, and the "
+            "security policy could not check what SAP then reads; refused. "
+            "Send the text without it."
+        )
     candidate = _normalize_transaction_code(value, strict=False)
     if candidate is None:
-        # Fail closed for values that start a transaction but do not parse
-        # as a whole (/*SU01 FIELD=VALUE, *SU01): check the code they name,
-        # and refuse when there is no code the policy can check.
+        # A value that does not parse as a whole (/*SU01 FIELD=VALUE,
+        # SU01 X, *SU01): check the code it names, its first word. Fail
+        # closed when a prefix says that a transaction starts and there is
+        # no code the policy can check.
         token = _okcode_start_token(value)
         if token is None:
             return
@@ -974,13 +2041,56 @@ def _check_okcode_bypass(field_id: str, value: str):
                 f"{token!r} is not a transaction code the security policy "
                 "can check; refused"
             )
-    _enforce_transaction_policy(candidate, source="command field")
+    _enforce_transaction_policy(
+        candidate, source="command field", system=system)
+    # The normalizer reads a code in a namespace as that code. The command
+    # field does not when the namespace starts with N or O and no prefix
+    # stands in front: the policy has to permit what SAP would start, too.
+    typed = _normalize_transaction_code(
+        _command_field_code(value) or "", strict=False)
+    if typed is None or typed == candidate:
+        return
+    refusal = _transaction_refusal(typed, system)
+    if refusal is not None:
+        reason = _second_reading_reason(refusal)
+        raise ValueError(
+            f"Command field value {value.strip()!r} is blocked by security "
+            f"policy: SAP reads it as a prefix and the code {typed}, not as "
+            f"{candidate}, and {reason} "
+            f"{typed}. Write /n{candidate} to start {candidate}."
+        )
 
 
-def _is_transaction_blocked(tcode: str) -> bool:
+def _is_transaction_blocked(tcode: str, system=None) -> bool:
     """Check if a transaction is blocked by security policy."""
-    allowed, _ = _is_transaction_allowed(tcode)
+    allowed, _ = _is_transaction_allowed(tcode, system)
     return not allowed
+
+
+async def _under_policy(ctx: Context, check, action, *,
+                        can_start: bool = True):
+    """Run *action(controller)* on the COM thread once *check(system)* passed.
+
+    *check* raises when the transaction policy refuses the call. Without
+    rules per system it runs here, before the controller is looked up, as
+    it always did, and gets no system. With them the policy depends on the
+    system of the bound session. The system is then read on the COM thread
+    and the check runs there, in the same call as the action: between a
+    check and an action in two calls, another call of the same client could
+    bind another session. *can_start* false: the call names no command
+    field and can start nothing, so the system is not read for it.
+    """
+    if not (can_start and _rules_need_system()):
+        check(None)
+        c = _ctrl(ctx)
+        return await _com(lambda: action(c))
+    c = _ctrl(ctx)
+
+    def checked():
+        check(c.session_system())
+        return action(c)
+
+    return await _com(checked)
 
 
 _KEY_MAP = {
@@ -1020,9 +2130,13 @@ async def _elicit_save(ctx: Context, message: str,
                        tool: str = "sap_send_key",
                        shown: object = None,
                        title: str = "Yes, save",
-                       remedy: str = REMEDY_SAVE) -> tuple[str, str] | Ask | str:
+                       remedy: str = REMEDY_SAVE,
+                       *, rule: _SaveRule) -> tuple[str, str] | Ask | str:
     """Ask the user to confirm a save. *title* labels the yes box, and
     *remedy* says what the user can do when no person saw the question.
+    *rule* is the rule for a save on the system of the session: only where
+    it says ``ask`` can the launch option answer. It has no default: a
+    caller that forgot it would ask as if no rule stood.
 
     Returns who approved (``user``, or ``launch`` under
     ``--client-approves save``) if the save may go ahead, an ``Ask`` to
@@ -1034,13 +2148,22 @@ async def _elicit_save(ctx: Context, message: str,
     answer = await ask_user(ctx, points=SAVE_POINT, tool=tool,
                             message=message, response_title=title,
                             gate="save", can_ask=True, shown=shown,
-                            launch_points=config.client_approves,
+                            launch_points=(config.client_approves
+                                           if rule.mode == SAVE_ASK else ()),
                             remedy=remedy)
     if isinstance(answer, Ask):
         return answer
     if answer.yes:
         return answer.approved_by  # proceed
-    return answer.action, answer.note
+    note = answer.note
+    if (note and answer.action != "changed" and rule.mode == SAVE_ASK_USER
+            and SAVE_POINT in config.client_approves):
+        # No person answered, on a system where only a person's yes counts,
+        # under a launch option that answers a save elsewhere: the text
+        # says why the yes did nothing here. ("changed" has a note too, and
+        # there a person may well have answered.)
+        note += _person_only(rule)
+    return answer.action, note
 
 
 def _where(target: object) -> str:
@@ -1059,7 +2182,8 @@ def _where(target: object) -> str:
 
 async def _confirm_save(ctx: Context, what: str, target: object = None, *,
                         tool: str = "sap_send_key",
-                        subject: dict | None = None) -> dict | Ask | str:
+                        subject: dict | None = None,
+                        rule: _SaveRule) -> dict | Ask | str:
     """Ask the user before a save; *what* says what is about to be sent and
     *target* (``save_target``) where.
 
@@ -1075,7 +2199,7 @@ async def _confirm_save(ctx: Context, what: str, target: object = None, *,
         "database."
         + (f" It goes to {where}." if where else "")
         + " Do you want to proceed?"
-    ), tool, shown=target)
+    ), tool, shown=target, rule=rule)
     if isinstance(declined, (str, Ask)):
         return declined
     action, note = declined
@@ -1159,13 +2283,24 @@ async def _gated_save(ctx: Context, c, *, tool: str, what: str,
     another call in between keeps the save from reaching another screen. On
     MCP 2026-07-28 the answer round also compares with the question round
     (``ask_user``'s ``shown``).
+
+    With rules per system the rule is looked up by the system and client of
+    that same read, so the save can only reach the system whose rule was
+    applied: where it says ``deny`` the save question is not asked and
+    nothing is sent, where it says ``ask-user`` only a person's yes sends it.
     """
     target = await _com(c.save_target)
-    approved = await _confirm_save(ctx, what, target, tool=tool, subject=subject)
+    rule = _save_rule(_system_of_target(target))
+    if rule.mode == SAVE_DENY:
+        raise _save_denied(rule, tool)
+    approved = await _confirm_save(ctx, what, target, tool=tool,
+                                   subject=subject, rule=rule)
     if isinstance(approved, Ask):
         return approved.result
     if approved not in APPROVERS:  # only a known approver sends the save
         return approved if isinstance(approved, dict) else _no_approver(subject, tool)
+    if rule.mode == SAVE_ASK_USER and approved != APPROVED_BY_USER:
+        return _not_a_person(rule, subject, tool)
 
     def recheck_and_send():
         now = c.save_target()
@@ -1196,9 +2331,17 @@ def _popup_shown(plan: dict) -> dict:
 
 
 async def _confirm_popup_save(ctx: Context, plan: dict,
-                              tool: str = "sap_handle_popup") -> dict | Ask | str:
+                              tool: str = "sap_handle_popup",
+                              *, rule: _SaveRule,
+                              system=None) -> dict | Ask | str:
     """The Save key's confirmation, for a press on a save-shaped popup or
     an answer to a popup question the tool cannot read.
+
+    *system* is the system read with the popup, which the question names
+    as the Save question does; *rule* is the rule for a save on it. On MCP
+    2026-07-28 the answer round reads both again and looks the rule up
+    anew: the yes was given for the system of the question round, so it
+    counts only if the session still reports that one.
 
     Returns who approved (``user`` or ``launch``) if the press may go
     ahead, an ``Ask`` to return on MCP 2026-07-28, else the popup read with
@@ -1210,9 +2353,11 @@ async def _confirm_popup_save(ctx: Context, plan: dict,
     label = btn.get("text") or btn.get("tooltip") or "?"
     title = popup.get("title") or popup.get("window_id", "")
     question = " ".join(popup.get("texts", []))[:200]
+    where = _system_text(system)
+    on = f" on system {where}" if where else ""
     if plan.get("unread_question"):
         message = (
-            f"You are about to answer the SAP popup '{title}' with '{label}'. "
+            f"You are about to answer the SAP popup '{title}'{on} with '{label}'. "
             "Its question is shown in a browser control the tool cannot "
             "read, so this answer may save, delete or discard data. Check "
             "the question in the SAP window. Do you want to proceed?"
@@ -1221,13 +2366,16 @@ async def _confirm_popup_save(ctx: Context, plan: dict,
         message = (
             f"You are about to press '{label}' on the SAP popup '{title}'"
             + (f" ({question})" if question else "")
+            + on
             + ", which may save changes to the database. "
             "Do you want to proceed?"
         )
+    shown = _popup_shown(plan)
+    shown["system"] = system
     # The box names the button: "Yes, save" would be wrong for No.
-    declined = await _elicit_save(ctx, message, tool, shown=_popup_shown(plan),
+    declined = await _elicit_save(ctx, message, tool, shown=shown,
                                   title=f"Yes, press '{label[:40]}'",
-                                  remedy=REMEDY_POPUP)
+                                  remedy=REMEDY_POPUP, rule=rule)
     if isinstance(declined, (str, Ask)):
         return declined
     action, note = declined
@@ -1297,8 +2445,13 @@ async def sap_connect(
     kwargs["password"] = os.environ.get("SAP_PASSWORD") or None
     # Strip None values so controller uses its own defaults
     kwargs = {k: v for k, v in kwargs.items() if v is not None}
+    if config.attach_by_system:
+        # Checked on the logon screen before the password is typed, and
+        # again after the logon; a refused connection is closed.
+        kwargs["check"] = lambda system, client: _attach_refusal(
+            (system, client), opened=True)
     info = _to_dict(await _com(lambda: c.connect(**kwargs)))
-    return {**info, **_dialog_notice(ctx)}
+    return {**info, **_dialog_notice(ctx), **await _rules_notice(c)}
 
 
 # "DEV(2)/100 " in front of a window title: the system, session number and
@@ -1469,20 +2622,37 @@ async def sap_connect_existing(
 
     With the 'attach' confirmation point on, the user picks the session in a
     dialog unless `system` names exactly one open session. The response
-    says how it was chosen (`chosen_by`: named, dialog or index)."""
+    says how it was chosen (`chosen_by`: named, dialog or index), and with
+    rules per SAP system the `rules` of this one (see sap_get_session_info)."""
     c = _ctrl(ctx)
     attach_point = ATTACH_POINT in active_confirmation_points(ctx)
 
     if system is None and not attach_point:
-        info = _to_dict(await _com(
-            lambda: c.connect_to_existing_session(connection_index, session_index)
-        ))
+        def attach_by_index():
+            info = c.connect_to_existing_session(connection_index,
+                                                 session_index)
+            # In the same COM call, so that nothing runs on the session
+            # before it is checked.
+            try:
+                refusal = _attach_refusal_of(c)
+            except Exception:
+                c.disconnect()  # not judged: not attached
+                raise
+            if refusal is not None:
+                c.disconnect()  # attached, not opened: nothing is closed
+            return info, refusal
+
+        info, refusal = await _com(attach_by_index)
+        if refusal is not None:
+            raise ValueError(refusal)
+        info = _to_dict(info)
         session_id = await _com(lambda: getattr(getattr(c, "_session", None),
                                                 "Id", None))
         chosen = {"system": info.get("system_name"), "client": info.get("client"),
                   "user": info.get("user"), "id": session_id}
         log_attach_event(chosen, "index")
-        return {**info, "chosen_by": "index", **_dialog_notice(ctx)}
+        return {**info, "chosen_by": "index", **_dialog_notice(ctx),
+                **await _rules_notice(c)}
 
     candidates = _attach_candidates(await _com(c.list_connections))
     chosen_by = "dialog"
@@ -1545,11 +2715,20 @@ async def sap_connect_existing(
             if pick.get(key) is not None and attached.get(key) is not None
             and str(pick[key]) != str(attached[key])
         ]
-        if changed:
+        refusal = None
+        if not changed:
+            try:
+                refusal = _attach_refusal_of(c)
+            except Exception:
+                c.disconnect()  # not judged: not attached
+                raise
+        if changed or refusal is not None:
             c.disconnect()  # attached, not opened: nothing is closed
-        return info, attached, changed
+        return info, attached, changed, refusal
 
-    info, attached, changed = await _com(attach_checked)
+    info, attached, changed, refusal = await _com(attach_checked)
+    if refusal is not None:
+        raise ValueError(refusal)
     if changed:
         raise ValueError(
             "The open SAP sessions changed while the session was being chosen: "
@@ -1558,7 +2737,8 @@ async def sap_connect_existing(
             "call sap_connect_existing again."
         )
     log_attach_event(attached, chosen_by)
-    return {**info, "chosen_by": chosen_by, **_dialog_notice(ctx)}
+    return {**info, "chosen_by": chosen_by, **_dialog_notice(ctx),
+            **await _rules_notice(c)}
 
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
@@ -1581,9 +2761,15 @@ async def sap_get_session_info(ctx: Context) -> dict:
     """Get information about the current SAP session (system, client, user, transaction, screen).
 
     Also the SAP GUI release (sap_gui_version) and scripting_read_only: when
-    true, the SAP server allows read-only scripting and write tools refuse."""
+    true, the SAP server allows read-only scripting and write tools refuse.
+
+    `rules` is there when the user's rules differ by SAP system: a
+    transaction starts only when every entry of `transactions` permits it,
+    and `save.rule` is deny (refused: leave saves to the user), ask-user or
+    ask."""
     c = _ctrl(ctx)
-    return _to_dict(await _com(c.get_session_info))
+    info = _to_dict(await _com(c.get_session_info))
+    return {**info, **await _rules_notice(c)}
 
 
 # ===========================================================================
@@ -1596,15 +2782,17 @@ async def sap_execute_transaction(tcode: str, ctx: Context) -> dict:
 
     Navigates to the transaction's initial screen. Always check the
     screen info in the response to understand what screen you landed on.
-    Some transactions require /n prefix for SCWM (e.g., /n/SCWM/MON).
+    A code in a namespace works with or without /n (/SCWM/MON, /n/SCWM/MON).
     A bare /n leaves the current transaction (unsaved data is lost).
 
     Subject to transaction blocklist/allowlist. Use sap_get_session_info
     to see the current transaction before navigating away."""
     _check_write(ctx)
-    _enforce_transaction_policy(tcode)
-    c = _ctrl(ctx)
-    return await _com(lambda: c.execute_transaction(tcode))
+    return await _under_policy(
+        ctx,
+        lambda system: _enforce_transaction_policy(tcode, system=system),
+        lambda c: c.execute_transaction(tcode),
+    )
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
@@ -1629,10 +2817,17 @@ async def sap_send_key(
     A key that is not active on the screen is not sent: the response has an
     error and available_keys, the keys this screen accepts.
 
+    The key goes to the window on top, a popup when one is open. On a popup
+    that looks like a save prompt or whose question cannot be read, a key
+    that would answer it is refused (error_code popup_needs_an_answer);
+    F12, F1 and F4 are sent. Answer it with sap_handle_popup.
+
     F11 / Save requires user confirmation via elicitation before proceeding;
     the response then has confirmed_by_user: true. A declined save
     returns status 'cancelled' with an error, as does a save whose screen
-    changed after the approval (action 'changed'): nothing was sent."""
+    changed after the approval (action 'changed'): nothing was sent. Where
+    a rule for the SAP system refuses saves, F11 / Save is refused with an
+    error instead of the save question: leave the save to the user."""
     _check_write(ctx)
     vkey = _parse_key(key)
     c = _ctrl(ctx)
@@ -1712,9 +2907,12 @@ async def sap_set_field(field_id: str, value: str, ctx: Context) -> dict:
     changeable is refused before writing: status 'rejected' and an error
     that says which, and the field keeps its content."""
     _check_write(ctx)
-    _check_okcode_bypass(field_id, value)
-    c = _ctrl(ctx)
-    return await _com(lambda: c.set_field(field_id, value))
+    return await _under_policy(
+        ctx,
+        lambda system: _check_okcode_bypass(field_id, value, system=system),
+        lambda c: c.set_field(field_id, value),
+        can_start=_is_okcode_field(field_id),
+    )
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
@@ -1733,10 +2931,18 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
     when accepted, else status 'cancelled' with an error (nothing pressed).
     A popup button is checked like sap_handle_popup's press: a press that
     may save, or any answer but Cancel to a popup question the tool cannot
-    read, asks the user first (confirmed_by_user: true when accepted)."""
+    read, asks the user first (confirmed_by_user: true when accepted).
+    Where a rule for the SAP system refuses saves, such a press is refused
+    with an error instead of the question: leave it to the user."""
     _check_write(ctx)
     c = _ctrl(ctx)
     if is_save_button(button_id):
+        # A Save button below a popup would reach the popup, not this
+        # screen: refused before the user is asked about it.
+        covered = await _com(
+            lambda: c.covered_refusal([button_id], {"button_id": button_id}))
+        if covered is not None:
+            return covered
         return await _gated_save(
             ctx, c, tool="sap_press_button",
             what=f"press the Save button '{button_id}', which triggers Save",
@@ -1746,30 +2952,42 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
 
     def plan_or_press():
         # One COM job, as before, unless the button answers a popup that
-        # needs the user: then stop after the read.
+        # needs the user: then stop after the read. With a rule for saves
+        # per system, the system is read in the same job.
         plan = c.plan_popup_button(button_id)
         if plan is not None:
-            return plan, None
-        return None, c.press_button(button_id)
+            return plan, None, _system_for_save(c)
+        return None, c.press_button(button_id), None
 
-    plan, result = await _com(plan_or_press)
+    plan, result, system = await _com(plan_or_press)
     if result is not None:
         return result
-    approved = await _confirm_popup_save(ctx, plan, "sap_press_button")
+    rule = _save_rule(system)
+    if rule.mode == SAVE_DENY:
+        raise _save_denied(rule, "sap_press_button", popup=True)
+    approved = await _confirm_popup_save(ctx, plan, "sap_press_button",
+                                         rule=rule, system=system)
     if isinstance(approved, Ask):
         return approved.result
     if approved not in APPROVERS:  # only a known approver presses
         return (approved if isinstance(approved, dict)
                 else _no_approver({"button_id": button_id}, "sap_press_button",
                                   popup=True))
+    if rule.mode == SAVE_ASK_USER and approved != APPROVED_BY_USER:
+        return _not_a_person(rule, {"button_id": button_id},
+                             "sap_press_button", popup=True)
 
     def recheck_and_press():
-        changed = c.popup_changed(plan["popup"])
+        # Another system, or another popup than the one asked about.
+        changed = _system_moved(c, system) or c.popup_changed(plan["popup"])
         if changed is not None:
-            return {"button_id": button_id, "error": changed}
-        return c.press_button(button_id)
+            return {"button_id": button_id, "error": changed}, True
+        return c.press_button(button_id), False
 
-    result = await _com(recheck_and_press)
+    result, changed = await _com(recheck_and_press)
+    if changed:
+        # The yes is in the audit log as accepted: say what became of it.
+        log_confirmation_event(SAVE_POINT, "sap_press_button", "changed")
     if "error" not in result:
         result[confirmed_key(approved)] = True
     return result
@@ -1878,14 +3096,19 @@ async def sap_set_batch_fields(
             fields failed.
     """
     _check_write(ctx)
-    for fid, val in fields.items():
-        _check_okcode_bypass(fid, str(val))
-    c = _ctrl(ctx)
-    return await _com(
-        lambda: c.set_batch_fields(
+
+    def check(system):
+        for fid, val in fields.items():
+            _check_okcode_bypass(fid, val, system=system)
+
+    return await _under_policy(
+        ctx,
+        check,
+        lambda c: c.set_batch_fields(
             fields, skip_readonly=skip_readonly, validate=validate,
             verbose=verbose, validate_partial=validate_partial,
-        )
+        ),
+        can_start=any(_is_okcode_field(fid) for fid in fields),
     )
 
 
@@ -1906,9 +3129,12 @@ async def sap_set_textedit(textedit_id: str, text: str, ctx: Context) -> dict:
     long texts, notes, comments, document text."""
     _check_write(ctx)
     # set_textedit writes .Text on any element Id, the command field included.
-    _check_okcode_bypass(textedit_id, text)
-    c = _ctrl(ctx)
-    return await _com(lambda: c.set_textedit(textedit_id, text))
+    return await _under_policy(
+        ctx,
+        lambda system: _check_okcode_bypass(textedit_id, text, system=system),
+        lambda c: c.set_textedit(textedit_id, text),
+        can_start=_is_okcode_field(textedit_id),
+    )
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
@@ -1917,7 +3143,13 @@ async def sap_set_focus(element_id: str, ctx: Context) -> dict:
 
     Some SAP actions require focus on a specific element before they work
     (e.g., F4 search help on a field). Use this to set focus before
-    sending keys with sap_send_key."""
+    sending keys with sap_send_key.
+
+    The focus is read back. If SAP GUI left it elsewhere, the result is an
+    error with error_code `focus_not_set` and `focus` names the element that
+    has it: do not send the key then, it would act there. On success `focus`
+    is given only when another element than the one named has the focus (a
+    table control passes it to a cell, a toolbar to a button)."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.set_focus(element_id))
@@ -1954,11 +3186,13 @@ async def sap_read_table(
     first_visible_row says which row is on top.
 
     A TableControl read returns at most the visible rows: page with
-    start_row=next_start_row while has_more is true. start_row_note
-    explains a clamped or failed scroll. total_rows counts its empty lines
-    too (SM30 pads the view). When the read reaches the first empty row
-    with no data below it, the response has empty_rows_from, that row's
-    absolute index: the data ends there.
+    start_row=next_start_row while has_more is true. The rows start at
+    start_row, also where the table cannot scroll that far (the last page:
+    first_visible_row is then above start_row). start_row_note says why a
+    page could not start there, and that page has no rows. total_rows
+    counts its empty lines too (SM30 pads the view). When the read reaches
+    the first empty row with no data below it, the response has
+    empty_rows_from, that row's absolute index: the data ends there.
 
     What could not be read is said, never dropped: a column name the table
     does not have is listed in unknown_columns (no known name at all: an
@@ -2060,7 +3294,11 @@ async def sap_double_click_cell(table_id: str, row: int, column: str, ctx: Conte
     """Double-click a cell in a table/grid (often opens details or drills down).
 
     Row is zero-based. Column is the column name (from sap_read_table
-    or sap_get_column_info). Works on both ALV and TableControl."""
+    or sap_get_column_info). Works on both ALV and TableControl.
+
+    In a table control the cell gets the focus and F2 is sent. If SAP GUI
+    left the focus elsewhere, F2 is not sent and the result is an error with
+    error_code `focus_not_set`."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(
@@ -2083,7 +3321,9 @@ async def sap_modify_cell(grid_id: str, row: int, column: str, value: str, ctx: 
 async def sap_set_current_cell(grid_id: str, row: int, column: str, ctx: Context) -> dict:
     """Set the current (focused) cell in an ALV grid or table control.
 
-    Useful before pressing toolbar buttons that act on the current cell."""
+    Useful before pressing toolbar buttons that act on the current cell.
+    In a table control the result is an error with error_code
+    `focus_not_set` when SAP GUI left the focus elsewhere."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.set_current_cell(grid_id, row, column))
@@ -2305,7 +3545,9 @@ async def sap_handle_popup(
     sap_send_key. So does any answer but Cancel when the popup's question
     cannot be read (question_readable: false; SAP GUI's Edge browser
     control). On such a popup, confirm never falls back to Enter, and auto
-    only reads. An accepted press reports confirmed_by_user: true.
+    only reads. An accepted press reports confirmed_by_user: true. Where a
+    rule for the SAP system refuses saves, such a press is refused with an
+    error instead of the question: leave it to the user.
 
     Returns the popup contents plus classification, requested action,
     and post-action screen/popup state when something was pressed."""
@@ -2317,20 +3559,41 @@ async def sap_handle_popup(
         # after the read and ask the user before pressing.
         plan = c.plan_popup_action(action, button_text)
         if plan.get("save_risk"):
-            return plan, None
-        return plan, c.apply_popup_plan(plan)
+            # With a rule for saves per system, the system is read in the
+            # same job as the popup.
+            return plan, None, _system_for_save(c)
+        return plan, c.apply_popup_plan(plan), None
 
-    plan, result = await _com(plan_or_handle)
+    plan, result, system = await _com(plan_or_handle)
     if result is not None:
         return result
-    approved = await _confirm_popup_save(ctx, plan)
+    rule = _save_rule(system)
+    if rule.mode == SAVE_DENY:
+        raise _save_denied(rule, "sap_handle_popup", popup=True)
+    approved = await _confirm_popup_save(ctx, plan, rule=rule, system=system)
     if isinstance(approved, Ask):
         return approved.result
+    button = {"button": (plan.get("button") or {}).get("text")}
     if approved not in APPROVERS:  # only a known approver presses
         return (approved if isinstance(approved, dict)
-                else _no_approver({"button": (plan.get("button") or {}).get("text")},
-                                  "sap_handle_popup", popup=True))
-    result = await _com(lambda: c.apply_popup_plan(plan, recheck=True))
+                else _no_approver(button, "sap_handle_popup", popup=True))
+    if rule.mode == SAVE_ASK_USER and approved != APPROVED_BY_USER:
+        return _not_a_person(rule, button, "sap_handle_popup", popup=True)
+
+    def recheck_and_apply():
+        # Another system, or another popup than the one asked about.
+        changed = _system_moved(c, system) or c.popup_changed(plan["popup"])
+        if changed is not None:
+            popup = plan["popup"]
+            popup["action"] = "error"
+            popup["error"] = changed
+            return popup, True
+        return c.apply_popup_plan(plan, recheck=True), False
+
+    result, changed = await _com(recheck_and_apply)
+    if changed:
+        # The yes is in the audit log as accepted: say what became of it.
+        log_confirmation_event(SAVE_POINT, "sap_handle_popup", "changed")
     if result.get("action") != "error":
         result[confirmed_key(approved)] = True
     return result
@@ -2612,7 +3875,7 @@ async def sap_get_screen_elements(
     response lists them as docking_containers; discover them with that id,
     or pass container_id='wnd[0]' (max_depth=1) for all top-level areas."""
     c = _ctrl(ctx)
-    usr_window = re.search(r"(wnd\[\d+\])/usr$", container_id.strip())
+    usr_window = re.search(r"(wnd\[[0-9]+\])/usr$", container_id.strip())
 
     def _discover():
         lists: list = []
@@ -3155,6 +4418,360 @@ def _settings_event(args, config: "ServerConfig", ts: str) -> dict:
     return event
 
 
+def machine_rules_at_start() -> Optional[SystemsFile]:
+    """The machine-wide rules file as this run may use it; None when the
+    registry names none.
+
+    Raises PolicyError, which stops the start, when the registry value does
+    not name one readable rules file. This server enforces every key of the
+    format; the reader refuses any other.
+    """
+    return load_machine_systems_file(_normalize_transaction_code)
+
+
+def user_rules_at_start() -> Optional[SystemsFile]:
+    """The user's systems.json as this run may use it; None without a file.
+
+    Raises PolicyError, which stops the start, for a file that cannot be
+    read as intended, and when "default" sets "transactions" while a
+    policy.json stands in the user's folder as well: both would be the
+    policy for every system, and one of the two block lists would be
+    dropped without notice.
+    """
+    rules = load_user_systems_file(_normalize_transaction_code)
+    if rules is None:
+        return None
+    if rules.default.transactions is not None:
+        general = default_policy_path()
+        if os.path.isfile(general):
+            raise PolicyError(
+                f"{rules.path}, line {rules.default.line}: \"default\" sets "
+                f"\"transactions\", and {general} exists as well. Both "
+                "are the user's policy for the systems without an entry of "
+                "their own, and one of the two would be dropped without "
+                "notice. Keep one: take \"transactions\" out of "
+                "\"default\", or write the entries of policy.json into "
+                "\"default\" and remove policy.json. An allow entry made of "
+                "wildcards only cannot move: \"default\" does not take it."
+            )
+    return rules
+
+
+def _rules_file_event(rules: SystemsFile) -> dict:
+    """A rules file for the ``policy`` line of the audit log: the file and
+    its hash, so that a changed file shows after the fact, where it sets
+    the keys that are enforced, and the rules as they were read, entry by
+    entry, so that the log says what was in force without the file."""
+    entries = {}
+    for name, rule in [("default", rules.default), *rules.systems.items()]:
+        said = {}
+        if rule.transactions is not None:
+            said["transactions"] = {
+                "preset": rule.transactions.preset,
+                "block": list(rule.transactions.block),
+                "allow": list(rule.transactions.allow),
+            }
+        if rule.save is not None:
+            said["save"] = rule.save
+        if rule.attach is not None:
+            said["attach"] = rule.attach
+        if said:
+            entries[name] = said
+    return {
+        "path": rules.path,
+        "sha256": rules.sha256,
+        "rules": entries,
+        "transactions_set_in": [
+            name for name, _ in rules.places_that_set("transactions")],
+        "save_set_in": {
+            name: rule.save
+            for name, rule in [("default", rules.default),
+                               *rules.systems.items()]
+            if rule.save is not None
+        },
+        "attach_set_in": {
+            name: rule.attach
+            for name, rule in [("default", rules.default),
+                               *rules.systems.items()]
+            if rule.attach is not None
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# The rules of a start, as a report (--show-policy)
+# ---------------------------------------------------------------------------
+
+def _transaction_layers(system) -> list[dict]:
+    """Every layer a transaction has to pass on *system*, in the order
+    ``_transaction_refusal`` asks them. For the report only: the check is
+    ``_transaction_refusal``, and a test holds the two together."""
+    machine, rule = _system_rules(system)
+    layers: list[dict] = []
+    if machine is not None and machine.transactions is not None:
+        layers.append({"layer": "machine", "policy": machine.transactions,
+                       "entry": machine.set_in["transactions"]})
+    by_system = rule.transactions if rule is not None else None
+    if by_system is None or config.policy_from_launch:
+        layers.append({
+            "layer": "launch" if config.policy_from_launch else "general",
+            "policy": config.policy})
+    if by_system is not None:
+        layers.append({"layer": "system", "policy": by_system,
+                       "entry": rule.set_in["transactions"]})
+    if config.allowed_transactions is not None:
+        layers.append({"layer": "allowlist",
+                       "codes": list(config.allowed_transactions)})
+    return layers
+
+
+def _policy_words(policy: TransactionPolicy) -> str:
+    """A policy in a line: its preset, and what its lists add to it."""
+    preset = SYSTEM_PRESETS.get(policy.preset, {"block": [], "allow": []})
+    more_block = [code for code in policy.block if code not in preset["block"]]
+    more_allow = [code for code in policy.allow if code not in preset["allow"]]
+    words = f"preset '{policy.preset}'"
+    if more_block:
+        words += ", also blocks " + ", ".join(more_block)
+    if more_allow:
+        words += ", also allows " + ", ".join(more_allow)
+    return words
+
+
+_SAVE_WORDS = {
+    SAVE_DENY: "refused",
+    SAVE_ASK_USER: "asked about, and only a person's yes counts",
+    SAVE_ASK: "asked about",
+}
+
+
+def _rules_file_lines(title: str, rules: Optional[SystemsFile],
+                      none: str) -> list[str]:
+    if rules is None:
+        return [f"{title}: none ({none})"]
+    lines = [f"{title}: {rules.path}", f"  SHA-256 {rules.sha256}"]
+    entries = [("default", rules.default), *rules.systems.items()]
+    said = False
+    for name, rule in entries:
+        parts = []
+        if rule.transactions is not None:
+            parts.append(f"transactions {_policy_words(rule.transactions)}")
+        if rule.save is not None:
+            parts.append(f"save {rule.save}")
+        if rule.attach is not None:
+            parts.append(f"attach {rule.attach}")
+        if parts:
+            said = True
+            lines.append(f"  \"{name}\": " + "; ".join(parts))
+    if not said:
+        lines.append("  It sets nothing.")
+    return lines
+
+
+def _policy_report(system: Optional[str]) -> str:
+    """What ``--show-policy`` prints: the policy and the rules files of this
+    start, and for *system* (``DEV/100``) what counts there.
+
+    It reads the configuration in force, so it says what the checks would
+    do. It is for the person at the command line: it shows where the files
+    are, which no refusal does.
+    """
+    lines = [
+        f"mcp-sap-gui {__version__}: the rules a start with these options "
+        "and files runs with. Nothing was started.",
+        "",
+        "Transaction policy: " + _policy_words(config.policy)
+        + (" (built in, no policy file)" if config.policy.source == "preset"
+           else f" (from {config.policy.source})")
+        + (". A launch option names it: it counts on every system"
+           if config.policy_from_launch else ""),
+    ]
+    if config.allowed_transactions is not None:
+        lines.append(
+            "--allowed-transactions: only "
+            + (", ".join(config.allowed_transactions) or "nothing") + " may start")
+    lines += _rules_file_lines(
+        "Machine-wide rules file", config.machine_rules,
+        f"nothing names one in the registry: {MACHINE_VALUE_SHOWN}")
+    lines += _rules_file_lines(
+        "The user's rules file", config.user_rules,
+        f"no {USER_FILE_NAME} beside the per-user policy.json, in "
+        f"{os.path.dirname(default_policy_path())}")
+    if system is None:
+        lines += ["", "Name a system to see what counts there: "
+                      "--show-policy DEV/100"]
+        return "\n".join(lines)
+
+    sid, client = _parse_system(system)
+    if client is None:
+        raise ValueError(
+            f"{system!r} names no client. A rule is looked up by system ID "
+            "and client: write both, such as DEV/100")
+    name = f"{sid}/{client}"
+    denied = _attach_denied_by((sid, client))
+    lines += ["", (
+        # The rest of the report still says what would count there, for
+        # when the rule is changed.
+        f"On {name}, the assistant may not attach to a session or work in "
+        f"one: {_attach_where(*denied[:2])}."
+        if denied else
+        f"On {name}, the assistant may attach to a session (no rule per "
+        "system says \"attach\": \"deny\" for it).")]
+    lines.append(f"On {name}, a transaction starts when each of these "
+                 "permits it:")
+    for layer in _transaction_layers((sid, client)):
+        if layer["layer"] == "allowlist":
+            lines.append("  - --allowed-transactions: "
+                         + (", ".join(layer["codes"]) or "nothing"))
+            continue
+        where = {
+            "machine": lambda: "the machine-wide rules file, entry "
+                               f"\"{layer['entry']}\"",
+            "system": lambda: f"{USER_FILE_NAME}, entry \"{layer['entry']}\"",
+            "launch": lambda: "the policy of the launch options",
+            "general": lambda: "the general policy (no entry of "
+                               f"{USER_FILE_NAME} stands in for it there)"
+                               if config.user_sets_transactions
+                               else "the general policy",
+        }[layer["layer"]]()
+        lines.append(f"  - {where}: {_policy_words(layer['policy'])}")
+    rule = _save_rule((sid, client))
+    by = {
+        MACHINE: f"set by the machine-wide rules file, entry \"{rule.entry}\"",
+        USER: f"set by {USER_FILE_NAME}, entry \"{rule.entry}\"",
+    }.get(rule.layer, "no rule sets it")
+    lines.append(f"On {name}, a save is {_SAVE_WORDS[rule.mode]} "
+                 f"(\"{rule.mode}\", {by}).")
+    lines.append(
+        # What the rule reaches, so that "refused" does not read as a lock.
+        "A save is what the server recognises as one: F11, the Save button "
+        "and a popup answer that may save.")
+    lines.append(
+        "The session commands (/nex, /nend, /i) start only where a policy "
+        "names them in its allow list.")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# The rules of a session, in the result of an attach and of
+# sap_get_session_info
+# ---------------------------------------------------------------------------
+
+# Who set a part of the rules, as a result names it: the file, never where
+# the file is (a result goes to the assistant, like a refusal).
+_SET_BY_MACHINE = "machine-wide file"
+_SET_BY_LAUNCH = "launch options"
+_SET_BY_BUILT_IN = "built-in"
+_SET_BY_POLICY_FILE = "policy.json"
+
+
+def _rules_in_force(system) -> dict:
+    """What counts on the system of a session, for the assistant: every
+    layer a transaction has to pass, in the order the check asks them, and
+    the rule for a save, each with the file that set it.
+
+    *system* is what ``SAPGUIController.session_system`` returned. The
+    layers and the rule come from ``_transaction_layers`` and ``_save_rule``,
+    so this says what the checks do; it decides nothing. Where the checks
+    would refuse because the session reports no system and client, the
+    result says that instead of a rule.
+    """
+    refused = []
+    try:
+        layers = _transaction_layers(system)
+    except ValueError:
+        layers = []
+        refused.append("no transaction is started")
+    try:
+        save = _save_rule(system)
+    except ValueError:
+        save = None
+        refused.append("no save is sent")
+    if refused:
+        return {
+            "system": None,
+            "note": (
+                "This session reports no system ID and client to look the "
+                "rules per system up by: a session that is not logged on has "
+                "no client yet. While that is so, " + " and ".join(refused)
+                + "."
+            ),
+        }
+
+    name = None
+    for file in (config.machine_rules, config.user_rules):
+        if file is None:
+            continue
+        try:
+            name = file.rule_for(*system).system
+        except (TypeError, ValueError):
+            pass
+        break
+
+    transactions = []
+    for layer in layers:
+        if layer["layer"] == "allowlist":
+            transactions.append({"set_by": _SET_BY_LAUNCH,
+                                 "only": list(layer["codes"])})
+            continue
+        one = {"set_by": {
+            "machine": _SET_BY_MACHINE,
+            "system": USER_FILE_NAME,
+            "launch": _SET_BY_LAUNCH,
+            "general": (_SET_BY_BUILT_IN if layer["policy"].source == "preset"
+                        else _SET_BY_POLICY_FILE),
+        }[layer["layer"]]}
+        if "entry" in layer:
+            one["entry"] = layer["entry"]
+        one["policy"] = _policy_words(layer["policy"])
+        transactions.append(one)
+
+    said = {"rule": save.mode,
+            "set_by": {MACHINE: _SET_BY_MACHINE,
+                       USER: USER_FILE_NAME}.get(save.layer, _SET_BY_BUILT_IN)}
+    if save.entry:
+        said["entry"] = save.entry
+    if save.mode == SAVE_DENY:
+        # At the start, not at the last step of a task: as for a client
+        # that cannot show the save question.
+        said["note"] = (
+            "A save (F11, the Save button, a popup answer that may save) is "
+            f"refused on {save.system}. Leave every save there to the user, "
+            "who can save in SAP GUI. Tell the user now."
+        )
+    return {"system": name, "transactions": transactions, "save": said}
+
+
+async def _rules_notice(c) -> dict:
+    """For the result of an attach and of ``sap_get_session_info``: the
+    rules that count on the system of the session.
+
+    Nothing without rules that depend on the system: then no result changes
+    and the system is not read for it. It never fails the call. A session
+    whose system cannot be read gets the note the checks would refuse with.
+    """
+    if not (config.transactions_by_system or config.save_by_system):
+        return {}
+    try:
+        system = await _com(c.session_system)
+    except Exception:  # noqa: BLE001 - the call's own result stands
+        logger.debug("System of the session not readable for the rules",
+                     exc_info=True)
+        system = None
+    try:
+        return {"rules": _rules_in_force(system)}
+    except Exception:  # noqa: BLE001 - a report must not take the tool down
+        # The checks do not go through here: a fault in the report leaves
+        # them as they are, and an attach that worked stays usable.
+        logger.warning("The rules in force could not be reported",
+                       exc_info=True)
+        return {"rules": {
+            "system": None,
+            "note": ("The rules for this system could not be shown here. "
+                     "They are in force all the same."),
+        }}
+
+
 def http_guard_kwargs(allowed_hosts=(), allowed_origins=()) -> dict:
     """Host and Origin checks for the HTTP transport (DNS rebinding).
 
@@ -3176,7 +4793,7 @@ def http_guard_kwargs(allowed_hosts=(), allowed_origins=()) -> dict:
 def main():
     """Main entry point."""
     import argparse
-    global config
+    global config, _started_by_main
 
     # Load .env file (SAP_USER, SAP_PASSWORD, SAP_CLIENT, SAP_LANGUAGE)
     load_dotenv()
@@ -3251,6 +4868,14 @@ def main():
                              "'error' themselves")
     parser.add_argument("--audit-log", metavar="FILE",
                         help="Write audit log to FILE (JSON lines)")
+    parser.add_argument("--show-policy", nargs="?", const="", metavar="SYSTEM",
+                        help="Print the rules this start would run with and "
+                             "exit without starting the server: the "
+                             "transaction policy, the rules files read, and "
+                             "for SYSTEM (system ID and client, such as "
+                             "DEV/100) what counts there. A file that cannot "
+                             "be used stops it with the message a start "
+                             "gives: the way to test a file before a restart")
     parser.add_argument("--code-mode", action="store_true",
                         help="EXPERIMENTAL: replace the tool catalog with "
                              "search/get_schema/tags/execute meta-tools; agents "
@@ -3293,6 +4918,17 @@ def main():
         )
     except PolicyError as exc:
         parser.error(f"transaction policy: {exc}")
+    # The same for the rules per SAP system. Their files have no option and
+    # no variable: the machine-wide file is the one the registry names, the
+    # user's is systems.json in the user's own folder, or there is none.
+    try:
+        machine_rules = machine_rules_at_start()
+    except PolicyError as exc:
+        parser.error(f"machine-wide rules: {exc}")
+    try:
+        user_rules = user_rules_at_start()
+    except PolicyError as exc:
+        parser.error(f"rules per system: {exc}")
 
     # Same for the GetObjectTree switch: a mistyped site name would leave on
     # the very call it was meant to turn off.
@@ -3322,12 +4958,29 @@ def main():
         policy_preset=policy.preset,
         policy_source=policy.source,
         policy_file_sha256=policy.file_sha256,
+        policy_from_launch=bool(
+            args.policy_preset or named_policy_file(args.policy_file)),
+        policy_lists_from_user_file=bool(
+            args.policy_preset
+            and not named_policy_file(args.policy_file)
+            and policy.source != "preset"),
+        user_rules=user_rules,
+        machine_rules=machine_rules,
         profile=args.profile,
         confirmation_floor=list(args.confirm or []),
         client_approves=list(args.client_approves or []),
         detach_on_exit=args.detach_on_exit,
         strict_errors=args.strict_errors or strict_errors_from_env(os.environ),
     )
+    if args.show_policy is not None:
+        # A check, not a run: nothing is started and nothing goes to the
+        # audit log. The files were read as at a start, so a file that
+        # cannot be used has stopped it above with its message.
+        try:
+            print(_policy_report(args.show_policy or None))
+        except ValueError as exc:
+            parser.error(f"--show-policy: {exc}")
+        return
     if config.strict_errors:
         logger.info("Strict errors: failed results are returned with isError")
 
@@ -3355,6 +5008,62 @@ def main():
         else:
             logger.warning("--allowed-transactions was given without a code: "
                            "every transaction is refused")
+    if machine_rules is not None:
+        described = _rules_file_event(machine_rules)
+        policy_event["machine_systems_file"] = described
+        logger.info(
+            "Machine-wide rules: %s, named by the registry. They can only "
+            "tighten: a transaction has to pass them as well, and of two "
+            "rules for a save the stricter counts",
+            machine_rules.path)
+        if described["transactions_set_in"]:
+            logger.info("Machine-wide rules: transactions set in %s",
+                        ", ".join(described["transactions_set_in"]))
+        if described["save_set_in"]:
+            logger.info(
+                "Machine-wide rules: save set in %s",
+                ", ".join(f"{name} {value}" for name, value
+                          in described["save_set_in"].items()))
+        if described["attach_set_in"]:
+            logger.info(
+                "Machine-wide rules: attach set in %s",
+                ", ".join(f"{name} {value}" for name, value
+                          in described["attach_set_in"].items()))
+    if user_rules is not None:
+        described = _rules_file_event(user_rules)
+        by_system = described["transactions_set_in"]
+        save_by = described["save_set_in"]
+        policy_event["systems_file"] = described
+        policy_event["policy_from_launch"] = config.policy_from_launch
+        if by_system:
+            logger.info(
+                "Rules per system: %s sets transactions in %s; %s",
+                user_rules.path, ", ".join(by_system),
+                "the policy of the launch options counts there as well"
+                if config.policy_from_launch
+                else "there they stand in for the general policy")
+        else:
+            logger.info("Rules per system: %s sets no transactions",
+                        user_rules.path)
+        if save_by:
+            logger.info(
+                "Rules per system: %s sets save: %s. Where no entry sets it "
+                "a save is asked about as before",
+                user_rules.path,
+                ", ".join(f"{name} {value}" for name, value in save_by.items()))
+        if described["attach_set_in"]:
+            logger.info(
+                "Rules per system: %s sets attach: %s. Checked at the attach "
+                "and at every later call",
+                user_rules.path,
+                ", ".join(f"{name} {value}" for name, value
+                          in described["attach_set_in"].items()))
+    if config.save_by_system and config.client_approves:
+        logger.warning(
+            "--client-approves counts only where the rule for a save is "
+            "'ask': on a system whose rule is 'ask-user' only a person's "
+            "yes sends a save, and on one whose rule is 'deny' nothing "
+            "does.")
     logging.getLogger("mcp_sap_gui.audit").info(json.dumps(policy_event))
     if object_tree["disabled_sites"] or object_tree["trace_file"]:
         logger.info("GetObjectTree: disabled for %s (%s); trace file %s",
@@ -3398,6 +5107,8 @@ def main():
         logger.info("Code mode: tool catalog replaced with meta-tools "
                     "(search/get_schema/tags/execute)")
 
+    # Every setting is in force: the lifespan may start the server.
+    _started_by_main = True
     if args.transport == "http":
         logger.info("Starting HTTP transport on %s:%d", args.host, args.port)
         if args.host not in ("127.0.0.1", "localhost", "::1") and not args.allowed_host:

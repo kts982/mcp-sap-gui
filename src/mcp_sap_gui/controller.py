@@ -5,6 +5,8 @@ This module provides the core controller class with connection management,
 transaction execution, and screen information retrieval.
 """
 
+import functools
+import inspect
 import json
 import logging
 import os
@@ -12,14 +14,28 @@ import re
 import time
 from datetime import datetime
 from functools import lru_cache
-from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+)
 
 from .models import (
+    FocusNotSetError,
     SAPGUIError,
     SAPGUINotAvailableError,
     SAPGUINotConnectedError,
     SessionInfo,
     VKey,
+    WindowCoveredError,
+    _is_namespaced_code,
+    _split_transaction,
     _strip_tcode_prefix,
 )
 
@@ -29,8 +45,21 @@ logger = logging.getLogger(__name__)
 _tree_logger = logging.getLogger("mcp_sap_gui.object_tree")
 
 
-_WINDOW_ID_RE = re.compile(r"^wnd\[(\d+)\]$")
-_NORMALIZED_WND_PATH_RE = re.compile(r"(?:^|/)(wnd\[\d+\].*)$")
+# The ID patterns take ASCII only: [0-9], never \d, which in Python matches
+# every Unicode digit. SAP GUI converts an ID to the PC's ANSI code page
+# before it looks the element up, with the Windows "best fit" mapping, so on
+# code page 1252 'wnd[0]/tbar[\uff10]/btn[11]', with a full-width zero, is
+# the Save button, and 'okcd' in full-width letters is the command field
+# (seen on SAP GUI 8.10). A check that reads the ID as written would take
+# them for some other element.
+_WINDOW_ID_RE = re.compile(r"^wnd\[([0-9]+)\]$")
+# DOTALL: the first "wnd[n]" takes the rest of the text, line breaks
+# included, and the grammar then refuses such a rest. Without it the search
+# went on to every later "wnd[n]" of a text with a line break in it, each
+# time to the end: 45 seconds for 400 KB, on the one COM thread.
+_NORMALIZED_WND_PATH_RE = re.compile(r"(?:^|/)(wnd\[[0-9]+\].*)$", re.DOTALL)
+# The window a short element ID lies in.
+_WINDOW_OF_ID_RE = re.compile(r"wnd\[([0-9]+)\](?:/|$)")
 # SAP GUI 8.x runs sessions in sapguiserver.exe processes. Each registers a
 # process-specific ROT entry "SAPGUISERVER-<hexPID>" (SAP Business Client,
 # ABAP in Eclipse, direct sapgui.exe) plus an unsuffixed "SAPGUISERVER" that
@@ -59,12 +88,16 @@ _DEAD_SESSION_HRESULTS = frozenset({_HRESULT_DISCONNECTED, _HRESULT_SERVER_UNAVA
 # and a screen name is not just letters and digits: %#AUTOTEXT001 (unnamed
 # elements, e.g. SO23's btn%#AUTOTEXT005), *DY_1000-CLIF (SE24),
 # DYNPROLOGIC=>DYNPFIELDS-SELECTED_CHECKS (SLIN), <FILTER>-FIELD_LABEL, and
-# + & ' ! ? " ( ) { in other standard screens. So a segment is anything but
-# whitespace and the separators / [ ]; discovery returns the IDs as they are.
+# + & ' ! ? " ( ) { in other standard screens. So a segment is any visible
+# ASCII character but the separators / [ ]; discovery returns the IDs as
+# they are. Nothing outside visible ASCII: no control character (SAP GUI
+# stops reading an ID at a NUL character, so 'wnd[0]/tbar[0]/okcd\x00x' is
+# the command field) and no other script (see _WINDOW_ID_RE).
+_ID_NAME_CHAR = r"[!-.0-Z\\^-~]"  # '!' to '~' without / [ ]
 _ELEMENT_ID_RE = re.compile(
-    r"^wnd\[(\d+)\]"
-    r"(?:/(?:usr|mbar|sbar|titl|tbar\[\d+\]|shellcont(?:\[\d+\])?)"
-    r"(?:/[^\s/\[\]]+(?:\[[A-Za-z0-9_,]+\])*)*)$"
+    r"^wnd\[([0-9]+)\]"
+    r"(?:/(?:usr|mbar|sbar|titl|tbar\[[0-9]+\]|shellcont(?:\[[0-9]+\])?)"
+    r"(?:/" + _ID_NAME_CHAR + r"+(?:\[[A-Za-z0-9_,]+\])*)*)$"
 )
 
 # The callers of GuiSession.GetObjectTree, as named in
@@ -80,6 +113,65 @@ _ALL_SITES_VALUES = frozenset({"1", "true", "yes", "on", "all"})
 _DISP_E_UNKNOWNNAME = -2147352570
 _DISP_E_MEMBERNOTFOUND = -2147352573
 _NOT_SUPPORTED_HRESULTS = frozenset({_DISP_E_UNKNOWNNAME, _DISP_E_MEMBERNOTFOUND})
+_DISP_E_EXCEPTION = -2147352567  # 0x80020009
+
+# SAP GUI Scripting API, section 1.4.2 (GuiErrorType).
+_GUI_ERR_FIND_BY_ID = 619
+# The element types that name themselves in ActiveWindow.GuiFocus or
+# SystemFocus after SetFocus(): input fields, checkboxes, radio buttons,
+# dropdowns, labels and boxes in both, buttons in GuiFocus only. Seen on SAP
+# GUI 8.10 PL1, in SAP GUI for Windows and in Business Client. For these a
+# focus that is elsewhere after the call means the call did not take
+# (issue #79: Business Client ignores it while another application is the
+# active window, and raises no error). Left out on purpose, because their
+# focus cannot be judged: a status bar, a tab that is not selected and the
+# user area do not name themselves although nothing is wrong, a toolbar, a
+# tab strip and a table control pass the focus to a child, the command field
+# is hidden in Business Client, and of the shells only one grid and one tree
+# were looked at.
+_FOCUS_TAKING_TYPES = frozenset({
+    "GuiTextField", "GuiCTextField", "GuiCheckBox", "GuiRadioButton",
+    "GuiComboBox", "GuiLabel", "GuiBox", "GuiButton",
+})
+_FOCUS_NOT_SET_HINT = (
+    "A key sent now (F2, F4) would act where the cursor is, not on this "
+    "element. "
+)
+# Business Client loses the keyboard focus inside its own thread when the
+# user clicks into another application, and ignores a focus call on a field
+# from then on. A focus call on the status bar gives the SAP screen that
+# focus back; the focus call on the field worked after it in 7 of 7 runs
+# (SAP GUI 8.10 PL1, issue #79). In four of them Business Client stayed
+# behind, in three it also became the active window, and what decides that
+# is not known, so the hint says that it can. One machine and one patch
+# level, and a window that may come to the front while the user types: a
+# hint for the agent, not a silent retry here.
+_FOCUS_NOT_SET_HINT_EMBEDDED = (
+    "SAP Business Client does not set the focus on a field while another "
+    "application is the active window. Call sap_set_focus on the status bar "
+    "(wnd[0]/sbar), then repeat this call; that can bring Business Client "
+    "to the front. If the focus is still not set, the user can click into "
+    "the SAP screen and leave it in front."
+)
+_FOCUS_NOT_SET_HINT_OTHER = (
+    "Use sap_get_screen_info to check which window is active, then repeat "
+    "the call."
+)
+# The transaction SAP Easy Access reports after logon. In SAP Business
+# Client a bare /n sent from there takes the session to S000, and Business
+# Client takes that as the end of the tab: "Do you want to exit?" came within
+# half a second, Cancel leads to a new logon and the old session stays alive
+# behind it. From inside a transaction /n lands on SESSION_MANAGER and does
+# no harm. Seen on SAP GUI 8.10 PL1. Not looked at: a start screen that
+# reports S000 (SAP Easy Access switched off). S000 is also what a session
+# reports that a hotspot opened inside an application, so it is no sign of a
+# start screen by itself.
+_EASY_ACCESS_TRANSACTION = "SESSION_MANAGER"
+_LEAVE_NOT_SENT_NOTE = (
+    "/n was not sent: the session is already on the SAP Easy Access start "
+    "screen. In SAP Business Client a /n sent there ends the tab (Business "
+    "Client asks \"Do you want to exit?\")."
+)
 # Never asked of GetObjectTree. On SAP GUI 8.00 (PL14 and PL16 seen) a call
 # that requests Selected fails, and SAP Logon often dies with every session
 # in it (issue #22); every other property read fine on the same screens.
@@ -129,6 +221,27 @@ def _hresult(exc: BaseException) -> Optional[int]:
     return None
 
 
+def _sap_error_code(exc: BaseException) -> Optional[int]:
+    """Return the SAP GUI error code from COM exception info, else None."""
+    if _hresult(exc) != _DISP_E_EXCEPTION:
+        return None
+
+    excepinfo = getattr(exc, "excepinfo", None)
+    args = getattr(exc, "args", ())
+
+    if excepinfo is None and len(args) >= 3:
+        excepinfo = args[2]
+
+    if (
+        isinstance(excepinfo, tuple)
+        and len(excepinfo) == 6
+        and type(excepinfo[0]) is int
+    ):
+        return excepinfo[0]
+
+    return None
+
+
 def _trace_object_tree(phase: str, site: str, root_id: str, detail: str = "") -> None:
     """Append one line to MCP_SAP_GUI_TRACE_FILE and fsync it.
 
@@ -165,6 +278,63 @@ _BUTTON_ID_RE = re.compile(r"/btn(?:/[A-Za-z0-9_]+/)?[^/\[]*$")
 # differ only in these, and an F-key button changes meaning ("F1 Logoff",
 # "F1 Save"). A screen with more (a busy form) leaves them out: discover.
 _MAX_SCREEN_BUTTONS = 15
+
+
+def acts_on(*params: str,
+            when: Optional[Callable[[Dict[str, Any]], bool]] = None):
+    """Mark a controller method that acts on the screen.
+
+    Before the method runs, every element ID it is given in *params* must
+    lie in the window on top (``covered_refusal``); otherwise the method
+    returns that refusal and does nothing. A parameter that holds a dict
+    names its elements by its keys (``set_batch_fields``). *when* takes the
+    method's arguments by name: the check runs only when it returns true
+    (``get_tree_node_children`` acts only with ``expand``).
+
+    The marker ``acts_on`` on the method lets a test find every write tool
+    whose controller method lacks the check; ``covered_refusal_for`` runs
+    the same check without the method (the confirmation gate does, before
+    it asks).
+    """
+    def decorate(method):
+        signature = inspect.signature(method)
+
+        @functools.wraps(method)
+        def guarded(self, *args, **kwargs):
+            try:
+                bound = signature.bind(self, *args, **kwargs)
+            except TypeError:
+                return method(self, *args, **kwargs)  # its own TypeError
+            bound.apply_defaults()
+            arguments = bound.arguments
+            if when is None or when(arguments):
+                refusal = self.covered_refusal(*_acts_on_targets(params, arguments))
+                if refusal is not None:
+                    return refusal
+            return method(self, *args, **kwargs)
+
+        guarded.acts_on = params
+        guarded.acts_on_when = when
+        return guarded
+    return decorate
+
+
+def _acts_on_targets(params: Iterable[str], arguments: Dict[str, Any]):
+    """The targets and the result context of an ``acts_on`` check: the
+    values of *params* in *arguments*; a dict names its elements by its
+    keys, and the context holds those keys only (the values can be
+    passwords)."""
+    targets: List[Any] = []
+    context: Dict[str, Any] = {}
+    for name in params:
+        value = arguments.get(name)
+        if isinstance(value, dict):
+            targets.extend(value)
+            context[name] = list(value)
+        else:
+            targets.append(value)
+            context[name] = value
+    return targets, context
 
 
 def _identity_dict(system: Any, client: Any, user: Any) -> Dict[str, str]:
@@ -445,15 +615,152 @@ class SAPGUIControllerBase:
             return normalized
         return self._validate_element_id(container_id)
 
+    def _find_by_id(self, short_id: str):
+        """findById for a validated ID: the element with exactly that ID.
+
+        The Save question, the transaction policy and the popup checks
+        decide by the ID a caller wrote, before the element is looked up.
+        That holds only while SAP GUI finds the element the ID names. It
+        has been seen to find another one (a NUL character ends the ID,
+        look-alike characters are mapped to ASCII), and the validation
+        refuses those spellings. This is the check behind it, for a
+        spelling nobody has seen yet: the element found must report the ID
+        that was asked for, or nothing is done with it.
+        """
+        element = self._session.findById(short_id)
+        self._require_id(element, short_id)
+        return element
+
+    def _require_id(self, element: Any, short_id: str) -> None:
+        """Raise unless *element* reports *short_id* as its own ID.
+
+        An ID that cannot be read, or is no text, counts as another one.
+        """
+        try:
+            found = element.Id
+        except Exception as exc:
+            # Not the COM error's own text: it can carry paths of the PC.
+            raise ValueError(
+                f"SAP GUI found an element for {short_id!r} that does not "
+                "report its ID, so it cannot be checked that it is the one "
+                "asked for. Nothing was done."
+            ) from exc
+        if isinstance(found, str):
+            found = self._normalize_element_id(found)  # the short form
+        if not isinstance(found, str) or found != short_id:
+            raise ValueError(
+                f"SAP GUI resolved the ID {short_id!r} to another element, "
+                f"{found!r}. Nothing was done. Use the ID as "
+                "sap_get_screen_elements or sap_get_toolbar_buttons returns it."
+            )
+
     def _find_window(self, window_id: Any):
         """Validate and resolve an SAP window by short ID."""
         normalized = self._validate_window_id(window_id)
-        return self._session.findById(normalized)
+        return self._find_by_id(normalized)
 
     def _find_element(self, element_id: Any):
         """Validate and resolve an SAP element by short ID."""
         normalized = self._validate_element_id(element_id)
-        return self._session.findById(normalized)
+        return self._find_by_id(normalized)
+
+    def _top_window_id(self) -> str:
+        """The window on top: the highest ``wnd[n]`` of the session, or
+        ``wnd[0]`` when no popup is open. No tree read.
+
+        A window counts when SAP GUI finds it and it reports that window's
+        own ID, as SAP GUI's windows do (a fake that returns one element
+        for every ID is no popup). SAP GUI's "not found" (619) means no such
+        window; any other COM error (busy, call rejected, session gone) says
+        nothing about the popup and is raised: the call is retried or
+        refused, never taken for one without a popup.
+        """
+        top = 0
+        for index in range(1, 10):
+            window_id = f"wnd[{index}]"
+            try:
+                found = self._session.findById(window_id).Id
+            except Exception as exc:
+                if (_hresult(exc) is not None
+                        and _sap_error_code(exc) != _GUI_ERR_FIND_BY_ID):
+                    raise
+                break
+            if not (isinstance(found, str)
+                    and self._normalize_window_id(found) == window_id):
+                break
+            top = index
+        return f"wnd[{top}]"
+
+    def _window_index(self, element_id: Any) -> Optional[int]:
+        """The window number an element ID starts with, or None."""
+        try:
+            match = _WINDOW_OF_ID_RE.match(self._normalize_element_id(element_id))
+        except ValueError:
+            return None  # no text: the method refuses the ID itself
+        return int(match.group(1)) if match else None
+
+    def covered_refusal(
+        self, targets: Iterable[Any], context: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """The error result when a target lies in a window below the window
+        on top, else None. Acts on nothing.
+
+        SAP GUI hands an action on a window below a popup to the popup on
+        top, without an error (seen on SAP GUI 8.10): a key or a toolbar
+        button runs as the popup's own key, a pushbutton, tab, radio button
+        or grid event goes to the popup's program (which may close the
+        popup, ignore the event or take it as its answer), a menu entry is
+        refused, and a value written into a field there is lost when the
+        popup closes. So nothing is done to a window below the one on top.
+        A target in the window on top, or in a window that is not there
+        (the method reports that), passes.
+        """
+        indices = [i for i in map(self._window_index, targets) if i is not None]
+        if not indices:
+            return None
+        self._require_session()
+        top_id = self._top_window_id()
+        top = int(top_id[4:-1])
+        lowest = min(indices)
+        if lowest >= top:
+            return None
+        covered = f"wnd[{lowest}]"
+        logger.info("Refused an action on %s: %s is on top", covered, top_id)
+        result = dict(context)
+        result["error"] = (
+            f"A popup is open: {top_id} is on top of {covered}. SAP GUI hands "
+            f"an action on {covered} to the popup, where it runs with another "
+            "meaning, does nothing or is lost. Nothing was done. Read the "
+            "popup with sap_get_popup_window and answer it with "
+            f"sap_handle_popup, or act on {top_id}."
+        )
+        result["error_code"] = "window_covered"
+        result["window_on_top"] = top_id
+        result["screen"] = self.get_screen_info()
+        return result
+
+    def covered_refusal_for(
+        self, method_name: str, arguments: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """The refusal the ``acts_on`` method *method_name* would return for
+        *arguments* (by parameter name), without running it; None when it
+        would run. Acts on nothing."""
+        method = getattr(type(self), method_name)
+        when = method.acts_on_when
+        if when is not None and not when(arguments):
+            return None
+        return self.covered_refusal(*_acts_on_targets(method.acts_on, arguments))
+
+    def _check_still_on_top(self, element_id: Any) -> None:
+        """Raise WindowCoveredError when a popup now lies above the window
+        of *element_id*: a step of the call (a scroll, a dropdown with a
+        function code) ran the screen's logic, and that opened it."""
+        index = self._window_index(element_id)
+        if index is None:
+            return
+        top_id = self._top_window_id()
+        if int(top_id[4:-1]) > index:
+            raise WindowCoveredError(top_id, f"wnd[{index}]")
 
     def _object_tree(self, root_id: str, props: List[str], *,
                      site: str) -> Optional[Dict[str, Any]]:
@@ -541,6 +848,9 @@ class SAPGUIControllerBase:
 
     def _sanitize_error_message(self, exc: Exception, fallback: str) -> str:
         """Return a client-safe error message without raw COM details."""
+        if _sap_error_code(exc) == _GUI_ERR_FIND_BY_ID:
+            return f"{fallback}: no element with this ID on the current screen"
+
         message = str(exc).strip()
         if isinstance(exc, SAPGUINotAvailableError):
             return _NOT_AVAILABLE_MESSAGE + " and SAP GUI Scripting is enabled."
@@ -571,6 +881,7 @@ class SAPGUIControllerBase:
 
     def _error_result(
         self, context: Dict[str, Any], exc: Exception, fallback: str,
+        *, include_hint: bool = True,
     ) -> Dict[str, Any]:
         """Log full error details server-side and return a safe client payload."""
         logger.warning(
@@ -581,7 +892,123 @@ class SAPGUIControllerBase:
         )
         result = dict(context)
         result["error"] = self._sanitize_error_message(exc, fallback)
+
+        if _sap_error_code(exc) == _GUI_ERR_FIND_BY_ID:
+            result["error_code"] = "element_not_found"
+            if include_hint:
+                result["hint"] = (
+                    "Use sap_get_screen_info to check the active window "
+                    "and sap_get_screen_elements to rediscover element IDs. "
+                    "Do not retry the same ID."
+                )
+        elif isinstance(exc, WindowCoveredError):
+            result["error_code"] = "window_covered"
+            result["window_on_top"] = exc.window_on_top
+        elif isinstance(exc, FocusNotSetError):
+            result["error_code"] = "focus_not_set"
+            result["focus"] = exc.focus
+            if include_hint:
+                result["hint"] = _FOCUS_NOT_SET_HINT + (
+                    _FOCUS_NOT_SET_HINT_EMBEDDED if self._in_gui_server()
+                    else _FOCUS_NOT_SET_HINT_OTHER
+                )
+
         return result
+
+    def _in_gui_server(self) -> bool:
+        """True when the bound session runs in a GUI server process.
+
+        That is a session embedded in another program, SAP Business Client
+        above all (``host: "sapguiserver"`` in list_connections()), not one
+        SAP Logon started. False when it cannot be told.
+        """
+        application = self._application
+        if application is None:
+            return False
+        return any(
+            engine is application and rot_name != "SAPGUI"
+            for rot_name, engine in self._rot_engines.items()
+        )
+
+    def _on_embedded_start_screen(self) -> bool:
+        """True when a bare /n would end the tab the session runs in.
+
+        That is a session in a GUI server process (SAP Business Client) that
+        is on SAP Easy Access as the logon left it. False for a session of
+        SAP Logon, inside a transaction, and when it cannot be told.
+        """
+        if not self._in_gui_server():
+            return False
+        try:
+            transaction = self._session.Info.Transaction
+        except Exception:
+            return False
+        return transaction == _EASY_ACCESS_TRANSACTION
+
+    def _focus_after_set(self, element) -> Tuple[Optional[bool], Optional[str]]:
+        """Whether SetFocus() on *element* took, and where the focus is.
+
+        SetFocus() can return without an error and leave the focus where it
+        was, so the active window is asked: GuiFocus is the element with the
+        focus on the frontend, SystemFocus the one the SAP system sees.
+
+        Returns ``(taken, focus)``. *taken* is True when either property
+        names the element or a child of it (a table control passes the focus
+        to a cell, a toolbar to a button), False when neither does and the
+        element is of a type that names itself (_FOCUS_TAKING_TYPES), and
+        None when it cannot be told: another type, or nothing was readable.
+        *focus* is the short ID of the element that has the focus, and None
+        when that is the element itself or no element has it.
+        """
+        try:
+            element_id = element.Id
+            element_type = element.Type
+        except Exception:
+            return None, None
+        if not isinstance(element_id, str) or not element_id:
+            return None, None
+
+        try:
+            window = self._session.ActiveWindow
+        except Exception:
+            return None, None
+        focused: List[str] = []
+        readable = False
+        for name in ("GuiFocus", "SystemFocus"):
+            try:
+                holder = getattr(window, name)
+                holder_id = None if holder is None else holder.Id
+            except Exception:
+                continue
+            if holder_id is None:
+                readable = True
+            elif isinstance(holder_id, str):
+                readable = True
+                focused.append(holder_id)
+        if not readable:
+            return None, None
+
+        if element_id in focused:
+            return True, None
+        inside = next((i for i in focused if i.startswith(element_id + "/")), None)
+        if inside:
+            return True, self._normalize_element_id(inside)
+        where = self._normalize_element_id(focused[0]) if focused else None
+        if isinstance(element_type, str) and element_type in _FOCUS_TAKING_TYPES:
+            return False, where
+        return None, where
+
+    def _require_focus(self, element, not_done: str = "") -> Optional[str]:
+        """Raise FocusNotSetError when SetFocus() on *element* did not take.
+
+        Returns the short ID of the element that has the focus when that is
+        not *element* itself (a child of it, or an element whose focus cannot
+        be judged), else None.
+        """
+        taken, focus = self._focus_after_set(element)
+        if taken is False:
+            raise FocusNotSetError(focus, not_done)
+        return focus
 
     def _require_session(self):
         """Ensure we have an active session that is not busy."""
@@ -631,7 +1058,9 @@ class SAPGUIControllerBase:
                 client: str = None,
                 user: str = None,
                 password: str = None,
-                language: str = None) -> SessionInfo:
+                language: str = None,
+                check: Optional[Callable[[Any, Any], Optional[str]]] = None,
+                ) -> SessionInfo:
         """
         Connect to an SAP system.
 
@@ -644,6 +1073,16 @@ class SAPGUIControllerBase:
             user: SAP username (optional)
             password: SAP password (optional)
             language: Login language (optional, e.g., "EN")
+            check: Called with system ID and client; a text it returns is a
+                refusal. It is called before anything is typed, with the
+                system the new session reports and the client the logon
+                leads to (the one given here, else the one in the client
+                field, else None; a session that is logged on already gives
+                its own), and again after the logon with what the session
+                then reports (its client, else the one the logon led to).
+                A system that cannot be read is passed as None. On a
+                refusal the connection opened here is closed and the text
+                raised.
 
         Returns:
             SessionInfo with connection details
@@ -671,9 +1110,45 @@ class SAPGUIControllerBase:
             self._owned_connection = self._connection
             self._owned_sessions = [self._session]
 
+            # Before the password is typed: the system is the one the logon
+            # screen reports, the client the one the logon leads to. The
+            # session's own client is no guide there (it reports 000), unless
+            # it is logged on already (single sign-on): then it is its own.
+            logon_client = None
+            on_logon_screen = False
+            if check is not None:
+                try:
+                    info = self._session.Info
+                    system, own_user, own = (info.SystemName, info.User,
+                                             info.Client)
+                except Exception:  # noqa: BLE001 - not readable: no system
+                    system, own_user, own = None, "", None
+                on_logon_screen = not (own_user and own)
+                logon_client = (str(own) if own_user and own
+                                else self._logon_client(client))
+                self._refuse_logon(check(system, logon_client))
+
             # Fill login credentials if provided
             if client:
                 self._safe_set_field("wnd[0]/usr/txtRSYST-MANDT", str(client))
+                if on_logon_screen:
+                    # The check went by the client given here. The logon
+                    # leads to the client the field shows: a field that did
+                    # not take it (display only, no such field, a write that
+                    # was ignored) would send the password to a client that
+                    # was not checked.
+                    shown = self._logon_client(None)
+                    if shown != str(client):
+                        self._refuse_logon(
+                            "The logon screen did not take the client "
+                            f"{client}: its client field "
+                            + (f"shows {shown}" if shown
+                               else "is empty or cannot be read")
+                            + ". The rules per SAP system were checked for "
+                            f"client {client}, so no user name and no "
+                            "password were typed. The server closes the SAP "
+                            "window it opened for this."
+                        )
             if user:
                 self._safe_set_field("wnd[0]/usr/txtRSYST-BNAME", user)
             if password:
@@ -685,6 +1160,15 @@ class SAPGUIControllerBase:
             has_credentials = password is not None
             if has_credentials:
                 self.send_vkey(VKey.ENTER)
+            # After the logon, by what the session reports now. A logon held
+            # up by a popup (several logons, a new password) reports no
+            # client yet: it leads to the client it was made in.
+            if check is not None:
+                try:
+                    system, own = self.session_system()
+                except Exception:  # noqa: BLE001 - not readable: no system
+                    system, own = None, None
+                self._refuse_logon(check(system, own or logon_client))
 
             logger.info("Connected successfully to %s as %s",
                          system_description, user or "(existing credentials)")
@@ -703,6 +1187,35 @@ class SAPGUIControllerBase:
             raise SAPGUIError(
                 "Connection failed. Verify the SAP Logon entry and login screen state."
             )
+
+    def _logon_client(self, client: Optional[str]) -> Optional[str]:
+        """The client a logon from this logon screen leads to: *client* when
+        one is about to be typed, else the client field's text, else None
+        (an empty field: the system's default client, unknown here)."""
+        if client:
+            return str(client)
+        try:
+            shown = self._session.findById("wnd[0]/usr/txtRSYST-MANDT").Text
+        except Exception:  # noqa: BLE001 - no field: no client known
+            return None
+        shown = str(shown or "").strip()
+        return shown or None
+
+    def _refuse_logon(self, refusal: Optional[str]) -> None:
+        """Close the connection connect() opened and raise *refusal*, if
+        there is one."""
+        if refusal is None:
+            return
+        try:
+            closed = self.disconnect()
+        except Exception:  # noqa: BLE001 - the refusal is what counts
+            logger.warning("Closing the refused connection failed",
+                           exc_info=True)
+            closed = []
+        if not closed:
+            refusal += (" Closing that window failed: it may still be open; "
+                        "the user can close it in SAP GUI.")
+        raise SAPGUIError(refusal)
 
     def connect_to_existing_session(self, connection_index: int = 0,
                                      session_index: int = 0) -> SessionInfo:
@@ -1004,6 +1517,33 @@ class SAPGUIControllerBase:
         known = getattr(self, "_known_sessions", None) or set()
         return [entry for entry in pending if entry.get("session_id") in known]
 
+    def session_system(self) -> Tuple[Any, Any]:
+        """System ID and client as the bound session reports them now; the
+        client is None for a session that is not logged on.
+
+        Read over COM at each call and not taken from what was read at
+        attach: the rules per SAP system are looked up by this, and what a
+        binding points to can change between two calls. The values come back
+        as SAP gives them. The caller decides what to do with values that are
+        not a system ID and a client.
+
+        A session on the logon screen reports a client as well, and it is
+        not the client the logon leads to. Seen on SAP GUI 8.10: it reported
+        000 while the client field showed another number, and it did not
+        follow what was typed into that field. Such a session reports no
+        user. So without a user there is no client here: a rule is never
+        looked up by a client the session is not in, and a command typed on
+        the logon screen is never checked against the wrong entry.
+
+        What was read becomes the identity the audit log records as well, so
+        that the line of a call names the system its check went by.
+        """
+        self._require_session()
+        info = self._session.Info
+        system, client, user = info.SystemName, info.Client, info.User
+        self.sap_identity = _identity_dict(system, client, user)
+        return system, (client if user else None)
+
     def get_session_info(self) -> SessionInfo:
         """Get information about the current session."""
         self._require_session()
@@ -1130,28 +1670,35 @@ class SAPGUIControllerBase:
         """
         Execute a transaction code.
 
-        Uses Session.StartTransaction() when possible (cleaner API),
-        falls back to okcd + sendVKey for /o (new window) prefix.
+        Reads the text once (models._split_transaction) and sends SAP the
+        code it found: with Session.StartTransaction(), or through the
+        command field with one prefix in front of it for /o (new session),
+        /* (skip the first screen) and when StartTransaction fails.
 
         Args:
-            tcode: Transaction code (e.g., "MM03", "VA01", "SE80")
-                   Can include /n prefix for new session or /o for new window
+            tcode: Transaction code (e.g. "MM03", "/SCWM/MON"), with or
+                   without a command prefix (/n, /o, /*)
 
         Returns:
             Dict with transaction and screen info
         """
         self._require_session()
         try:
-            # Ensure proper format
             tcode = tcode.strip()
-            if not tcode.startswith("/"):
-                tcode = f"/n{tcode}"
-
             logger.info("Executing transaction: %s", tcode)
 
-            # /o and /* prefixes must use okcd approach (not StartTransaction)
-            upper = tcode.upper()
-            opens_new_session = upper.startswith("/O")
+            # One reading of the text, the same one the transaction policy
+            # checks (_split_transaction): what is sent below is this prefix
+            # and this code, never the text as it came. A code in a namespace
+            # that starts with N or O (/OPT/VIM_WP) has no prefix.
+            prefix, code = _split_transaction(tcode)
+            if not prefix and not code:
+                prefix = "/n"  # nothing named: leave the transaction, as before
+            kind = prefix.upper()
+
+            # /o and /* must go through the command field: StartTransaction
+            # takes a code and nothing else.
+            opens_new_session = kind == "/O"
             sessions_before = None
             if opens_new_session and self._connection is not None:
                 try:
@@ -1162,27 +1709,47 @@ class SAPGUIControllerBase:
 
             # A bare /n leaves the current transaction; StartTransaction("")
             # has nothing to start, so it goes through the command field too.
-            leaves_transaction = upper.strip() == "/N"
+            leaves_transaction = kind == "/N" and not code
 
-            if opens_new_session or leaves_transaction or upper.startswith("/*"):
-                self._session.findById("wnd[0]/tbar[0]/okcd").text = tcode
+            # In Business Client a /n on the start screen ends the tab
+            # (_EASY_ACCESS_TRANSACTION). There is no transaction to leave
+            # there, so nothing is sent and the result says so.
+            if leaves_transaction and self._on_embedded_start_screen():
+                logger.info("Bare /n not sent: the embedded session is on its start screen")
+                return {
+                    "transaction": code,
+                    "screen": self.get_screen_info(),
+                    "note": _LEAVE_NOT_SENT_NOTE,
+                }
+
+            if not code or opens_new_session or kind == "/*":
+                self._session.findById("wnd[0]/tbar[0]/okcd").text = f"{prefix}{code}"
                 self._session.findById("wnd[0]").sendVKey(VKey.ENTER)
                 if sessions_before is not None:
                     new_session_bound = self._rebind_after_new_session(
                         sessions_before,
                     )
             else:
-                # Use StartTransaction for /n prefix (preferred API)
-                plain_tcode = tcode.removeprefix("/n").removeprefix("/N")
+                # StartTransaction (preferred API) takes its argument as the
+                # code, letter for letter.
                 try:
-                    self._session.StartTransaction(plain_tcode)
+                    self._session.StartTransaction(code)
                 except Exception:
-                    # Fallback to okcd approach
-                    self._session.findById("wnd[0]/tbar[0]/okcd").text = tcode
+                    # Fallback: the command field, which takes one prefix off
+                    # and reads the rest as the code. So /n goes in front,
+                    # also of a code in a namespace (/SCWM/MON as it is does
+                    # not start, /OPT/VIM_WP is read as /o and PT/VIM_WP).
+                    # Only a text that came with a slash, without a prefix
+                    # and without a namespace (/i) is typed as it came.
+                    as_it_came = (not prefix and code.startswith("/")
+                                  and not _is_namespaced_code(code))
+                    self._session.findById("wnd[0]/tbar[0]/okcd").text = (
+                        code if as_it_came else f"/n{code}"
+                    )
                     self._session.findById("wnd[0]").sendVKey(VKey.ENTER)
 
             result = {
-                "transaction": _strip_tcode_prefix(tcode),
+                "transaction": code,
                 "screen": self.get_screen_info(),
             }
             if opens_new_session:
@@ -1195,13 +1762,17 @@ class SAPGUIControllerBase:
                 "Could not execute transaction",
             )
 
-    def send_vkey(self, vkey: int, window: str = "wnd[0]") -> Dict[str, Any]:
+    def send_vkey(self, vkey: int, window: Optional[str] = None) -> Dict[str, Any]:
         """
         Send a virtual key to SAP.
 
         Args:
             vkey: Virtual key code (use VKey enum)
-            window: Target window ID (default: main window)
+            window: Target window ID; None (the default) is the window on
+                top, a popup when one is open. SAP GUI runs a key sent to a
+                window below a popup as the popup's own key, so the key is
+                sent to, and judged by, the window on top; a window below it
+                is refused (``covered_refusal``).
 
         Returns:
             Dict with screen info after key press
@@ -1209,9 +1780,7 @@ class SAPGUIControllerBase:
         self._require_session()
 
         try:
-            window = self._validate_window_id(window)
-            target = self._find_window(window)
-            refusal = self._vkey_refusal(target, window, vkey)
+            window, target, refusal = self._key_target(vkey, window)
             if refusal is not None:
                 return refusal
             logger.debug("Sending VKey %s to %s", vkey, window)
@@ -1224,7 +1793,7 @@ class SAPGUIControllerBase:
                 "Could not send SAP key",
             )
 
-    def check_vkey(self, vkey: int, window: str = "wnd[0]") -> Optional[Dict[str, Any]]:
+    def check_vkey(self, vkey: int, window: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Return send_vkey's refusal for *vkey*, or None if it would be sent.
 
         Sends nothing. Lets a caller that asks the user first (the Save key)
@@ -1233,8 +1802,7 @@ class SAPGUIControllerBase:
         self._require_session()
 
         try:
-            window = self._validate_window_id(window)
-            return self._vkey_refusal(self._find_window(window), window, vkey)
+            return self._key_target(vkey, window)[2]
         except Exception as e:
             return self._error_result(
                 {"vkey": vkey, "window": window},
@@ -1242,10 +1810,30 @@ class SAPGUIControllerBase:
                 "Could not send SAP key",
             )
 
+    def _key_target(self, vkey: int, window: Optional[str]):
+        """(window ID, window, refusal or None) for a key send_vkey sends."""
+        if window is None:
+            window = self._top_window_id()
+        else:
+            window = self._validate_window_id(window)
+            covered = self.covered_refusal([window], {"vkey": vkey, "window": window})
+            if covered is not None:
+                return window, None, covered
+        target = self._find_window(window)
+        return window, target, self._vkey_refusal(target, window, vkey)
+
+    def _popup_key_refusal(self, window: str, vkey: int) -> Optional[Dict[str, Any]]:
+        """The refusal of *vkey* on the popup *window*, else None.
+
+        The discovery mixin judges a key on a popup like sap_handle_popup
+        judges an answer; the base class alone has no popup reader.
+        """
+        return None
+
     def _vkey_refusal(self, target, window: str, vkey: int) -> Optional[Dict[str, Any]]:
         """The error result for a key *target* does not accept, else None."""
         if self._vkey_allowed(target, vkey):
-            return None
+            return self._popup_key_refusal(window, vkey)
         # Sending it would raise COM error 617 "The virtual key is
         # not enabled": say so, and which keys the screen does take.
         return {
@@ -1315,10 +1903,13 @@ class SAPGUIControllerBase:
         session = self._session
 
         def read(get):
+            # A value SAP gives as None is no value. As text it would read
+            # as one: a user "None" on a session that has none.
             try:
-                return str(get())
+                value = get()
             except Exception:
                 return ""
+            return "" if value is None else str(value)
 
         window = "wnd[0]"
         try:
@@ -1425,7 +2016,10 @@ class SAPGUIControllerBase:
 
             return result
         except Exception as e:
-            return self._error_result({}, e, "Could not read screen information")
+            return self._error_result(
+                {}, e, "Could not read screen information",
+                include_hint=False,
+            )
 
     def _user_area_ids(self, window_id: str) -> Tuple[List[str], List[str]]:
         """The window's sub-screens and pushbutton IDs, in one walk.

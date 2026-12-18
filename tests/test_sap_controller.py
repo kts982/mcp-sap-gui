@@ -2161,6 +2161,93 @@ class TestSensitiveLogging:
 
         assert result["error"] == "Could not read field"
         assert "srv042.internal" not in result["error"]
+        assert "error_code" not in result
+        assert "hint" not in result
+
+    def test_read_field_returns_element_not_found(self):
+        """SAP error 619 should provide actionable diagnostics."""
+        controller = self._make_controller_with_session()
+
+        controller._session.findById.side_effect = Exception(
+            -2147352567,
+            "Exception occurred.",
+            (
+                619,
+                "SAP Frontend Server",
+                "The control could not be found by id.",
+                r"C:\secret\sapfront.HLP",
+                393215,
+                0,
+            ),
+            None,
+        )
+
+        result = controller.read_field("wnd[0]/usr/txtFIELD")
+
+        assert result["error"] == (
+            "Could not read field: "
+            "no element with this ID on the current screen"
+        )
+        assert result["error_code"] == "element_not_found"
+        assert "sap_get_screen_info" in result["hint"]
+        assert "sap_get_screen_elements" in result["hint"]
+        assert "sapfront.HLP" not in str(result)
+        assert "secret" not in str(result)
+
+    def test_get_screen_info_omits_element_not_found_hint(self):
+        """Screen discovery keeps the error code without a recovery hint."""
+        controller = self._make_controller_with_session()
+
+        controller._user_area_ids = MagicMock(
+            side_effect=Exception(
+                -2147352567,
+                "Exception occurred.",
+                (
+                    619,
+                    "SAP Frontend Server",
+                    "The control could not be found by id.",
+                    r"C:\secret\sapfront.HLP",
+                    393215,
+                    0,
+                ),
+                None,
+            )
+        )
+
+        result = controller.get_screen_info()
+
+        assert result["error"] == (
+            "Could not read screen information: "
+            "no element with this ID on the current screen"
+        )
+        assert result["error_code"] == "element_not_found"
+        assert "hint" not in result
+        assert "sapfront.HLP" not in str(result)
+
+    def test_read_field_preserves_other_com_errors(self):
+        """Other SAP COM errors should retain the existing response."""
+        controller = self._make_controller_with_session()
+
+        controller._session.findById.side_effect = Exception(
+            -2147352567,
+            "Exception occurred.",
+            (
+                617,
+                "SAP Frontend Server",
+                "Virtual key is not enabled.",
+                r"C:\secret\sapfront.HLP",
+                393215,
+                0,
+            ),
+            None,
+        )
+
+        result = controller.read_field("wnd[0]/usr/txtFIELD")
+
+        assert result["error"] == "Could not read field"
+        assert "error_code" not in result
+        assert "hint" not in result
+        assert "sapfront.HLP" not in str(result)
 
 
 class TestTreeParentKeyFix:
@@ -5459,11 +5546,27 @@ class TestTableControlStartRow:
         assert sim.refs_handed_out == 1
         assert result["first_visible_row"] == 7
 
-    def test_start_row_reports_the_row_sap_put_on_top(self):
+    def test_start_row_is_read_wherever_sap_put_it(self):
+        # Asked for 9, SAP shows 7 on top: the rows still start at 9.
         controller, sim = self._make_controller_with_sim(top_shift=2)
 
         result = controller.read_table(sim.SHORT_ID, max_rows=3, start_row=9)
 
         assert result["first_visible_row"] == 7
-        assert result["data"][0]["_absolute_row_index"] == 7
+        assert [r["_absolute_row_index"] for r in result["data"]] == [9, 10, 11]
+        assert result["data"][0]["COL0"] == "R9C0"
+        assert result["next_start_row"] == 12
+        assert "start_row_note" not in result
+
+    def test_start_row_sap_did_not_bring_on_screen_returns_no_rows(self):
+        # Asked for 15, the table shows 3..12: none of those rows was asked for.
+        controller, sim = self._make_controller_with_sim(top_shift=12)
+
+        result = controller.read_table(sim.SHORT_ID, start_row=15)
+
+        assert result["first_visible_row"] == 3
+        assert result["data"] == []
+        assert result["has_more"] is False
+        assert "not on the screen" in result["start_row_note"]
+        assert "rows 3 to 12" in result["start_row_note"]
 

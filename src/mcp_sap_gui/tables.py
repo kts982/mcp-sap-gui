@@ -10,6 +10,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
+from .controller import acts_on
 from .models import _TOOLBAR_BUTTON_TYPES, VKey
 
 logger = logging.getLogger(__name__)
@@ -233,6 +234,9 @@ class TablesMixin:
         new_pos = max(scrollbar.Minimum, min(abs_row, scrollbar.Maximum))
         scrollbar.Position = new_pos
         table = self._session.findById(full_id)
+        # The scroll ran the screen's logic, which may open a popup: the
+        # rest of the call would go to it.
+        self._check_still_on_top(full_id)
         top = table.VerticalScrollbar.Position
         visible = table.VisibleRowCount
         if need_visible and not top <= abs_row < top + visible:
@@ -579,28 +583,43 @@ class TablesMixin:
         return selection
 
     @staticmethod
-    def _start_row_note(start_row: Optional[int], start_position: int,
+    def _start_row_note(start_row: Optional[int], top: int, visible_rows: int,
                         scroll_maximum: Optional[int],
                         scroll_error: Optional[str]) -> Optional[str]:
-        """Why a table-control read did not start at the requested row."""
-        if start_row is None or start_position == start_row:
+        """Why a table-control read could not start at the requested row.
+
+        *top* is the row SAP shows first. A requested row anywhere on the
+        screen is where the read starts, so it needs no note.
+        """
+        if start_row is None or top <= start_row < top + visible_rows:
             return None
+        if start_row < top:
+            if scroll_error is not None:
+                return (
+                    f"start_row {start_row} was not reached: the scroll failed "
+                    f"({scroll_error}), so the rows are read from row {top}. "
+                    "Read-only scripting allows no scrolling."
+                )
+            return (
+                f"start_row {start_row} was not reached: the table scrolled "
+                f"to row {top}, so the rows are read from there."
+            )
+        shown = (f"rows {top} to {top + visible_rows - 1}" if visible_rows > 0
+                 else "no rows")
         if scroll_error is not None:
             return (
                 f"start_row {start_row} was not reached: the scroll failed "
-                f"({scroll_error}), so the rows are read from row "
-                f"{start_position}. Read-only scripting allows no scrolling."
+                f"({scroll_error}). The table shows {shown}, so no rows are "
+                "returned. Read-only scripting allows no scrolling."
             )
-        if scroll_maximum is not None and start_row > scroll_maximum:
+        if scroll_maximum is not None and top >= scroll_maximum:
             return (
-                f"start_row {start_row} is past the scrollbar maximum "
-                f"{scroll_maximum}, so the rows are read from row "
-                f"{start_position} and can repeat rows of the previous page "
-                "(compare _absolute_row_index)."
+                f"start_row {start_row} is past the end of the table: it "
+                f"shows {shown} when scrolled to the end. No rows are returned."
             )
         return (
-            f"start_row {start_row} was not reached: the table scrolled to "
-            f"row {start_position}."
+            f"start_row {start_row} is not on the screen after scrolling: "
+            f"the table shows {shown}. No rows are returned."
         )
 
     def _read_table_control(self, table, table_id: str, max_rows: int,
@@ -621,11 +640,24 @@ class TablesMixin:
         encountered.  Its absolute index is returned as ``empty_rows_from``:
         the data ends there, whatever RowCount says (SM30: 51 vs 14 entries).
 
-        Paging: ``first_visible_row`` is where the read started,
-        ``next_start_row`` the start_row of the next page, and ``has_more``
-        whether one may exist. One read returns at most VisibleRowCount
+        Paging: the rows start at ``start_row`` wherever SAP put that row
+        on the screen. The scrollbar stops at its maximum and the
+        application may put another row on top, so ``first_visible_row``
+        (the row on top) can be above ``start_row``; counting from the top
+        would repeat rows of the previous page, and with max_rows below
+        VisibleRowCount never reach the last rows. ``next_start_row`` is
+        the start_row of the next page and ``has_more`` whether one may
+        exist; a page with ``has_more`` always moves ``next_start_row``
+        past the requested row. One read returns at most VisibleRowCount
         rows, so ``start_row += max_rows`` skips rows. ``start_row_note``
-        explains a read that did not start at the requested row.
+        explains a read that could not start at the requested row.
+
+        One blank row at the very bottom of the screen proves nothing while
+        the table can still scroll down: it may be a blank line between
+        entries. The page then ends before it with ``has_more`` and no
+        ``empty_rows_from``, and the next page, which sees what follows,
+        decides. Two or more blank rows down to the bottom still count as
+        the end of the data.
         """
         all_columns_info = self._get_table_control_columns(
             table, with_cell_ids=columns_only,
@@ -665,6 +697,10 @@ class TablesMixin:
         scroll_maximum = None
         scroll_error = None
         rows_to_read = 0
+        offset = 0  # of the first row read, counted from the row on top
+        undecided = False  # one blank row at the bottom, rows below unseen
+        can_scroll_down = False
+        start_row_note = None
         if total_rows > 0 and all_col_count > 0:
             scrollbar = table.VerticalScrollbar
             try:
@@ -677,6 +713,12 @@ class TablesMixin:
             if start_row is not None:
                 new_pos = max(scrollbar.Minimum, min(start_row, scrollbar.Maximum))
                 if new_pos != scrollbar.Position:
+                    # A scroll is a round trip: below a popup it goes to the
+                    # popup (live: it closed SAP's Status popup and did not
+                    # scroll). Reading in place stays allowed.
+                    refusal = self.covered_refusal([table_id], {"table_id": table_id})
+                    if refusal is not None:
+                        return refusal
                     full_id = table.Id  # capture before the reference goes stale
                     try:
                         scrollbar.Position = new_pos
@@ -690,6 +732,21 @@ class TablesMixin:
                             e, "Could not scroll the table control",
                         )
             start_position = scrollbar.Position
+            # The read starts at the requested row, wherever SAP put it on
+            # the screen: the scrollbar stops at its maximum, and the
+            # application may put another row on top.
+            if start_row is not None and start_row > start_position:
+                offset = start_row - start_position
+            start_row_note = self._start_row_note(
+                start_row, start_position, visible_rows, scroll_maximum,
+                scroll_error,
+            )
+            # By position only. After a failed scroll (read-only scripting)
+            # the next page returns no rows and its note says why; has_more
+            # false here would read as "the table ends".
+            can_scroll_down = (
+                scroll_maximum is None or start_position < scroll_maximum
+            )
 
             if not columns_only:
                 values = self._table_control_values(table_id)
@@ -706,8 +763,8 @@ class TablesMixin:
                     return all(_is_blank_cell(cell_value(vis_idx, ci))
                                for ci in range(all_col_count))
 
-                rows_to_read = min(visible_rows, max_rows)
-                for vis_idx in range(rows_to_read):
+                rows_to_read = max(0, min(visible_rows - offset, max_rows))
+                for vis_idx in range(offset, offset + rows_to_read):
                     # Padding detection must check ALL columns, not just
                     # filtered ones — a row may have data in unfiltered
                     # columns while filtered columns are blank.
@@ -730,7 +787,21 @@ class TablesMixin:
                         # no cells, so it reads like a row whose cells all
                         # failed: only what follows tells the two apart.
                         if all(blank_row(r) for r in range(vis_idx + 1, visible_rows)):
-                            empty_rows_from = start_position + vis_idx
+                            if (vis_idx == visible_rows - 1 and data
+                                    and can_scroll_down):
+                                # The last row on the screen: nothing below
+                                # it was seen. The next page starts here and
+                                # decides. With no row returned yet the page
+                                # would not move on, so it decides itself.
+                                undecided = True
+                            else:
+                                # A read that starts below the top row can
+                                # start inside the empty rows: the data ends
+                                # where they begin on the screen.
+                                first_blank = vis_idx
+                                while first_blank > 0 and blank_row(first_blank - 1):
+                                    first_blank -= 1
+                                empty_rows_from = start_position + first_blank
                             break
                         if all(cell_value(vis_idx, ci) is None
                                for ci in range(all_col_count)):
@@ -773,21 +844,19 @@ class TablesMixin:
         if columns_only:
             result["columns_only"] = True
         else:
-            result["next_start_row"] = start_position + len(data)
+            result["next_start_row"] = start_position + offset + len(data)
             # Not derived from total_rows: RowCount counts padding rows.
+            # More rows follow on the screen (max_rows cut the page), or the
+            # table can scroll further down.
             result["has_more"] = bool(
-                rows_to_read > 0
-                and empty_rows_from is None
-                and len(data) == rows_to_read
-                and (
-                    rows_to_read < visible_rows
-                    or scroll_maximum is None
-                    or start_position < scroll_maximum
+                undecided
+                or (
+                    rows_to_read > 0
+                    and empty_rows_from is None
+                    and len(data) == rows_to_read
+                    and (offset + rows_to_read < visible_rows or can_scroll_down)
                 )
             )
-        start_row_note = self._start_row_note(
-            start_row, start_position, scroll_maximum, scroll_error,
-        )
         if start_row_note:
             result["start_row_note"] = start_row_note
         if any(c.get("name_is_title") for c in columns_info):
@@ -856,6 +925,7 @@ class TablesMixin:
                 "Could not read ALV toolbar",
             )
 
+    @acts_on("grid_id")
     def press_alv_toolbar_button(self, grid_id: str, button_id: str) -> Dict[str, Any]:
         """
         Press a toolbar button on an ALV grid.
@@ -971,6 +1041,7 @@ class TablesMixin:
                 continue
         return items
 
+    @acts_on("grid_id")
     def select_alv_context_menu_item(
         self,
         grid_id: str,
@@ -1051,6 +1122,7 @@ class TablesMixin:
                 "Could not select ALV context menu item",
             )
 
+    @acts_on("table_id")
     def select_table_row(self, table_id: str, row: int) -> Dict[str, Any]:
         """Select a row in a table/grid.
 
@@ -1094,6 +1166,7 @@ class TablesMixin:
                 "Could not select table row",
             )
 
+    @acts_on("table_id")
     def double_click_table_cell(self, table_id: str, row: int, column: str) -> Dict[str, Any]:
         """Double-click a cell in a table/grid.
 
@@ -1114,6 +1187,9 @@ class TablesMixin:
                 table.GetAbsoluteRow(row).Selected = True
                 cell = table.GetCell(vis_row, col_idx)
                 cell.SetFocus()
+                # F2 acts where the cursor is: with the focus elsewhere it
+                # would double-click another element.
+                self._require_focus(cell, "The double-click (F2) was not sent.")
                 # Send F2 to the window that owns this table
                 wnd_id = table_id.split("/usr")[0]
                 self._find_window(wnd_id).sendVKey(VKey.F2)
@@ -1134,6 +1210,7 @@ class TablesMixin:
                 "Could not double-click table cell",
             )
 
+    @acts_on("grid_id")
     def modify_cell(self, grid_id: str, row: int, column: str, value: str) -> Dict[str, Any]:
         """
         Modify the value of a cell in an ALV grid or table control.
@@ -1174,6 +1251,7 @@ class TablesMixin:
                 "Could not modify cell",
             )
 
+    @acts_on("grid_id")
     def set_current_cell(self, grid_id: str, row: int, column: str) -> Dict[str, Any]:
         """
         Set the current (focused) cell in an ALV grid or table control.
@@ -1196,6 +1274,7 @@ class TablesMixin:
                 col_idx = self._resolve_table_control_column(table, column)
                 cell = table.GetCell(vis_row, col_idx)
                 cell.SetFocus()
+                self._require_focus(cell)
             else:
                 table.SetCurrentCell(row, column)
 
@@ -1282,6 +1361,7 @@ class TablesMixin:
 
     # ---- TableControl-specific operations ----
 
+    @acts_on("table_id")
     def scroll_table_control(self, table_id: str, position: int) -> Dict[str, Any]:
         """
         Scroll a GuiTableControl to a specific row position.
@@ -1415,6 +1495,7 @@ class TablesMixin:
                 "Could not read table row info",
             )
 
+    @acts_on("table_id")
     def select_all_table_control_columns(self, table_id: str,
                                           select: bool = True) -> Dict[str, Any]:
         """
@@ -1526,6 +1607,7 @@ class TablesMixin:
     _ALV_CELL_ACTIONS = ("click", "press_button", "set_checkbox", "f4",
                          "enter", "context_menu", "toggle_total")
 
+    @acts_on("grid_id")
     def alv_cell_action(self, grid_id: str, action: str,
                         row: Optional[int] = None, column: str = "",
                         checked: Optional[bool] = None) -> Dict[str, Any]:
@@ -1740,6 +1822,7 @@ class TablesMixin:
         except Exception as e:
             return self._error_result(base, e, "Could not perform the cell action")
 
+    @acts_on("grid_id")
     def select_alv_columns(self, grid_id: str, columns: List[str],
                            add: bool = False) -> Dict[str, Any]:
         """
@@ -1788,6 +1871,7 @@ class TablesMixin:
         except Exception as e:
             return self._error_result(base, e, "Could not select the columns")
 
+    @acts_on("grid_id")
     def press_column_header(self, grid_id: str,
                              column: str) -> Dict[str, Any]:
         """
@@ -1818,6 +1902,7 @@ class TablesMixin:
                 "Could not press column header",
             )
 
+    @acts_on("grid_id")
     def select_all_rows(self, grid_id: str) -> Dict[str, Any]:
         """
         Select all rows in an ALV grid.
@@ -1883,6 +1968,7 @@ class TablesMixin:
     # Multi-Row Selection
     # =========================================================================
 
+    @acts_on("table_id")
     def select_multiple_rows(
         self, table_id: str, rows: List[int],
     ) -> Dict[str, Any]:

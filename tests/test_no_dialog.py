@@ -21,10 +21,15 @@ from mcp_sap_gui import confirmation, server
 from mcp_sap_gui.confirmation import no_dialog_note
 
 REAL_THRESHOLD = 250.0
+# The rule for a save where no rule depends on the system: asked about.
+NO_RULE = server._SaveRule()
 
 
 @pytest.fixture
-def real_threshold(monkeypatch):
+def real_threshold(monkeypatch, frozen_clock):
+    """The real threshold, and a clock that stands still: an answer given at
+    once takes 0 ms however slow the machine is. The tests for a slow answer
+    wait for real, against a lower threshold."""
     monkeypatch.setattr(confirmation, "NO_DIALOG_MS", REAL_THRESHOLD)
 
 
@@ -68,7 +73,7 @@ def test_note_only_below_the_threshold(real_threshold):
 def test_fast_save_decline_says_no_person_saw_it(real_threshold, caplog):
     caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
 
-    declined = asyncio.run(server._confirm_save(FakeCtx("decline"), "F11"))
+    declined = asyncio.run(server._confirm_save(FakeCtx("decline"), "F11", rule=NO_RULE))
 
     assert declined["status"] == "cancelled"
     assert declined["error"].startswith(
@@ -87,7 +92,7 @@ def test_slow_save_decline_keeps_the_old_wording(monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
 
     declined = asyncio.run(
-        server._confirm_save(FakeCtx("decline", delay=0.05), "F11"))
+        server._confirm_save(FakeCtx("decline", delay=0.05), "F11", rule=NO_RULE))
 
     assert declined["error"] == "Save declined by user (decline). Nothing was sent."
     [event] = _confirmations(caplog)
@@ -99,7 +104,7 @@ def test_fast_popup_decline_says_so(real_threshold):
     plan = {"popup": {"title": "Exit Editor", "texts": ["Save changes?"]},
             "button": {"text": "Yes"}}
 
-    declined = asyncio.run(server._confirm_popup_save(FakeCtx("decline"), plan))
+    declined = asyncio.run(server._confirm_popup_save(FakeCtx("decline"), plan, rule=NO_RULE))
 
     assert declined["error"].startswith(
         "Popup answer declined by user (decline). Nothing was pressed. "
@@ -160,7 +165,7 @@ def test_yes_no_prompts_are_labelled(monkeypatch):
             return SimpleNamespace(action="decline", data=None)
 
     ctx = Ctx()
-    asyncio.run(server._confirm_save(ctx, "F11"))
+    asyncio.run(server._confirm_save(ctx, "F11", rule=NO_RULE))
     assert ctx.titles == ["Yes, save"]
 
     # A popup answer names its button: "Yes, save" would be wrong for No.
@@ -168,7 +173,7 @@ def test_yes_no_prompts_are_labelled(monkeypatch):
     plan = {"popup": {"window_id": "wnd[1]", "title": "Data may be lost.",
                       "texts": []},
             "button": {"text": "No"}, "unread_question": True}
-    asyncio.run(server._confirm_popup_save(ctx, plan))
+    asyncio.run(server._confirm_popup_save(ctx, plan, rule=NO_RULE))
     assert ctx.titles == ["Yes, press 'No'"]
 
     class Controller:
@@ -200,7 +205,7 @@ def test_fast_yes_to_a_save_is_refused(real_threshold, caplog):
     caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
 
     declined = asyncio.run(
-        server._confirm_save(FakeCtx("accept", data=True), "F11"))
+        server._confirm_save(FakeCtx("accept", data=True), "F11", rule=NO_RULE))
 
     assert declined is not None, "a yes in 0 ms must not save"
     assert declined["status"] == "cancelled"
@@ -217,7 +222,7 @@ def test_slow_yes_to_a_save_goes_through(monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
 
     accepted = asyncio.run(server._confirm_save(
-        FakeCtx("accept", delay=0.05, data=True), "F11"))
+        FakeCtx("accept", delay=0.05, data=True), "F11", rule=NO_RULE))
 
     assert accepted == "user"
     [event] = _confirmations(caplog)

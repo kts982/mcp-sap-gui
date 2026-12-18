@@ -30,6 +30,7 @@ tool body on the single-threaded COM executor.
 from __future__ import annotations
 
 import contextvars
+import inspect
 import json
 import logging
 import time
@@ -125,8 +126,8 @@ POINT_BY_TOOL: dict[str, str] = {
 #: ask in their tool bodies before a press that may save (a Save button, or
 #: Yes/OK on a popup about saving) and before any answer but Cancel to a popup
 #: question the tool cannot read, using the sap_send_key Save prompt.
-#: sap_send_key always targets wnd[0]: live on SAP GUI 8.10, Enter there left
-#: an open confirmation popup untouched.
+#: sap_send_key sends its key to the window on top and refuses a key that
+#: would answer such a popup (popup_needs_an_answer).
 #: Matched by suffix, so a popup's own tbar[0]/btn[11] (e.g. wnd[1]) also hits
 #: the gate. Intentional: over-prompting on a dialog errs on the safe side.
 _SAVE_BUTTON_SUFFIX = "tbar[0]/btn[11]"
@@ -579,8 +580,9 @@ def _outer_tool(ctx: Any) -> str | None:
 
 
 def _local_name(name: str) -> str:
-    """The tool's own name. A tool an MCP App may call is also reachable as
-    ``<hash>_<name>``; it is gated under its own name."""
+    """The tool's own name. A tool an MCP App may call is also reachable under
+    a hashed name (``__<hash>_<name>`` since FastMCP 4.2, ``<hash>_<name>``
+    before); it is gated under its own name."""
     hashed = parse_hashed_backend_name(name)
     return hashed[1] if hashed else name
 
@@ -870,7 +872,7 @@ async def _server_has_no_such_tool(ctx: Any, name: str) -> bool:
     """True when the server would answer *name* with "Unknown tool".
 
     The same two lookups ``FastMCP.call_tool`` makes: by the listed name, then
-    as ``<hash>_<name>``. Both come back empty for a name no tool has and for
+    by its hashed name (``_local_name``). Both come back empty for a name no tool has and for
     a tool the server profile hides (``--profile exploration`` hides the write
     tools). A lookup that raises is no answer: the caller goes on to ask.
     """
@@ -955,7 +957,17 @@ class ConfirmationMiddleware(Middleware):
         # Ordering fix: this middleware runs upstream of the tool body, so a
         # call that read-only mode or the transaction policy would reject must
         # be rejected here — never prompt for a call that cannot run.
-        self._precheck(tool_name, args, ctx)
+        # The precheck may be a coroutine function: with rules per SAP
+        # system it reads the system of the session first, a COM call.
+        checked = self._precheck(tool_name, args, ctx)
+        if inspect.isawaitable(checked):
+            checked = await checked
+        if isinstance(checked, ToolResult):
+            # The tool body would refuse the call (a target below an open
+            # popup): its refusal, never a question about it, and no
+            # confirmed_by_user on it.
+            logger.debug("confirmation gate: %s refused before asking", tool_name)
+            return checked
 
         answer = await ask_user(
             ctx,

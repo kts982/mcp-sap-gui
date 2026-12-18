@@ -347,6 +347,13 @@ def test_a_typed_answer_that_is_no_option_attaches_nothing(monkeypatch, caplog):
     async def type_something(message, response_type, params, context):
         return ElicitResult(action="accept", content={"value": "test?"})
 
+    # Since 4.2 FastMCP's own Client checks an answer against the question's
+    # schema and does not send one that fails. The client seen live sent it,
+    # so the check is switched off here: the test is about what the server
+    # does with such an answer.
+    monkeypatch.setattr("fastmcp.client.elicitation._validate_form_content",
+                        lambda content, schema: None, raising=False)
+
     controller, result = _real_client_attach(monkeypatch, type_something)
 
     assert result.is_error

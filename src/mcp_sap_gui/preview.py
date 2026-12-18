@@ -16,6 +16,7 @@ import base64
 import importlib.util
 import io
 import re
+import unicodedata
 from typing import Any, Mapping
 
 __all__ = [
@@ -156,7 +157,13 @@ def _status_line(screen: Mapping[str, Any] | None) -> str:
 
 
 def _is_sensitive(name: str) -> bool:
-    upper = name.upper()
+    # Look-alike characters as plain ones (full-width forms, accents), as
+    # in the audit log: the keys come from the caller.
+    decomposed = unicodedata.normalize("NFKD", name)
+    upper = "".join(
+        ch for ch in decomposed
+        if ch.isprintable() and not unicodedata.combining(ch)
+    ).upper()
     return any(token in upper for token in _SENSITIVE_TOKENS)
 
 

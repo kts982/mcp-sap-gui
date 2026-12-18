@@ -29,6 +29,7 @@ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from mcp_sap_gui import confirmation, server
 from tests.conftest import MCP_TEST_ERA
+from tests.stdio_launcher import server_args
 from tests.test_popup_save_gate import SAVE_BUTTON, SAVE_FIRST, FakeController, _open
 
 REAL_THRESHOLD = 250.0
@@ -37,7 +38,9 @@ modern_only = pytest.mark.skipif(MCP_TEST_ERA == "legacy", reason="MCP 2026-07-2
 
 
 @pytest.fixture
-def real_threshold(monkeypatch):
+def real_threshold(monkeypatch, frozen_clock):
+    """The real threshold, and a clock that stands still: an answer given at
+    once takes 0 ms however slow the machine is."""
     monkeypatch.setattr(confirmation, "NO_DIALOG_MS", REAL_THRESHOLD)
 
 
@@ -53,6 +56,7 @@ def _save_controller():
     controller.check_vkey.return_value = None
     controller.send_vkey.return_value = {"status": "ok"}
     controller.press_button.return_value = {"status": "ok"}
+    controller.covered_refusal.return_value = None  # no popup is open
     controller.save_target.return_value = {
         "active_window": "wnd[0]", "transaction": "SU3", "program": "SAPLSUU5",
         "screen_number": "100", "title": "Maintain User Profile", "system": "DEV",
@@ -641,10 +645,10 @@ async def test_the_option_starts_over_stdio_with_its_warning(tmp_path, empty_app
     log = tmp_path / "stderr.log"
     transport = StdioTransport(
         command=sys.executable,
-        args=["-m", "mcp_sap_gui.server", "--client-approves", "save"],
         # As in tests/test_stdio_gate.py: the child must not read the policy
         # file of the PC the suite runs on, nor one a .env file names.
-        env={"APPDATA": str(empty_appdata), "MCP_SAP_GUI_POLICY_FILE": ""},
+        args=server_args(empty_appdata, "--client-approves", "save"),
+        env={"MCP_SAP_GUI_POLICY_FILE": ""},
         log_file=log,
     )
     async with Client(transport, init_timeout=30) as client:

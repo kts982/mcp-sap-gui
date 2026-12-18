@@ -1,0 +1,8 @@
+{
+  "default": { "save": "deny" },
+  "systems": {
+    "DEV/100": { "save": "ask" },
+    "QAS/200": { "save": "ask" },
+    "PRD":     { "attach": "deny" }
+  }
+}

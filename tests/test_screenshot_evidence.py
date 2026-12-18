@@ -277,6 +277,63 @@ class TestSaveScreenshotEvidence:
         assert not target.exists()
         assert list(tmp_path.iterdir()) == []  # no unmasked temp left in the target dir
 
+    @staticmethod
+    def _com_error_for(controller, missing, sap_code, description):
+        """findById raises pywin32's error shape for *missing*, as SAP GUI does."""
+        find = controller._session.findById.side_effect
+
+        def find_or_raise(element_id):
+            if element_id == missing:
+                raise Exception(
+                    -2147352567,
+                    "Exception occurred.",
+                    (sap_code, "SAP Frontend Server", description,
+                     r"C:\Program Files\SAP\FrontEnd\SAPGUI\sapfront.HLP", 393215, 0),
+                    None,
+                )
+            return find(element_id)
+
+        controller._session.findById.side_effect = find_or_raise
+
+    @pytest.mark.parametrize("kind", ["mask", "highlight"])
+    def test_a_target_that_is_not_on_the_screen_returns_no_raw_com_text(self, tmp_path, kind):
+        # Seen live on SAP GUI 8.10: the error text ended with the COM error as
+        # Python prints it, with the path of SAP GUI's help file in it.
+        controller, _ = _controller(tmp_path)
+        self._com_error_for(
+            controller, "wnd[0]/usr/txtGONE", 619, "The control could not be found by id.",
+        )
+        target = tmp_path / "e.png"
+
+        result = controller.save_screenshot(str(target), **{kind: ["wnd[0]/usr/txtGONE"]})
+
+        assert result["error"] == (
+            "Cannot locate 'wnd[0]/usr/txtGONE' on screen: "
+            "no element with this ID on the current screen"
+        )
+        assert "sapfront" not in str(result)
+        assert not target.exists()
+
+    def test_another_com_error_on_a_target_returns_no_raw_com_text(self, tmp_path):
+        controller, _ = _controller(tmp_path)
+        self._com_error_for(
+            controller, "wnd[0]/usr/txtGONE", 613, "The method got an invalid argument.",
+        )
+        target = tmp_path / "e.png"
+
+        result = controller.save_screenshot(str(target), mask=["wnd[0]/usr/txtGONE"])
+
+        assert result["error"] == "Cannot locate 'wnd[0]/usr/txtGONE' on screen"
+        assert not target.exists()
+
+    def test_the_text_of_an_unlocatable_target_keeps_a_plain_cause(self, tmp_path):
+        controller, _ = _controller(tmp_path)  # its findById raises RuntimeError("nope")
+        target = tmp_path / "e.png"
+
+        result = controller.save_screenshot(str(target), mask=["wnd[0]/usr/txtGONE"])
+
+        assert result["error"] == "Cannot locate 'wnd[0]/usr/txtGONE' on screen: nope"
+
 
 @contextmanager
 def _plain_sap_gui(maximized: bool):

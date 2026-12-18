@@ -24,6 +24,7 @@ from mcp_sap_gui.policy import (
     resolve_policy_file,
 )
 from mcp_sap_gui.session_manager import SessionManager
+from tests.stdio_launcher import server_args
 
 normalize_code = srv_mod._normalize_transaction_code
 
@@ -87,6 +88,101 @@ class TestNormalizePattern:
     def test_garbage_is_rejected(self, entry):
         with pytest.raises(PolicyError):
             normalize_pattern(entry, normalize_code)
+
+
+class TestPatternWithACommandPrefix:
+    """A pattern is matched as written. With /n, /o or /* in front it would
+    match nothing its author meant, and a block entry that matches nothing is
+    not noticed, so the entry is refused."""
+
+    @pytest.mark.parametrize("entry,written,rest", [
+        ("/*se38", "/*", "SE38"),
+        ("/*SE38", "/*", "SE38"),
+        ("/*mm*", "/*", "MM*"),
+        ("/*f-*", "/*", "F-*"),
+        ("/*_x?", "/*", "_X?"),
+        ("/*/scwm/mon", "/*", "/SCWM/MON"),
+        ("/*/scwm/*", "/*", "/SCWM/*"),
+        ("/n/scwm/*", "/n", "/SCWM/*"),
+        ("/N/SCWM/*", "/n", "/SCWM/*"),
+        ("/n/scwm/r?", "/n", "/SCWM/R?"),
+        ("/o/scwm/*", "/o", "/SCWM/*"),
+        ("/n/*", "/n", "/*"),
+        ("/o/*/mon", "/o", "/*/MON"),
+        ("/n/n/scwm/*", "/n", "/SCWM/*"),
+        ("/n/*/scwm/*", "/n", "/SCWM/*"),
+        (" /*se38 ", "/*", "SE38"),
+    ])
+    def test_refused_with_the_entry_to_write(self, entry, written, rest):
+        with pytest.raises(PolicyError) as caught:
+            normalize_pattern(entry, normalize_code)
+
+        message = str(caught.value)
+        assert f"Invalid policy entry {entry!r}" in message
+        assert f"it starts with the command prefix '{written}'" in message
+        assert f"Write {rest!r}, without the prefix." in message
+        # The entry it tells the author to write is accepted.
+        assert normalize_pattern(rest, normalize_code) == rest
+
+    @pytest.mark.parametrize("entry,expected", [
+        # Codes in a namespace, with and without a prefix.
+        ("/scwm/mon", "/SCWM/MON"),
+        ("/n/scwm/mon", "/SCWM/MON"),
+        ("/o/scwm/mon", "/SCWM/MON"),
+        ("/1bcdwb/x", "/1BCDWB/X"),
+        ("/nse38", "SE38"),
+        # Patterns for a namespace.
+        ("/scwm/*", "/SCWM/*"),
+        ("/scwm/r*", "/SCWM/R*"),
+        ("/scwm/??n", "/SCWM/??N"),
+        ("/s*/mon", "/S*/MON"),
+        ("/?cwm/*", "/?CWM/*"),
+        ("/ui5/*", "/UI5/*"),
+        # A namespace whose name starts with N or O is not the prefix.
+        ("/opt/*", "/OPT/*"),
+        ("/nfm/*", "/NFM/*"),
+        ("/n*", "/N*"),
+        ("/o?", "/O?"),
+        # Every namespace.
+        ("/*", "/*"),
+        ("/**", "/**"),
+        ("/*?", "/*?"),
+        ("/*/mon", "/*/MON"),
+        ("/*/*", "/*/*"),
+        # A wildcard at the start is no prefix.
+        ("*se38", "*SE38"),
+        ("*/mon", "*/MON"),
+        ("?e38", "?E38"),
+    ])
+    def test_entries_for_a_namespace_are_read_as_before(self, entry, expected):
+        assert normalize_pattern(entry, normalize_code) == expected
+
+    def test_the_patterns_for_a_namespace_match_its_codes(self):
+        policy = TransactionPolicy(
+            block=[normalize_pattern(entry, normalize_code)
+                   for entry in ("/scwm/r*", "/*/mon", "/ui5/*")],
+            allow=[normalize_pattern("/scwm/rfui", normalize_code)],
+        )
+
+        assert policy.permits("/SCWM/RFUI") is True
+        assert policy.permits("/SCWM/RDOCK") is False
+        assert policy.permits("/SCWM/MON") is False
+        assert policy.permits("/SAPAPO/MON") is False
+        assert policy.permits("/UI5/APP_INDEX") is False
+        assert policy.permits("/SCWM/PRDI") is True
+        assert policy.permits("MON") is True
+
+    @pytest.mark.parametrize("key", ["block", "allow"])
+    def test_a_policy_file_with_such_an_entry_stops(self, tmp_path, key):
+        path = _write(tmp_path, {key: ["MM03", "/*se38"]})
+
+        with pytest.raises(PolicyError, match="starts with the command prefix"):
+            load_policy(normalize_code, policy_file=path)
+
+    def test_a_code_with_the_prefix_and_field_values_was_refused_already(self):
+        # "/*mm03 matnr=1" has a space: it never was a valid entry.
+        with pytest.raises(PolicyError, match="Invalid transaction pattern"):
+            normalize_pattern("/*mm03 matnr=1", normalize_code)
 
 
 # ===========================================================================
@@ -233,17 +329,16 @@ class TestResolvePolicyFile:
         assert resolve_policy_file(flagged) == flagged
 
     def test_the_suite_finds_no_per_user_file(self, empty_appdata):
-        """conftest points APPDATA at an empty folder for every test, so the
-        policy.json of the PC the suite runs on is not read."""
+        """conftest replaces the lookup of the user's folder for every test,
+        so the policy.json of the PC the suite runs on is not read."""
         assert default_policy_path().startswith(empty_appdata)
         assert resolve_policy_file(None) is None
 
-    def test_per_user_default_is_picked_up_when_present(self, tmp_path, monkeypatch):
+    def test_per_user_default_is_picked_up_when_present(self, user_appdata, monkeypatch):
         monkeypatch.delenv("MCP_SAP_GUI_POLICY_FILE", raising=False)
-        monkeypatch.setenv("APPDATA", str(tmp_path))
         assert resolve_policy_file(None) is None
 
-        target = tmp_path / "mcp-sap-gui" / "policy.json"
+        target = user_appdata / "mcp-sap-gui" / "policy.json"
         target.parent.mkdir()
         target.write_text("{}", encoding="utf-8")
 
@@ -306,21 +401,29 @@ class TestServerIntegration:
 
 
 class TestStartupFailsClosed:
-    def _run(self, *args):
+    def _run(self, *args, tmp_path):
+        # Through the launcher, with an empty folder as the user's: the
+        # server reads systems.json from the user's folder whatever policy
+        # file is named, and must not find the one of this PC.
+        appdata = tmp_path / "appdata"
+        appdata.mkdir()
         return subprocess.run(
-            [sys.executable, "-m", "mcp_sap_gui.server", *args],
+            [sys.executable, *server_args(appdata, *args)],
             capture_output=True, text=True, timeout=60,
         )
 
     def test_missing_policy_file_stops_the_server(self, tmp_path):
-        result = self._run("--policy-file", str(tmp_path / "missing.json"))
+        result = self._run(
+            "--policy-file", str(tmp_path / "missing.json"), tmp_path=tmp_path)
 
         assert result.returncode == 2
         assert "transaction policy" in result.stderr
         assert "not found" in result.stderr
 
     def test_invalid_policy_file_stops_the_server(self, tmp_path):
-        result = self._run("--policy-file", _write(tmp_path, {"block": "SU01"}))
+        result = self._run(
+            "--policy-file", _write(tmp_path, {"block": "SU01"}),
+            tmp_path=tmp_path)
 
         assert result.returncode == 2
         assert "must be a list" in result.stderr

@@ -68,6 +68,7 @@ def _save_controller(titles):
     controller.check_vkey.return_value = None
     controller.send_vkey.return_value = {"status": "ok"}
     controller.press_button.return_value = {"status": "ok"}
+    controller.covered_refusal.return_value = None  # no popup is open
     reads = list(titles)
 
     def save_target():
@@ -146,24 +147,27 @@ async def test_save_button_is_not_pressed_after_the_screen_changed(default_confi
     controller.press_button.assert_not_called()
 
 
-def _slow_answer_round(controller):
+def _slow_answer_round(controller, clock):
     """check_vkey takes 300 ms when the answer round reads SAP again."""
     calls = []
 
     def check_vkey(*args, **kwargs):
         calls.append(1)
         if len(calls) > 1:
-            time.sleep(0.3)
+            clock.advance(0.3)
 
     controller.check_vkey.side_effect = check_vkey
 
 
-async def test_a_yes_is_timed_without_the_servers_own_work(default_config, monkeypatch):
+async def test_a_yes_is_timed_without_the_servers_own_work(
+        default_config, monkeypatch, frozen_clock):
     # The client answers at once; only the server's SAP reads in the answer
-    # round take time. That must not make the yes look like a person's.
+    # round take time. That must not make the yes look like a person's. The
+    # clock stands still but for those 300 ms, so the test does not depend on
+    # how fast the answer travels on this machine.
     monkeypatch.setattr(confirmation, "NO_DIALOG_MS", 250.0)
     controller = _save_controller(["Maintain User Profile"] * 2)
-    _slow_answer_round(controller)
+    _slow_answer_round(controller, frozen_clock)
     with patch.multiple(server, _ctrl=MagicMock(return_value=controller), _com=_inline):
         async with Client(server.mcp, elicitation_handler=_accept) as client:
             _, done = await _rounds(client.session, "sap_send_key", {"key": "F11"}, YES)
@@ -264,6 +268,7 @@ async def test_popup_answer_for_the_same_popup_is_pressed(default_config):
     controller.plan_popup_action.side_effect = (
         lambda action, button_text: _popup_plan(["Save changes?"]))
     controller.apply_popup_plan.return_value = {"action": "pressed"}
+    controller.popup_changed.return_value = None  # the same popup at the press
     with patch.multiple(server, _ctrl=MagicMock(return_value=controller), _com=_inline):
         async with Client(server.mcp, elicitation_handler=_accept) as client:
             _, done = await _rounds(
@@ -282,6 +287,7 @@ async def test_an_approval_from_an_earlier_round_counts_once(monkeypatch):
                  + [dict(_popup_plan(["Continue?"]), save_risk=False)])
     controller.plan_popup_action.side_effect = lambda action, button_text: next(plans)
     controller.apply_popup_plan.return_value = {"action": "pressed"}
+    controller.popup_changed.return_value = None  # the same popup at the press
     args = {"action": "confirm"}
     with patch.multiple(server, _ctrl=MagicMock(return_value=controller), _com=_inline):
         async with Client(server.mcp, elicitation_handler=_accept) as client:
