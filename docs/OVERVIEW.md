@@ -10,7 +10,7 @@
 - **Handle popups:** every action reports a popup it opened, recognised for what it is (a question, a warning, an F4 list, a date picker, an SAP message in any logon language). Only clearly harmless information popups are closed automatically.
 - **Show and record:** take screenshots, inline or saved as a full-resolution file, and show you a preview of the screen and the values about to be written before anything is saved.
 
-A save with F11 or the Save button waits for your yes, and you can make other changes wait for it too: [Confirmations](CONFIRMATIONS.md). Rules per SAP system can refuse saves on a system, limit what the assistant may start there, or keep it out of that system: [Security guide](SECURITY_GUIDE.md#a-policy-for-one-sap-system).
+A save with F11 or the Save button waits for your yes, and you can make other changes wait for it too: [Confirmations](CONFIRMATIONS.md). [Rules per SAP system](SYSTEM_RULES.md) can refuse saves on a system, limit what the assistant may start there, or keep it out of that system.
 
 ## Things to ask
 

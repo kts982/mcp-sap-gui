@@ -10,8 +10,8 @@
 
 The client lists the server as failed. The reason is the server's last message: the client's MCP log has it. For the rules files you can also run the command of the server entry in a terminal with `--show-policy` added (`uvx mcp-sap-gui --show-policy`, with the entry's options): it reads the files as a start does and prints the same message.
 
-- **`transaction policy:`** or **`rules per system:`**: your `policy.json` or `systems.json` cannot be read as intended. The message says what is wrong: for `systems.json` with the file and the line, for `policy.json` with the file or with the entry that cannot be used. Correct it and start again: the server never goes on with rules looser than the file.
-- **`machine-wide rules:`**: the rules file an administrator named for this PC, or the registry value that names it, cannot be used. Only an administrator of the PC can correct it.
+- **`transaction policy:`** or **`rules per system:`**: your `policy.json` or `systems.json` cannot be read as intended. The message says what is wrong: for `systems.json` with the file and the line, for `policy.json` with the file or with the entry that cannot be used. Correct it and start again: the server never goes on with rules looser than the file. What stops the start for `systems.json`: [The file](SYSTEM_RULES.md#the-file).
+- **`machine-wide rules:`**: the rules file an administrator named for this PC, or the registry value that names it, cannot be used. Only an administrator of the PC can correct it. The cases: [What stops the server](SYSTEM_RULES.md#what-stops-the-server).
 - **"reads the user's own rules from that folder"**: Windows gave the account no AppData folder the server can reach, for example a temporary profile. Log on to Windows again, or reconnect a redirected folder.
 - **"was not started by its own command"**: it was started another way, for example with `fastmcp run`, and then reads none of its settings. Start it with `mcp-sap-gui` (which `uvx mcp-sap-gui` runs) and its options.
 
@@ -29,7 +29,7 @@ The client lists the server as failed. The reason is the server's last message: 
 - **"the user could not be asked"** or **"answered ... without showing a dialog"**: your client cannot show the server's confirmation questions, so nothing that needs one can be approved there. What the assistant entered is still on the screen: press Save in SAP GUI yourself, or use a client that shows the questions: [Confirmations](CONFIRMATIONS.md#clients-that-cannot-show-the-questions), [Clients](CLIENTS.md).
 - **"was called from a script"**: with `--code-mode` on MCP 2026-07-28 a script cannot ask you. The assistant has to call the tool directly.
 - **"a save is refused on DEV/100"**: an entry in `systems.json`, or in the machine-wide rules file, says `"save": "deny"` for that system, and the message names it. Nothing was saved, and the question was not asked. The entries, or the popup, are still on the screen: save in SAP GUI yourself.
-- **"only a person's yes counts"**: the entry for that system says `"save": "ask-user"`, so a yes from a program does not count there, also not with `--client-approves save`. Answer the question yourself, in a client that shows it.
+- **"only a person's yes counts"**: the entry for that system says `"save": "ask-user"`, so a yes from a program does not count there, also not with `--client-approves save`. Answer the question yourself, in a client that shows it. The values of `save`: [Rules per SAP system](SYSTEM_RULES.md#save).
 - **"declined by user"**: you, or the client, answered no. Nothing was done.
 - **"changed before the answer arrived"**: the SAP screen or popup changed while the question was open. Ask again.
 - **The client gives up while the question is still open** (Codex, after 60 seconds by default): raise the client's tool timeout, see [Clients](CLIENTS.md#codex-cli).
@@ -39,9 +39,9 @@ The client lists the server as failed. The reason is the server's last message: 
 - The server may run with `--read-only`.
 - The transaction policy may block the transaction: the error names the active preset. Allow it in a policy file, or pick another preset, then restart the server; the policy cannot be changed from inside a chat. See [Transaction policy](SECURITY_GUIDE.md#transaction-policy).
 - The server may run with `--allowed-transactions`, which allows only the transactions listed.
-- A rule per SAP system may block it on the system the session is on: the error names the system, the file (`systems.json`, or the machine-wide rules file an administrator named) and the entry. If you wrote `open` for a system and a transaction is still blocked there, a launch option (`--policy-preset`, `--policy-file`, `MCP_SAP_GUI_POLICY_FILE`) or the machine-wide file counts as well: `--show-policy DEV/100` with the options of the server entry lists every layer a transaction has to pass ([Checking the rules](SECURITY_GUIDE.md#checking-the-rules)).
+- A rule per SAP system may block it on the system the session is on: the error names the system, the file (`systems.json`, or the machine-wide rules file an administrator named) and the entry. If you wrote `open` for a system and a transaction is still blocked there, a launch option (`--policy-preset`, `--policy-file`, `MCP_SAP_GUI_POLICY_FILE`) or the machine-wide file counts as well: `--show-policy DEV/100` with the options of the server entry lists every layer a transaction has to pass ([Checking the rules](SYSTEM_RULES.md#checking-the-rules)).
 - A session that is not logged on starts no transaction while a rules file sets `transactions`: log on first.
-- **"may not work in a session on PRD"**: an entry says `"attach": "deny"` for that system. The assistant is detached, and the SAP window stays open for you; a window that `sap_connect` opened for the logon is closed.
+- **"may not work in a session on PRD"**: an entry says `"attach": "deny"` for that system. The assistant is detached, and the SAP window stays open for you; a window that `sap_connect` opened for the logon is closed. See [`attach`](SYSTEM_RULES.md#attach).
 
 ## "Element not found"
 

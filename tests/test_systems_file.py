@@ -816,8 +816,9 @@ class TestLoad:
 
 
 class TestShippedExamples:
-    """The systems*.json files in examples/ are what users copy, and the
-    Security guide says what each does: they must load and do just that."""
+    """The systems*.json files in examples/ are what users copy, and
+    docs/SYSTEM_RULES.md says what each does: they must load and do just
+    that."""
 
     FOLDER = Path(__file__).parent.parent / "examples"
 
