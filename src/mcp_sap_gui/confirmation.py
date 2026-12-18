@@ -126,8 +126,8 @@ POINT_BY_TOOL: dict[str, str] = {
 #: ask in their tool bodies before a press that may save (a Save button, or
 #: Yes/OK on a popup about saving) and before any answer but Cancel to a popup
 #: question the tool cannot read, using the sap_send_key Save prompt.
-#: sap_send_key always targets wnd[0]: live on SAP GUI 8.10, Enter there left
-#: an open confirmation popup untouched.
+#: sap_send_key sends its key to the window on top and refuses a key that
+#: would answer such a popup (popup_needs_an_answer).
 #: Matched by suffix, so a popup's own tbar[0]/btn[11] (e.g. wnd[1]) also hits
 #: the gate. Intentional: over-prompting on a dialog errs on the safe side.
 _SAVE_BUTTON_SUFFIX = "tbar[0]/btn[11]"

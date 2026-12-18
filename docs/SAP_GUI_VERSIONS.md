@@ -40,7 +40,7 @@ Nothing has to be configured.
 | Which browser control an HTML viewer uses (`GetBrowserControlType`) | 7.70 | taken to be Internet Explorer, the only control before 7.70 |
 | ALV dropdown cell: entry count and focused index (`GetCellListBoxCount`, `GetCellListBoxCurIndex`) | 8.00 | left out of `sap_get_cell_info` |
 | ALV dropdown cell: focused entry's text (`GetCellListBoxCurValue`) | 8.10 | left out of `sap_get_cell_info` |
-| Status bar message has a long text (`MessageHasLongText`) | 7.60 PL2 | `has_long_text` is left out |
+| Status bar message has a long text (`MessageHasLongText`) | 7.60 PL2 | `message_has_long_text` is left out |
 
 ## Switches for a misbehaving SAP GUI build
 
