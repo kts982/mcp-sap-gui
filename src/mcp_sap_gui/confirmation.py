@@ -33,6 +33,7 @@ import contextvars
 import inspect
 import json
 import logging
+import os
 import time
 import uuid
 from dataclasses import dataclass
@@ -45,6 +46,7 @@ from fastmcp.server.elicitation import handle_elicit_accept, parse_elicit_respon
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.server.providers.addressing import parse_hashed_backend_name
 from fastmcp.tools import InputRequiredToolResult, ToolResult
+from mcp.server.request_state import AESGCMRequestStateCodec, InvalidRequestState
 from mcp_types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
@@ -543,6 +545,22 @@ def _canonical(value: Any) -> Any:
 async def _round_state(ctx: Any) -> dict[str, Any]:
     """This call's question state: shared by the middleware and the tool body
     within one round, carried to the next round in request_state."""
+    if _ARG_STATE.get() is not _ARG_STATE_UNSET:
+        # DSH compat answer round: the sealed token of this call is the only
+        # source of the state — never an earlier request's state store. A
+        # token that did not open leaves None here: the state starts fresh,
+        # so an answer counts for no question and the question is asked again.
+        state = _COMPAT_STATE.get()
+        if state is None:
+            raw = _ARG_STATE.get()
+            try:
+                state = json.loads(raw) if raw else None
+            except (TypeError, ValueError):
+                state = None
+            if not isinstance(state, dict):
+                state = {"nonce": uuid.uuid4().hex, "asked": {}, "approved": []}
+            _COMPAT_STATE.set(state)
+        return state
     state = await ctx.get_state(_ROUND_STATE)
     if state is None:
         state = {"nonce": uuid.uuid4().hex, "asked": {}, "approved": []}
@@ -575,6 +593,101 @@ _ARRIVED: contextvars.ContextVar[float | None] = contextvars.ContextVar(
 )
 
 
+# ---------------------------------------------------------------------------
+# DSH compat (``--dsh-compat`` / MCP_SAP_GUI_DSH_COMPAT=1)
+# ---------------------------------------------------------------------------
+#
+# Some MCP hosts (DSH, for one) speak MCP 2026-07-28 but their client SDK
+# declares no elicitation capability and cannot read an ``input_required``
+# tool result either: it would treat that result as an elicitation request
+# and fail. A gated call would therefore never get a question to the person.
+#
+# With ``--dsh-compat`` the question travels as ordinary tool content: the
+# middleware turns the ``InputRequiredToolResult`` into a plain ``ToolResult``
+# whose JSON says which gate is asked, the question text and the sealed
+# ``_request_state``. The assistant relays the question to the user and calls
+# the same tool again with the same arguments plus ``_input_responses``
+# (``{"<gate>": {"action": "accept"|"decline"}}``) and the ``_request_state``
+# echoed back. The middleware strips both arguments before the tool body, so
+# the tool never sees them. Everything the sealed state guards stays in
+# force: an answer counts only for a question the server asked, only once,
+# only for the screen it was asked on, and a yes faster than a person can
+# give one is refused as before. Off by default: with the option off the
+# behaviour is unchanged.
+_DSH_COMPAT: bool = False
+
+#: The environment switch of the DSH compat channel.
+DSH_COMPAT_ENV = "MCP_SAP_GUI_DSH_COMPAT"
+
+
+def set_dsh_compat(enabled: bool) -> None:
+    """Turn the two-round tool-argument confirmation on or off. Called once
+    at start-up from ``server.py``; never from a tool."""
+    global _DSH_COMPAT
+    _DSH_COMPAT = bool(enabled)
+
+
+def dsh_compat_from_env(environ: Mapping[str, str]) -> bool:
+    """Read ``MCP_SAP_GUI_DSH_COMPAT`` (1/true/yes/on)."""
+    return environ.get(DSH_COMPAT_ENV, "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+#: DSH compat: the answer round carries the confirmation in tool arguments
+#: instead of the SDK's ``ctx.input_responses``. The middleware extracts and
+#: strips them at its entry (they never reach a tool body) and puts them
+#: here for ``_round_state`` and ``_modern_answer``.
+_ARG_INPUT: contextvars.ContextVar[dict] = contextvars.ContextVar(
+    "mcp_sap_gui_arg_input", default={},
+)
+#: Marks a call that carries no compat arguments (the answer round sets a
+#: string, or None when its token did not open).
+_ARG_STATE_UNSET: Any = object()
+_ARG_STATE: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "mcp_sap_gui_arg_state", default=_ARG_STATE_UNSET,
+)
+#: The state dict of the compat answer round being handled: opened once from
+#: the sealed token, shared by the gates of that one request.
+_COMPAT_STATE: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "mcp_sap_gui_compat_state", default=None,
+)
+
+#: How long the sealed state of a compat question stays valid.
+_COMPAT_TTL = 600.0
+
+#: Seals the compat state the way the SDK seals ``requestState`` on the
+#: regular path: AES-256-GCM under a key only this process holds. The client
+#: gets an opaque token; it cannot edit the asked times, the shown screen or
+#: the nonce. A token minted before a restart or for another tool does not
+#: open, and the question is asked again.
+_COMPAT_CODEC = AESGCMRequestStateCodec([os.urandom(32)])
+
+
+def _seal_compat_state(state: str, *, tool: str) -> str:
+    """Seal *state* for the compat answer round, bound to *tool* and a TTL."""
+    envelope = json.dumps(
+        {"tool": tool, "exp": time.time() + _COMPAT_TTL, "state": state}
+    ).encode("utf-8")
+    return _COMPAT_CODEC.seal(envelope)
+
+
+def _open_compat_state(token: Any, *, tool: str) -> str | None:
+    """The state inside a sealed compat token, or None when the token is
+    malformed, tampered with, expired or was minted for another tool."""
+    if not isinstance(token, str) or not token:
+        return None
+    try:
+        envelope = json.loads(_COMPAT_CODEC.unseal(token))
+        if not isinstance(envelope, dict) or envelope.get("tool") != tool:
+            return None
+        if float(envelope.get("exp", 0)) < time.time():
+            return None
+        state = envelope.get("state")
+        return state if isinstance(state, str) else None
+    except (InvalidRequestState, TypeError, ValueError):
+        return None
+
+
 def _outer_tool(ctx: Any) -> str | None:
     return _OUTER_TOOL.get()
 
@@ -599,6 +712,10 @@ def client_declared_dialogs(ctx: Any) -> bool | None:
 
 
 def _client_can_elicit(ctx: Any) -> bool:
+    if _DSH_COMPAT:
+        # The question is relayed as ordinary tool content; reading the
+        # answer needs no elicitation capability on the client.
+        return True
     return client_declared_dialogs(ctx) is True
 
 
@@ -637,6 +754,9 @@ async def _modern_answer(
         return "accept", True, None
     cfg = parse_elicit_response_type(response_type, response_title=response_title)
     answer = (getattr(ctx, "input_responses", None) or {}).get(gate)
+    if answer is None and _DSH_COMPAT:
+        # DSH compat: the answer came back as an argument of the re-run call.
+        answer = (_ARG_INPUT.get() or {}).get(gate)
     if answer is not None and gate in state["asked"]:
         key = (state["nonce"], gate)
         if key in _CONSUMED:
@@ -647,10 +767,19 @@ async def _modern_answer(
         elapsed = (arrived - state["asked"][gate]) * 1000
         if state.get("shown", {}).get(gate) != _canonical(shown):
             return "changed", None, elapsed
-        action = getattr(answer, "action", None)
-        data = None
-        if action == "accept":
-            data = getattr(handle_elicit_accept(cfg, answer.content), "data", None)
+        if isinstance(answer, dict):
+            # DSH compat: {"action": "accept"|"decline", "content": ...}. An
+            # accepted answer without content is the ticked box (True), as
+            # for the SDK's boolean answer.
+            action = answer.get("action")
+            data = answer.get("content")
+            if action == "accept" and data is None:
+                data = True
+        else:
+            action = getattr(answer, "action", None)
+            data = None
+            if action == "accept":
+                data = getattr(handle_elicit_accept(cfg, answer.content), "data", None)
         return action, data, elapsed
     if answer is not None:
         log("unsolicited_answer")  # an answer to a question we did not ask
@@ -738,7 +867,10 @@ async def ask_user(
         return Answer(False, CANNOT_ASK, None, 0.0,
                       note or cannot_show_note(remedy), cannot_ask=reason)
 
-    if is_modern(ctx):
+    if is_modern(ctx) or _DSH_COMPAT:
+        # DSH compat: a handshake-era client also goes the two-round way —
+        # the question is returned as the tool's result and the answer
+        # arrives in the arguments of the re-run call.
         try:
             found = await _modern_answer(
                 ctx, gate=gate_name, can_ask=can_ask, tool=tool,
@@ -786,7 +918,7 @@ async def ask_user(
         else:
             approver = APPROVED_BY_USER
         log("accepted", approved_by=approver)
-        if is_modern(ctx):
+        if is_modern(ctx) or _DSH_COMPAT:
             # Later rounds of this call (a second gate asks after this one)
             # must not ask this question again, and keep who approved it.
             state = await _round_state(ctx)
@@ -914,6 +1046,37 @@ class ConfirmationMiddleware(Middleware):
         context: MiddlewareContext[mcp.types.CallToolRequestParams],
         call_next: CallNext[mcp.types.CallToolRequestParams, ToolResult],
     ) -> ToolResult:
+        # DSH compat: the answer round carries the confirmation in tool
+        # arguments: ``_input_responses`` (gate -> {"action": ..., "content": ...})
+        # and ``_request_state`` (the sealed token of the question). Extract
+        # them here, before anything else sees the arguments; no tool body
+        # ever learns they were there. A token that does not open (tampered
+        # with, expired, another tool) leaves no state: the answer counts
+        # for no question asked, and the question is asked again.
+        raw_args = context.message.arguments
+        if (_DSH_COMPAT and isinstance(raw_args, dict)
+                and "_input_responses" in raw_args):
+            token = raw_args.pop("_request_state", None)
+            state = _open_compat_state(
+                token, tool=_local_name(context.message.name))
+            st_token = _ARG_STATE.set(state)
+            memo_token = _COMPAT_STATE.set(None)
+            ir_token = _ARG_INPUT.set(raw_args.pop("_input_responses") or {})
+            try:
+                return self._compat_ask(
+                    context, await self._run_gate(context, call_next))
+            finally:
+                _ARG_INPUT.reset(ir_token)
+                _COMPAT_STATE.reset(memo_token)
+                _ARG_STATE.reset(st_token)
+        return self._compat_ask(
+            context, await self._run_gate(context, call_next))
+
+    async def _run_gate(
+        self,
+        context: MiddlewareContext[mcp.types.CallToolRequestParams],
+        call_next: CallNext[mcp.types.CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
         if _OUTER_TOOL.get() is not None:  # called from a script
             return await self._gate(context, call_next)
         token = _OUTER_TOOL.set(_local_name(context.message.name))
@@ -923,6 +1086,51 @@ class ConfirmationMiddleware(Middleware):
         finally:
             _ARRIVED.reset(arrived)
             _OUTER_TOOL.reset(token)
+
+    @staticmethod
+    def _compat_ask(
+        context: MiddlewareContext[mcp.types.CallToolRequestParams],
+        result: ToolResult,
+    ) -> ToolResult:
+        """DSH compat: hand an ask to a client that cannot read an MRTR
+        ``input_required`` result (its SDK would take that for an elicitation
+        request and fail) as ordinary tool content instead. The JSON names the
+        gate and carries the question text, the sealed state and what to do
+        next: relay the question, call the tool again with the answer and the
+        state. Nothing runs until that second call, and everything the sealed
+        state guards stays in force."""
+        if not _DSH_COMPAT:
+            return result
+        ir = getattr(result, "input_required", None)
+        if ir is None:
+            return result
+        requests = ir.input_requests or {}
+        gate = next(iter(requests), "")
+        message = ""
+        first = requests.get(gate)
+        if first is not None:
+            message = getattr(getattr(first, "params", None), "message", "") or ""
+        token = _seal_compat_state(
+            ir.request_state or "", tool=_local_name(context.message.name))
+        payload = {
+            "_input_required": True,
+            "gate": gate,
+            "message": message,
+            "_request_state": token,
+            "instructions": (
+                "Relay the question to the user in chat. When the user "
+                "agrees, call the SAME tool again with the same arguments "
+                f"plus _input_responses={{\"{gate}\": {{\"action\": \"accept\"}}}} "
+                "and this _request_state echoed back unchanged. A refusal is "
+                "{\"action\": \"decline\"}. Nothing runs until that second "
+                "call; the state is sealed, bound to this tool and expires."
+            ),
+        }
+        text = json.dumps(payload, ensure_ascii=False)
+        return ToolResult(
+            content=[mcp.types.TextContent(type="text", text=text)],
+            structured_content=payload,
+        )
 
     async def _gate(
         self,

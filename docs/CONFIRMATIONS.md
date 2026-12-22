@@ -64,6 +64,17 @@ You do not have to wait for the first refusal. When the assistant attaches to a 
 
 With the experimental `--code-mode` on MCP 2026-07-28, a tool that a script calls cannot ask you either: an action that needs a question is refused inside the script. That refusal is about the script, not about your client: it tells the assistant to call the tool directly.
 
+### Two-round confirmation through the assistant: `--dsh-compat`
+
+Some hosts speak MCP 2026-07-28 but cannot take part in the elicitation exchange: their client SDK declares no elicitation support and, shown an `input_required` tool result, treats it as an elicitation request and fails (DSH with `@modelcontextprotocol/sdk` 2.2.0 is one). Every gated call is refused there unless the server is started with `--dsh-compat` (or `MCP_SAP_GUI_DSH_COMPAT=1` is set). With it:
+
+- **The question comes back as ordinary tool content.** A call that needs an answer — the save gate, a confirmation point — returns a JSON payload instead of executing: `_input_required: true`, `gate` (for example `save`), `message` (the question), `_request_state` (an opaque, sealed token) and `instructions`. Nothing has run.
+- **The assistant relays the question to you in the chat.** On your yes it calls the same tool again with the same arguments plus `_input_responses` — `{"save": {"action": "accept"}}` (the gate's name as the key) — and the `_request_state` echoed back unchanged. A no is `{"action": "decline"}`. The server strips both arguments before the tool body, which never sees them.
+- **An answer counts only for the question the server asked.** The state is sealed with AES-256-GCM under a key only this process holds, bound to the tool and valid 600 seconds — as the SDK seals `requestState` on the regular path. It is used once, the screen it was asked on is read again before the save, and a yes faster than a person can give one is refused. A token that was edited, expired or minted for another tool opens nothing: the question is asked again.
+- **Off is the default.** Without the option a client that cannot show the questions is refused, as described above.
+
+This is weaker than a dialog the client itself shows: the question reaches you through the assistant, which could call the tool again with an accept without asking you. Use `--dsh-compat` only where you trust the chat as the relay, and pair it with `--audit-log` so every question and approval is traceable (`asked` / `accepted`, `approved_by: "user"`).
+
 ## Switching points on and off
 
 - **In the chat:** ask the assistant, which calls `sap_set_confirmation_points`. Adding a point takes effect at once. Removing one asks you first, and if you say no, it stays.

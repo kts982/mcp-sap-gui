@@ -48,6 +48,7 @@ from .confirmation import (
     APPROVERS,
     ATTACH_POINT,
     CANNOT_ASK,
+    DSH_COMPAT_ENV,
     LAUNCH_APPROVABLE_POINTS,
     NO_DIALOG_DOCS,
     REMEDY_ATTACH,
@@ -63,12 +64,14 @@ from .confirmation import (
     build_relax_prompt,
     client_declared_dialogs,
     confirmed_key,
+    dsh_compat_from_env,
     effective_points,
     is_modern,
     is_save_button,
     log_attach_event,
     log_confirmation_event,
     points_with_provenance,
+    set_dsh_compat,
 )
 from .controller import (
     _DEAD_SESSION_HRESULTS,
@@ -4842,6 +4845,20 @@ def main():
                              "operation categories in every session "
                              f"(choices: {', '.join(SETTABLE_POINTS)}). "
                              "Sessions can add points but never remove these")
+    parser.add_argument("--dsh-compat", action="store_true",
+                        help="Two-round, tool-argument confirmation for "
+                             "clients that cannot take part in an "
+                             "elicitation exchange: the save gate and "
+                             "confirmation points still ask, but the "
+                             "question comes back as ordinary tool content "
+                             "and the assistant relays it to the user. The "
+                             "answer then travels in the tool arguments "
+                             "(_input_responses, sealed _request_state). "
+                             "Sealed state, one-shot consumption, the "
+                             "changed-screen check and the fast-yes refusal "
+                             "stay in force. The user is asked through the "
+                             "assistant, weaker than a dialog. Also enabled "
+                             f"by ${DSH_COMPAT_ENV}=1")
     parser.add_argument("--client-approves", nargs="+", metavar="POINT",
                         choices=list(LAUNCH_APPROVABLE_POINTS), default=[],
                         help="For a reviewed script that starts the server "
@@ -4893,6 +4910,11 @@ def main():
                      "--transport http")
     if args.client_approves and args.code_mode:
         parser.error("--client-approves cannot be used with --code-mode")
+
+    # DSH compat: the launch option or the environment switch turns the
+    # two-round tool-argument confirmation on. Off unless asked for.
+    set_dsh_compat(args.dsh_compat
+                   or dsh_compat_from_env(dict(os.environ)))
 
     if args.debug:
         logging.basicConfig(level=logging.DEBUG)
