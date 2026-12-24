@@ -510,7 +510,8 @@ sap_set_batch_fields({{"<cell_id row 0>": "...", "<cell_id row 1>": "..."}}, val
 failed, Enter is not pressed. Offer `sap_preview` before saving a larger batch.
 
 ## Step 5 — Save
-- `F11` / Save asks the user for confirmation first.
+- `F11` / Save asks the user for confirmation first, unless a rule for the SAP \
+system says otherwise (`rules.save` in `sap_get_session_info`).
 - A **"Prompt for Customizing request"** popup usually follows. SAP pre-fills the \
 user's last request, which may belong to a different project. The save response shows \
 it as `popup.prefilled_inputs` with a notice. Tell the user which request is pre-filled \

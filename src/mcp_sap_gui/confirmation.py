@@ -4,7 +4,8 @@ A *confirmation point* is a named category of write operations that requires a
 blocking ``ctx.elicit`` round-trip to the user before the server executes it.
 Points are resolved per MCP session (``sap_set_confirmation_points``) on top of
 an immutable server floor (``--confirm``).  ``save`` is always on and can never
-be removed.
+be removed; only the user's own ``systems.json`` can name a SAP system where a
+save is sent without its question (server ``_needs_no_question``).
 
 ``ConfirmationMiddleware`` is the single chokepoint.  It is registered AFTER
 ``AuditMiddleware`` so that a blocked call still produces an audit line
@@ -91,6 +92,13 @@ APPROVED_BY_LAUNCH = "launch"
 #: The approvers a yes may name. A gate goes on only for one of them: any
 #: other value, an empty ``approved_by`` included, is refused (fail closed).
 APPROVERS = (APPROVED_BY_USER, APPROVED_BY_LAUNCH)
+
+
+#: In the result of a save that was sent without a question, because the
+#: user's systems.json says "save": "allow" for that system. Nobody approved
+#: it, so it carries this and never a ``confirmed_by_*`` marker.
+NOT_ASKED_KEY = "save_question"
+NOT_ASKED = "not_asked"
 
 
 def confirmed_key(approved_by: str) -> str:
@@ -409,7 +417,8 @@ def script_note(tool: str, outer: str) -> str:
 def log_confirmation_event(point: str, tool: str, outcome: str,
                            elapsed_ms: float | None = None,
                            client_answer: str | None = None,
-                           approved_by: str | None = None) -> None:
+                           approved_by: str | None = None,
+                           details: dict[str, Any] | None = None) -> None:
     """Emit a confirmation outcome to the audit log.
 
     AuditMiddleware records only whether the call failed, not which point
@@ -418,7 +427,9 @@ def log_confirmation_event(point: str, tool: str, outcome: str,
     came back faster than a person can answer (``NO_DIALOG_MS``), and
     ``client_answer`` what the client said when that answer was overruled.
     ``approved_by`` says who approved an accepted question: ``user`` (a
-    person) or ``launch`` (``--client-approves``).
+    person) or ``launch`` (``--client-approves``); for a save that was sent
+    without a question (``allowed_by_rule``) it is the file whose rule says
+    so. ``details`` are further keys of the line.
     """
     line: dict[str, Any] = {
         "event": "confirmation",
@@ -435,6 +446,7 @@ def log_confirmation_event(point: str, tool: str, outcome: str,
         line["client_answer"] = client_answer
     if approved_by is not None:
         line["approved_by"] = approved_by
+    line.update(details or {})
     audit_logger.info(json.dumps(line, default=str))
 
 
@@ -835,7 +847,8 @@ def _mark_confirmed(result: ToolResult,
     A result the tool body already marked ``confirmed_by_launch`` (its save
     was the launcher's) gets no ``confirmed_by_user``, although a person
     approved the confirmation point of the same call: a save the launch
-    option approved never reads as a person's.
+    option approved never reads as a person's. Nor does a save that was sent
+    without a question (``NOT_ASKED_KEY``): the yes was given to the point.
     """
     data = result.structured_content
     if (
@@ -847,6 +860,8 @@ def _mark_confirmed(result: ToolResult,
         return result
     key = confirmed_key(approved_by)
     if key == "confirmed_by_user" and data.get("confirmed_by_launch"):
+        return result
+    if data.get(NOT_ASKED_KEY) == NOT_ASKED:
         return result
     marked = {**data, key: True}
     return ToolResult(content=marked, structured_content=marked, meta=result.meta)

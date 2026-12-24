@@ -123,15 +123,12 @@ class TestEntry:
         assert read({"default": {"attach": value}}).default.attach == value
 
     def test_save_values_from_strict_to_loose(self):
-        assert SAVE_VALUES == ("deny", "ask-user", "ask")
-        for value in SAVE_VALUES:
+        assert SAVE_VALUES == ("deny", "ask-user", "ask", "allow")
+        for value in ("deny", "ask-user", "ask"):
             assert read({"default": {"save": value}}).default.save == value
-
-    def test_save_allow_is_not_a_value_yet(self):
-        message = refused({"systems": {"DEV/100": {"save": "allow"}}})
-
-        assert '"save" is "allow"' in message
-        assert "deny, ask-user, ask" in message
+        for value in SAVE_VALUES:
+            rules = read({"systems": {"DEV/100": {"save": value}}})
+            assert rules.rule_for("DEV", "100").save == value
 
     @pytest.mark.parametrize("key,value", [
         ("attach", "Deny"), ("attach", "ask"), ("attach", True), ("attach", None),
