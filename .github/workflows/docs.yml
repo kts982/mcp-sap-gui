@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - next
     paths:
       - "*.md"
       - "docs/**"
