@@ -55,9 +55,9 @@ More ideas of what to ask: [What it can do](OVERVIEW.md).
 
 ## When the assistant wants to change something
 
-A save with F11 or the Save button asks you first: the server puts a question in front of you (*"Yes, save"*), and nothing is saved until you answer yes. You can make the assistant ask before other kinds of changes too, for example before every field it fills: say *"ask me before every field write"*. How the questions look and what each answer does: [Confirmations](CONFIRMATIONS.md).
+A save with F11 or the Save button asks you first: the server puts a question in front of you (*"Yes, save"*), and nothing is saved until you answer yes, unless you set another rule for the system. You can make the assistant ask before other kinds of changes too, for example before every field it fills: say *"ask me before every field write"*. How the questions look and what each answer does: [Confirmations](CONFIRMATIONS.md).
 
-You can also set rules for single SAP systems. On a system where a rule refuses saves, the save is refused instead of asked about, and the assistant leaves it to you: [Rules per SAP system](SYSTEM_RULES.md).
+You can also set rules for single SAP systems. On a system where a rule refuses saves, the save is refused instead of asked about, and the assistant leaves it to you. For a test system you can also say that a save needs no question: [Rules per SAP system](SYSTEM_RULES.md).
 
 ## Updating to a new release
 

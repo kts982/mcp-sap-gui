@@ -53,7 +53,7 @@ It is an example, not a default: without a file, a save is asked about on every 
    |---|---|---|
    | [`attach`](#attach) | `"allow"`, `"deny"` | The assistant may work there |
    | [`transactions`](#transactions) | A preset name, or the object a policy file holds (`preset`, `block`, `allow`) | The general policy counts: your `policy.json`, else the preset `default` |
-   | [`save`](#save) | `"ask"`, `"ask-user"`, `"deny"` | A save is asked about |
+   | [`save`](#save) | `"ask"`, `"ask-user"`, `"deny"`; with system and client also `"allow"` | A save is asked about |
 
 4. **Your file never loosens a launch option or the machine-wide rules file.** A launch option is an option or a variable in the client's server entry, such as `--policy-preset`. `transactions` in an entry stands in for your own general policy on that system, and for nothing else ([`transactions`](#transactions), [Rules for every user of a PC](#rules-for-every-user-of-a-pc)).
 5. **The rules bind this server, not the SAP system.** `save` covers what the save question covers and no more, and `attach` does not keep you out of the system. What must never happen on a system is a matter of the SAP user's authorizations.
@@ -89,6 +89,7 @@ The value is a preset name, or the object a policy file holds (`preset`, `block`
 | `"ask"` | You are asked, as on a system without a rule. A system that no entry sets `save` for is asked about too. |
 | `"ask-user"` | You are asked, and only a person's yes counts. [`--client-approves save`](CONFIRMATIONS.md#scripted-clients), the option for a script that starts the server, does not answer on that system: a yes that comes faster than a person can give one is refused there, as it is without the option. |
 | `"deny"` | A save is refused. The call gets an error, and the save question is not asked. The entries stay on the screen, and you save in SAP GUI yourself. The error tells the assistant to leave every save on that system to you. |
+| `"allow"` | A save is sent, and nobody is asked. Only in an entry with system and client: [Saves without a question](#saves-without-a-question). |
 
 What `save` does not do:
 
@@ -100,8 +101,32 @@ What `save` does not do:
 Three details:
 
 - **With the confirmation point [`all_writes`](CONFIRMATIONS.md#what-asks) on,** a save that `deny` refuses is refused before the question of the point, as a target below an open popup is: nobody is asked about a save that cannot happen. Where the server cannot read the screen at that point, it asks, and the save is refused after the answer.
-- **A session that is not logged on** saves nothing while an entry says `deny` or `ask-user`.
+- **A session that is not logged on** saves nothing while an entry says `deny`, `ask-user` or `allow`.
 - **A popup answer** is pressed only if the session still reports the system the question was asked on, with a rule or without one.
+
+### Saves without a question
+
+For a test or trial system where the assistant should save on its own, also in a client that does not show the questions:
+
+```json
+{
+  "systems": {
+    "DEV/100": { "save": "allow" }
+  }
+}
+```
+
+**Nobody sees such a save before it is sent.** What the assistant entered is saved, a mistake too. Write it only for a system where that does no harm, and never for production.
+
+- **It covers everything the save question covers,** also an answer to a popup whose question the server cannot read. On SAP GUI 8.10 that can be the standard "Save ... first?" popup, and such an answer may save, delete or discard data.
+- **Every system is named, with its client.** In `default`, or for a system without a client, `allow` stops the start.
+- **It counts for every client that uses this server on the PC,** since they all read the same file. The server logs a WARNING at start-up that names the systems.
+- **It takes away the save question and nothing else.** Read-only mode, profiles, the transaction policy, `"attach": "deny"` and the check for an open popup refuse as before. A [confirmation point](CONFIRMATIONS.md#what-asks) you switched on still asks: under `all_writes` a save asks once, for the point.
+- **Where it goes is still checked.** Right before the save the server reads the screen, or the popup, and the system again. If one of them changed, nothing is sent and the result says `action: changed`.
+- **It counts as `ask` over HTTP and with `--code-mode`.** The start goes on, a WARNING says so, and a save is asked about.
+- **The result says that nobody was asked:** `save_question: "not_asked"`, never `confirmed_by_user`. With `--audit-log`, each such save has a line with the outcome `allowed_by_rule`, the system, the transaction and the screen ([In the audit log](CONFIRMATIONS.md#in-the-audit-log)). Switch the log on: without it no file records these saves.
+- **An administrator can rule it out.** The stricter of the two files counts, so `"default": {"save": "ask"}` in the machine-wide file keeps the question on every system of the PC.
+- **Version 0.7.0 does not know the value** and does not start with it. Update the server in every client of the PC before you write it.
 
 ## `attach`
 
@@ -136,7 +161,7 @@ What `attach` does not do:
 - System ID and client are not unique: an entry for `DEV/100` matches every system that reports DEV and 100.
 - **A session that is not logged on** has no client to look a rule up by: a logon screen reports a client of its own (000 on SAP GUI 8.10), not the one you log on to. So:
   - while the file sets `transactions`, such a session starts nothing and takes no code in its command field;
-  - while an entry says `"save": "deny"` or `"ask-user"`, it saves nothing;
+  - while an entry says `"save": "deny"`, `"ask-user"` or `"allow"`, it saves nothing;
   - for `attach` it is judged by the entry of its system and by `default`, not by an entry for one client.
 
 ## The file
@@ -219,7 +244,9 @@ To take the file out of force, delete the registry value. Do not clear it: an em
   - An entry that sets `transactions` blocks the session commands (`/nex`, `/nend`, `/i`) too, `open` included, until its `allow` list names them.
   - `open`, and an `allow` entry made of wildcards only, need no entry with system and client here, because nothing in this file can loosen.
 - **`save`.** The stricter of this file's value and the user's counts: `deny`, then `ask-user`, then `ask`.
-- **`--client-approves save`** counts only where the result is `ask`. `"default": {"save": "ask-user"}` in this file switches the option off on that PC: no program answers a save there.
+  - `"allow"` in this file says that the file sets no limit there. It needs no client, and on its own it never sends a save without a question: that takes an `"allow"` in the user's own file.
+  - It makes an exception to the file's own `default`: with `"default": {"save": "deny"}` and `"DEV/100": {"save": "allow"}`, what counts on DEV/100 is the user's own file, or a question.
+- **`--client-approves save`** answers only where the result is `ask`. `"default": {"save": "ask-user"}` in this file switches the option off on that PC: no program answers a save there.
 - **`attach`.** `"deny"` counts as in `systems.json`, and an `"allow"` in the user's own file does not undo it.
 
 ### What stops the server
@@ -303,7 +330,7 @@ In a session the assistant gets the same answer. Where a rules file sets `transa
 ```
 
 - `transactions` lists the layers in the order they are asked; a transaction starts when every one permits it. `set_by` is `machine-wide file`, `launch options`, `systems.json`, `policy.json` or `built-in`. The list from `--allowed-transactions` is an entry with `only`.
-- `save.rule` is `deny`, `ask-user` or `ask`. A `deny` comes with the note, so that you hear it at the start of a task and not at its last step.
+- `save.rule` is `deny`, `ask-user`, `ask` or `allow`. A `deny` comes with the note, so that you hear it at the start of a task and not at its last step. An `allow` comes with a note too: nobody is asked, so the assistant is to save only what you asked for.
 - It names the file, never where the file is, as the refusals do.
 - A session that is not logged on has no client yet: `rules` then says that no rule can be looked up and what is refused meanwhile.
 - Without such a file the results carry no `rules`, and the system is not read for it.

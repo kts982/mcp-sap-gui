@@ -4,7 +4,7 @@ Some actions wait for your answer before they reach SAP. The server asks the que
 
 ## What asks
 
-**A save asks.** This cannot be switched off. It covers the standard ways to save:
+**A save asks**, unless your own rules file names the SAP system as one where it need not (below). No option, no tool and no confirmation point switches the question off. It covers the standard ways to save:
 
 - `F11` / the Save key, and the Save button in the toolbar (`wnd[0]/tbar[0]/btn[11]`);
 - on a popup: a Save button, Yes or OK on a popup about saving, and any answer except Cancel to a popup whose question the server cannot read (SAP shows some questions in a browser control that scripting cannot read: the question then tells you to check the SAP window).
@@ -13,6 +13,8 @@ Other ways to save do not ask: a save through a menu, a Save button in an ALV or
 
 For single SAP systems you can make this stricter with `save` in [`systems.json`](SYSTEM_RULES.md#save): `deny` refuses these saves on a system (the save question is not asked, the assistant gets an error and tells you, and you save in SAP GUI yourself), `ask-user` takes only a person's yes there. An administrator's [rules file for the whole PC](SYSTEM_RULES.md#rules-for-every-user-of-a-pc) can say the same, and then the stricter of the two counts.
 
+The same key can take the question away for a test system: `allow`, in an entry of your own file with system and client, sends a save there without asking anyone ([Saves without a question](SYSTEM_RULES.md#saves-without-a-question)).
+
 **Confirmation points** add more. Switch them on in the chat (*"ask me before every field write"*), or for every chat with the `--confirm` option:
 
 | Point | What asks |
@@ -20,7 +22,7 @@ For single SAP systems you can make this stricter with `save` in [`systems.json`
 | `transactions` | Starting a transaction (`sap_execute_transaction`) |
 | `batch_fields` | Filling several fields at once (`sap_set_batch_fields`) |
 | `field_writes` | Each single write: a field, a table cell, a text editor, a checkbox, a radio button, a dropdown |
-| `all_writes` | Every tool that can change something, including ones that only select, scroll or navigate. Strict and noisy; a save then asks twice, once for the point and once for the save |
+| `all_writes` | Every tool that can change something, including ones that only select, scroll or navigate. Strict and noisy; a save then asks twice, once for the point and once for the save (once where a rule sends saves without the save question) |
 | `attach` | Attaching to an SAP session: you pick the session from a list of every open one (system, session number, client, user, transaction, window title), unless the assistant names a system with exactly one open session |
 
 You are not asked about a call the server would refuse anyway: in read-only mode, a transaction the policy blocks, an action on a window below an open popup ([A popup is open](TROUBLESHOOTING.md#a-popup-is-open)), a key the popup on top would take unseen, or a save on a system whose rule says `"save": "deny"`. The assistant gets the refusal at once, the same one it gets without a confirmation point.
@@ -58,6 +60,7 @@ The question has to reach you. Some clients never show it: the Code tab of the C
 
 - **Press Save yourself.** Nothing is lost: what the assistant entered is still on the screen in SAP GUI. Check it there and press Save. A popup that asks whether to save is on the screen too: answer it in SAP GUI.
 - **Use a client that shows the questions** when the assistant is to save after your yes.
+- What happens at a save can be set for each SAP system, in a file of your own: [Rules per SAP system](SYSTEM_RULES.md#save).
 - A confirmation point cannot be switched off there, since switching it off asks too.
 
 You do not have to wait for the first refusal. When the assistant attaches to a SAP session, the result says whether the client declared that it can show questions (`client_declared_dialogs`), and if it did not, the assistant is told to tell you at once. A client can declare it and still show nothing, so a refusal can come all the same.
@@ -72,11 +75,11 @@ With the experimental `--code-mode` on MCP 2026-07-28, a tool that a script call
 
 ## See it before it happens
 
-Ask the assistant to *"show me the values first"*: `sap_preview` shows the current screen, the session and the values about to be written, without writing anything. Most clients get a written summary and a screenshot; VS Code shows a card. A preview is no approval: the save still asks.
+Ask the assistant to *"show me the values first"*: `sap_preview` shows the current screen, the session and the values about to be written, without writing anything. Most clients get a written summary and a screenshot; VS Code shows a card. A preview is no approval: the save question comes all the same.
 
 ## In the audit log
 
-With `--audit-log`, every question and answer gets a `confirmation` line. The other audit lines: [Security guide](SECURITY_GUIDE.md#audit-log).
+With `--audit-log`, every question and answer gets a `confirmation` line, and so does every save that a rule refuses or sends without a question. The other audit lines: [Security guide](SECURITY_GUIDE.md#audit-log).
 
 | Field | Content |
 |---|---|
@@ -87,7 +90,9 @@ With `--audit-log`, every question and answer gets a `confirmation` line. The ot
 | `elapsed_ms` | How long the answer took |
 | `no_dialog` | `true` for an answer that came faster than a person can give one |
 | `client_answer` | `"accept"` for a yes that was refused |
-| `approved_by` | For an accepted answer, who approved it: `"user"` for a person, `"launch"` under `--client-approves` ([Scripted clients](#scripted-clients)) |
+| `approved_by` | For an accepted answer, who approved it: `"user"` for a person, `"launch"` under `--client-approves` ([Scripted clients](#scripted-clients)). For a save that was sent without a question, the file whose rule says so: `"systems.json"` |
+| `system`, `transaction`, `program`, `screen_number` | Only for `allowed_by_rule`: where the save went |
+| `unread_question` | Only for `allowed_by_rule`: `true` for an answer to a popup whose question the server cannot read |
 
 | `outcome` | Meaning |
 |---|---|
@@ -102,6 +107,7 @@ With `--audit-log`, every question and answer gets a `confirmation` line. The ot
 | `script_call` | A script in `--code-mode` called the tool on MCP 2026-07-28, where a script cannot be asked. The call was refused |
 | `no_approver` | A yes that named neither a person nor the launch option as its approver. Nothing was executed. It is a safeguard and is not expected to occur |
 | `denied_by_rule` | For a save under a rule of `systems.json`: the system's entry says `deny`, and the save question was not asked |
+| `allowed_by_rule` | For a save under a rule of `systems.json`: the system's entry says `allow`, and nobody was asked. The line is written before the save is sent; where it was not sent after all, a `changed` line follows |
 | `not_a_person` | For a save under a rule of `systems.json`: a second check behind `ask-user` that no path leads to today. Under `ask-user` a yes that came too fast is refused as on any system, and reads `declined` with `client_answer: "accept"` and `no_dialog: true` |
 
 ## Scripted clients
@@ -112,6 +118,7 @@ This section is for programs, not for chat clients. A script answers the save qu
 - Every yes to a save counts as the launcher's, a slow one too: with the option on, the server cannot tell a person's yes from the program's. The result carries `confirmed_by_launch: true` instead of `confirmed_by_user: true`, and the audit line `approved_by: "launch"`. It never carries both: when a person approved a confirmation point of the same call, the save is still marked as the launcher's only.
 - Only `save` can be named. Confirmation points, the session picker of `attach` and the question that turns a point off still need a person.
 - Not on a system whose entry in [`systems.json`](SYSTEM_RULES.md#save) says `"save": "ask-user"` or `"deny"`: there a yes given at once is refused as no person's, or the save is refused outright. The same where an administrator's [rules file for the whole PC](SYSTEM_RULES.md#rules-for-every-user-of-a-pc) says so: `"default": {"save": "ask-user"}` there switches the option off on that PC. The server logs a WARNING at start-up when the option meets such a file.
+- On a system whose entry says `"save": "allow"`, nothing is asked, so the option has nothing to answer: the result carries `save_question: "not_asked"` instead of `confirmed_by_launch`.
 - `save` means every save question ([What asks](#what-asks)), so the option also approves the answer to a popup whose question the server cannot read. That can be the standard "Save ... first?" popup (seen on SAP GUI 8.10), and such an answer may save, delete or discard data: the script has to know which popup it answers.
 - Over stdio only: the server refuses to start with `--transport http` or with `--code-mode`. It logs a WARNING at start-up that names the option and its points, and the `settings` line of the audit log lists them under `client_approves`.
 - The option is set on the command line only; no tool can set or clear it.

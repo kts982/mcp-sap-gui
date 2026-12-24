@@ -1,6 +1,6 @@
 # Clients
 
-The server works with any MCP client that can start a local `stdio` server. What differs between clients is whether they show the server's **confirmation questions**: a save, and every action at a confirmation point you switched on, waits for your answer in the client ([Confirmations](CONFIRMATIONS.md)).
+The server works with any MCP client that can start a local `stdio` server. What differs between clients is whether they show the server's **confirmation questions**: a save, and every action at a confirmation point you switched on, waits for your answer in the client ([Confirmations](CONFIRMATIONS.md)). A [rule per SAP system](SYSTEM_RULES.md#save) can change what happens at a save.
 
 ## Which clients show the confirmation questions
 
@@ -13,7 +13,7 @@ The server works with any MCP client that can start a local `stdio` server. What
 | Claude desktop app, Code tab | 6.28899.6 (bundled Claude Code 2.1.330) | 2026-12-01 | 2026-07-28 | Not shown: the app declines at once, without showing anything |
 | Claude desktop app, Chat (includes Cowork) | 6.28899.6 | 2026-12-01 | 2025-11-25 | Not supported |
 
-In a client that does not show them, the assistant can still work: it starts transactions, reads screens and fills them. A save, a popup answer that may save and any call at a confirmation point are refused, and the refusal says why and what you can do: what the assistant entered stays on the screen, and you can press Save in SAP GUI yourself. Nothing is ever done without an answer. When the client declared no support for the questions, the assistant learns it as soon as it attaches to a SAP session, and is told to tell you.
+In a client that does not show them, the assistant can still work: it starts transactions, reads screens and fills them. A save, a popup answer that may save and any call at a confirmation point are refused, and the refusal says why and what you can do: what the assistant entered stays on the screen, and you can press Save in SAP GUI yourself. Nothing that needs an answer is done without one. When the client declared no support for the questions, the assistant learns it as soon as it attaches to a SAP session, and is told to tell you.
 
 To limit the assistant further, there are two ways:
 
@@ -103,7 +103,7 @@ For one project only, put the same section in `.codex/config.toml` in that folde
 
 ## Claude desktop app
 
-Neither tab of the app shows the confirmation questions (see the table above). The assistant can start transactions, read screens and fill them there; a save is refused, and you press Save in SAP GUI yourself. Add `--read-only` when it is to change nothing and read only the screens you open ([above](#which-clients-show-the-confirmation-questions)).
+Neither tab of the app shows the confirmation questions (see the table above). The assistant can start transactions, read screens and fill them there; a save is refused, and you press Save in SAP GUI yourself, unless you wrote a [rule for a test system](SYSTEM_RULES.md#saves-without-a-question). Add `--read-only` when it is to change nothing and read only the screens you open ([above](#which-clients-show-the-confirmation-questions)).
 
 - **Chat** (includes Cowork) reads `%APPDATA%\Claude\claude_desktop_config.json`:
 
