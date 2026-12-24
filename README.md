@@ -78,7 +78,7 @@ The **Claude Code CLI**, the **GitHub Copilot CLI**, **VS Code with GitHub Copil
 
 ## What's new
 
-**0.7.0** brings rules per SAP system. One file says where the assistant may work, which transactions it may start there, and whether a save is asked about or refused: a trial system open, saves refused on another, production not at all. An administrator can set such rules for every user of a PC, and `--show-policy` prints what a start would run with. The assistant no longer acts on a window below an open popup, and the checks of element IDs and of the command field are stricter. What to check when you update, and every change: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
+**0.7.1** lets you name a test system where a save is sent without a question: `"save": "allow"` in your `systems.json`. Such a system can then be used from a client that does not show the questions, such as the Claude desktop app. On every other system a save asks as before. The rules per SAP system came with 0.7.0: where the assistant may work, which transactions it may start there, and what happens at a save. What to check when you update, and every change: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
 
 ## Contributing
 

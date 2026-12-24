@@ -2,7 +2,7 @@
 
 Every release and what changed for someone running the server. The [GitHub release pages](https://github.com/kts982/mcp-sap-gui/releases) also list the merged pull requests and their authors.
 
-## Unreleased
+## 0.7.1 — 2026-12-24
 
 A save asks, unless you named the SAP system as one where it need not: `systems.json` takes `"save": "allow"` in an entry with system and client. Without such an entry nothing changes.
 
