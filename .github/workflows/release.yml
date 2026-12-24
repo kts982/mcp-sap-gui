@@ -128,7 +128,7 @@ jobs:
 
       # body_path comes first, then GitHub's generated list of merged PRs.
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           body_path: notes/release-notes.md
           generate_release_notes: true
