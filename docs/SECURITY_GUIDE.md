@@ -11,15 +11,15 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 - **As whom.** Every action runs as that user, under that user's authorizations, and shows as that user's activity in SAP's logs.
 - **Limits on the SAP side.** Scripting can be limited to named users (`S_SCR`) or to read-only: [Preparing SAP](SAP_SETUP.md#where-scripting-is-restricted).
 - **Limits on the server side.** The transaction policy and the rules per SAP system, read-only mode and the confirmation questions add control, and the audit log adds a record of what the assistant did.
-- **Rules for a whole PC.** An administrator can name a rules file for every user of a PC that nothing in the users' own files or launch options can loosen. It binds the server as installed, not what a user can do in SAP by other means: [Rules for every user of a PC](SYSTEM_RULES.md#rules-for-every-user-of-a-pc).
+- **Rules for a whole PC.** An administrator can name a rules file for every user of a PC that nothing in the users' own files or launch options can loosen. With `"default": {"save": "ask"}` in it, no user can take the save question away. It binds the server as installed, not what a user can do in SAP by other means: [Rules for every user of a PC](SYSTEM_RULES.md#rules-for-every-user-of-a-pc).
 
 ## Safeguards at a glance
 
 | Safeguard | What it does | Set with |
 |---|---|---|
 | [Transaction policy](#transaction-policy) | Which transactions the assistant may start | `--policy-preset`, `--policy-file` |
-| [Rules per SAP system](SYSTEM_RULES.md) | For single SAP systems: whether the assistant may work there, which transactions it may start there, and whether a save is asked about, takes only a person's yes or is refused | `systems.json`; for every user of a PC, a [rules file that an administrator names](SYSTEM_RULES.md#rules-for-every-user-of-a-pc) |
-| [Confirmations](CONFIRMATIONS.md) | Saves always wait for your yes, unless a script started the server with `--client-approves save` ([Scripted clients](CONFIRMATIONS.md#scripted-clients)); confirmation points add more. What counts as a save and what does not: [What asks](CONFIRMATIONS.md#what-asks) | `--confirm`, or in the chat |
+| [Rules per SAP system](SYSTEM_RULES.md) | For single SAP systems: whether the assistant may work there, which transactions it may start there, and whether a save is asked about, takes only a person's yes, is refused or is sent without a question | `systems.json`; for every user of a PC, a [rules file that an administrator names](SYSTEM_RULES.md#rules-for-every-user-of-a-pc) |
+| [Confirmations](CONFIRMATIONS.md) | Saves wait for your yes, with two exceptions: a system that your own rules file names as one where nobody is asked ([Saves without a question](SYSTEM_RULES.md#saves-without-a-question)), and a script that started the server with `--client-approves save` ([Scripted clients](CONFIRMATIONS.md#scripted-clients)). Confirmation points add more. What counts as a save and what does not: [What asks](CONFIRMATIONS.md#what-asks) | `--confirm`, or in the chat |
 | [Read-only mode](CONFIGURATION.md#options) | Refuses every tool that can change something | `--read-only` |
 | [Profiles](CONFIGURATION.md#profiles) | Which tools the assistant sees at all | `--profile` |
 | [Audit log](#audit-log) | Every call, question and answer as JSON lines | `--audit-log` |
@@ -125,7 +125,7 @@ It is a guardrail against an assistant's mistakes, not a security boundary: a bl
 | `settings` | At startup, as the first line | `ts` (the start time; the `policy` and `object_tree` lines of the same start carry the same value), `version` (the server's), and the options as they apply to this run: `read_only`, `profile`, `confirm`, `client_approves`, `code_mode`, `strict_errors`, `detach_on_exit`, `transport`; with `--transport http` also `host`, `port`, `allowed_hosts`, `allowed_origins`. A setting that is off is written as `false` or `[]`, and a value an environment variable set counts (`strict_errors`) |
 | `policy` | At startup | `ts`, `preset`, `source`, `block`, `allow`, and the fields listed below the table |
 | `tool_call` | Every tool call | `ts`, `tool`, `args`, `status` (`ok`, `error`, or `input_required` when the call asks you a question on MCP 2026-07-28), `duration_ms`, `error` and `error_msg` on a failure, `sap` (the system, client and user the chat is attached to; read again for a call that is checked by the rules of its system), `protocol` (the MCP protocol version), `mcp_client` (the client's name and version as it reports them) |
-| `confirmation` | Every question and answer | `ts`, `point`, `tool`, `outcome`, `elapsed_ms`, `no_dialog`, `client_answer`, `approved_by`: see [Confirmations](CONFIRMATIONS.md#in-the-audit-log) |
+| `confirmation` | Every question and answer, and every save that a rule refuses or sends without a question | `ts`, `point`, `tool`, `outcome`, `elapsed_ms`, `no_dialog`, `client_answer`, `approved_by`, and for a save without a question where it went: see [Confirmations](CONFIRMATIONS.md#in-the-audit-log) |
 | `attach` | `sap_connect_existing` attached the chat to an SAP session. A session that `sap_connect` opened has no line of its own: the `tool_call` line of that call carries `sap` | `ts`, `system`, `client`, `user`, `session`, `chosen_by` (`named`, `dialog` or `index`) |
 | `object_tree` | At startup, when one-call reads are switched off somewhere or a trace file is set | `ts`, the switched-off call sites and the trace file |
 
@@ -138,5 +138,6 @@ More fields of the `policy` line:
   - `rules`: the entries as they were read, each with the preset and the `block` and `allow` lists of its `transactions`, with its `save` and with its `attach`;
   - `transactions_set_in`: the entries that set `transactions`;
   - `save_set_in` and `attach_set_in`: the entries that set `save` and `attach`, each with its value.
+- `save_without_question`: when an entry of `systems.json` says `"save": "allow"`. The systems where a save is sent without a question in this run; `[]` when the entries do not count (over HTTP, with `--code-mode`, in read-only mode, or under stricter machine-wide rules).
 - `policy_from_launch`: also when `systems.json` exists. A launch option named the policy, so it counts on every system.
 - `machine_systems_file`: when the registry names a machine-wide rules file. It has the same six fields.

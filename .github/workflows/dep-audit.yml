@@ -8,6 +8,7 @@ on:
     branches:
       - main
       - master
+      - next
     paths:
       - "pyproject.toml"
       - "uv.lock"

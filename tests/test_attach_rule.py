@@ -1023,7 +1023,7 @@ class TestSapConnect:
             return {}
 
         monkeypatch.setattr(server, "_rules_notice", no_rules)
-        monkeypatch.setattr(server, "_dialog_notice", lambda ctx: {})
+        monkeypatch.setattr(server, "_dialog_notice", lambda ctx, rules: {})
         _run(server.sap_connect("DEV", SimpleNamespace()))
 
         assert "check" not in seen

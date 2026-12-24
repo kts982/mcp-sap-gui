@@ -50,6 +50,8 @@ from .confirmation import (
     CANNOT_ASK,
     LAUNCH_APPROVABLE_POINTS,
     NO_DIALOG_DOCS,
+    NOT_ASKED,
+    NOT_ASKED_KEY,
     REMEDY_ATTACH,
     REMEDY_POPUP,
     REMEDY_RELAX,
@@ -141,7 +143,7 @@ _DEFAULT_BLOCKED_TRANSACTIONS = list(PRESETS[DEFAULT_PRESET]["block"])
 
 # What a rule per system says about a save, from strict to loose:
 # refused; asked, and only a person's yes counts; asked as without rules.
-SAVE_DENY, SAVE_ASK_USER, SAVE_ASK = SAVE_VALUES
+SAVE_DENY, SAVE_ASK_USER, SAVE_ASK, SAVE_ALLOW = SAVE_VALUES
 ATTACH_ALLOW, ATTACH_DENY = ATTACH_VALUES
 
 # A code starts with a letter, a digit or '_' (a namespace puts /NAME/ in
@@ -266,9 +268,14 @@ def _denies_attach(rules: Optional[SystemsFile]) -> bool:
 
 def _sets_save(rules: Optional[SystemsFile]) -> bool:
     """True when some entry of the rules file sets "save" to something
-    other than "ask", which is what a save is without rules."""
-    return rules is not None and any(
-        rule.save not in (None, SAVE_ASK)
+    other than "ask", which is what a save is without rules. In the
+    machine-wide file "allow" does not count either: it says that this file
+    sets no limit there, and a file of it alone changes nothing."""
+    if rules is None:
+        return False
+    nothing = (None, SAVE_ASK, *((SAVE_ALLOW,) if rules.kind == MACHINE else ()))
+    return any(
+        rule.save not in nothing
         for rule in (rules.default, *rules.systems.values())
     )
 
@@ -318,6 +325,12 @@ class ServerConfig:
     # program's (a reviewed script), not a person's. Command line only: no
     # tool sets or clears it.
     client_approves: List[str] = field(default_factory=list)
+    # True when "save": "allow" of the user's systems.json counts in this
+    # run: over stdio and without --code-mode (main). Else it counts as
+    # "ask". Over HTTP the caller need not be the user whose file it is, and
+    # in code mode one approved script could hold any number of saves. Off
+    # unless the start says otherwise.
+    save_allow_counts: bool = False
     # --detach-on-exit: server shutdown never closes a session, not even one
     # this server opened with sap_connect.
     detach_on_exit: bool = False
@@ -471,7 +484,7 @@ SAP session opened (a hotspot showing a document, or the user): you stay in \
 the old one; tell the user, do not attach unasked. It shows seconds after the action: if an action \
 seems to do nothing, call `sap_get_screen_info` before repeating it.
 - **Confirmations.** F11 / Save asks the user first, unless a rule per SAP \
-system refuses it; \
+system says otherwise; \
 `sap_set_confirmation_points` can add `transactions`, `batch_fields`, \
 `field_writes`, `all_writes` and `attach`. A "declined" error means the user \
 said no: do not retry the call or reach its result another way. Tell the user \
@@ -1390,6 +1403,9 @@ class _SaveRule:
     entry: str = ""
     # Whose file that entry is in: the user's or the machine-wide one.
     layer: str = ""
+    # True when the entry says "allow" and this run counts it as "ask"
+    # (ServerConfig.save_allow_counts). Only used to say so.
+    allow_set_aside: bool = False
 
 
 def _save_rule(system) -> _SaveRule:
@@ -1399,6 +1415,10 @@ def _save_rule(system) -> _SaveRule:
     rule that depends on the system and no system there is nothing to look
     the rule up by. That is a refusal, never "no entry matches": the entry
     that does match may be the one that says deny.
+
+    "allow" comes from the user's own file only. In the machine-wide file it
+    says that this file sets no limit there, so it is left out before the two
+    are compared: it must never be what lets a save go without a question.
     """
     if not config.save_by_system:
         return _SaveRule()
@@ -1427,11 +1447,42 @@ def _save_rule(system) -> _SaveRule:
         ) from None
     # The stricter of the two counts. SAVE_VALUES runs from strict to
     # loose, and min() keeps the first of two that are equally strict.
-    said = [(layer, rule) for layer, rule in rules if rule.save is not None]
+    said = []
+    for layer, rule in rules:
+        mode, set_aside = rule.save, False
+        if mode is None or (mode == SAVE_ALLOW and layer == MACHINE):
+            continue
+        if mode == SAVE_ALLOW and not config.save_allow_counts:
+            mode, set_aside = SAVE_ASK, True
+        said.append(_SaveRule(mode, rule.system, rule.set_in["save"], layer,
+                              set_aside))
     if not said:
         return _SaveRule(system=rules[0][1].system)
-    layer, rule = min(said, key=lambda one: SAVE_VALUES.index(one[1].save))
-    return _SaveRule(rule.save, rule.system, rule.set_in["save"], layer)
+    return min(said, key=lambda one: SAVE_VALUES.index(one.mode))
+
+
+def _needs_no_question(rule: _SaveRule) -> bool:
+    """True where a save is sent without a question: "save": "allow" in an
+    entry of the user's own file, and in no other case. The one place that
+    decides it for F11, the Save button and a popup answer."""
+    return rule.mode == SAVE_ALLOW and rule.layer == USER
+
+
+def _log_save_without_question(rule: _SaveRule, tool: str, target,
+                               *, unread_question: bool = False) -> None:
+    """The audit line of a save nobody is asked about, written before it is
+    sent. ``approved_by`` names the file: no person approved it, and it does
+    not read as if one had. *target* (``save_target``) says where it goes;
+    the title of the screen is left out, it can hold names."""
+    details = {"system": rule.system}
+    if isinstance(target, dict):
+        details.update({key: target[key]
+                        for key in ("transaction", "program", "screen_number")
+                        if target.get(key)})
+    if unread_question:
+        details["unread_question"] = True
+    log_confirmation_event(SAVE_POINT, tool, "allowed_by_rule",
+                           approved_by=USER_FILE_NAME, details=details)
 
 
 def _set_by(rule: _SaveRule) -> str:
@@ -2252,8 +2303,12 @@ def _no_approver(subject: dict, tool: str, *, popup: bool = False) -> dict:
     }
 
 
-def _save_target_changed(subject: dict, asked: object, now: object) -> dict:
-    """The refusal when the screen changed between the approval and the save."""
+def _save_target_changed(subject: dict, asked: object, now: object,
+                         *, without_question: bool = False) -> dict:
+    """The refusal when the screen changed between the approval and the save,
+    or, *without_question*, between the check and the save."""
+    since = ("while it was being checked" if without_question
+             else "after the save was approved")
     changed = ([k for k in asked if asked.get(k) != now.get(k)]
                if isinstance(asked, dict) and isinstance(now, dict) else [])
     where = _where(now)
@@ -2262,9 +2317,9 @@ def _save_target_changed(subject: dict, asked: object, now: object) -> dict:
         "action": "changed",
         **subject,
         "changed": changed,
-        "reason": "The SAP screen changed after the save was approved",
+        "reason": f"The SAP screen changed {since}",
         "error": (
-            "Save not sent: the SAP screen changed after the save was approved"
+            f"Save not sent: the SAP screen changed {since}"
             + (f" (now {where})" if where else "")
             + ". Nothing was sent. Read the screen again and repeat the call "
             "if the save is still wanted."
@@ -2288,19 +2343,25 @@ async def _gated_save(ctx: Context, c, *, tool: str, what: str,
     that same read, so the save can only reach the system whose rule was
     applied: where it says ``deny`` the save question is not asked and
     nothing is sent, where it says ``ask-user`` only a person's yes sends it.
+    Where the user's file says ``allow`` nobody is asked: the save is logged
+    and sent, after the same second read.
     """
     target = await _com(c.save_target)
     rule = _save_rule(_system_of_target(target))
     if rule.mode == SAVE_DENY:
         raise _save_denied(rule, tool)
-    approved = await _confirm_save(ctx, what, target, tool=tool,
-                                   subject=subject, rule=rule)
-    if isinstance(approved, Ask):
-        return approved.result
-    if approved not in APPROVERS:  # only a known approver sends the save
-        return approved if isinstance(approved, dict) else _no_approver(subject, tool)
-    if rule.mode == SAVE_ASK_USER and approved != APPROVED_BY_USER:
-        return _not_a_person(rule, subject, tool)
+    not_asked = _needs_no_question(rule)
+    if not_asked:
+        _log_save_without_question(rule, tool, target)
+    else:
+        approved = await _confirm_save(ctx, what, target, tool=tool,
+                                       subject=subject, rule=rule)
+        if isinstance(approved, Ask):
+            return approved.result
+        if approved not in APPROVERS:  # only a known approver sends the save
+            return approved if isinstance(approved, dict) else _no_approver(subject, tool)
+        if rule.mode == SAVE_ASK_USER and approved != APPROVED_BY_USER:
+            return _not_a_person(rule, subject, tool)
 
     def recheck_and_send():
         now = c.save_target()
@@ -2311,8 +2372,12 @@ async def _gated_save(ctx: Context, c, *, tool: str, what: str,
     result, now = await _com(recheck_and_send)
     if result is None:
         log_confirmation_event(SAVE_POINT, tool, "changed")
-        return _save_target_changed(subject, target, now)
-    result[confirmed_key(approved)] = True
+        return _save_target_changed(subject, target, now,
+                                    without_question=not_asked)
+    if not_asked:
+        result[NOT_ASKED_KEY] = NOT_ASKED
+    else:
+        result[confirmed_key(approved)] = True
     return result
 
 
@@ -2451,7 +2516,8 @@ async def sap_connect(
         kwargs["check"] = lambda system, client: _attach_refusal(
             (system, client), opened=True)
     info = _to_dict(await _com(lambda: c.connect(**kwargs)))
-    return {**info, **_dialog_notice(ctx), **await _rules_notice(c)}
+    rules = await _rules_notice(c)
+    return {**info, **_dialog_notice(ctx, rules), **rules}
 
 
 # "DEV(2)/100 " in front of a window title: the system, session number and
@@ -2461,7 +2527,7 @@ _SYSTEM_ID_RE = re.compile(r"^[A-Z0-9]{3}$")
 _CLIENT_RE = re.compile(r"^\d{3}$")
 
 
-def _dialog_notice(ctx: Context) -> dict:
+def _dialog_notice(ctx: Context, rules: dict) -> dict:
     """For the result of an attach: what this client declared about the
     server's questions, so that the user hears at the start, not at the last
     step of a task, that a save will be refused here.
@@ -2470,12 +2536,28 @@ def _dialog_notice(ctx: Context) -> dict:
     capability and still answer without showing anything (the Claude desktop
     app's Code tab did), so ``True`` is reported as what was declared, with
     no promise; only ``False`` carries a note.
+
+    *rules* is what the same result says about the rules (``_rules_notice``):
+    where a save needs no question on the system of the session, the note
+    does not say that a save is refused there.
     """
     declared = client_declared_dialogs(ctx)
     if declared is None:
         return {}
     if declared:
         return {"client_declared_dialogs": True}
+    in_force = rules.get("rules") or {}
+    if (in_force.get("save") or {}).get("rule") == SAVE_ALLOW:
+        return {
+            "client_declared_dialogs": False,
+            "client_dialogs_note": (
+                "This client did not declare that it can show the server's "
+                "questions. A call at a confirmation point will be refused "
+                f"here. A save on {in_force.get('system')} needs no question "
+                "(rules.save); on a system where it needs one it will be "
+                f"refused as well. Tell the user now. More: {NO_DIALOG_DOCS}"
+            ),
+        }
     return {
         "client_declared_dialogs": False,
         "client_dialogs_note": (
@@ -2651,8 +2733,9 @@ async def sap_connect_existing(
         chosen = {"system": info.get("system_name"), "client": info.get("client"),
                   "user": info.get("user"), "id": session_id}
         log_attach_event(chosen, "index")
-        return {**info, "chosen_by": "index", **_dialog_notice(ctx),
-                **await _rules_notice(c)}
+        rules = await _rules_notice(c)
+        return {**info, "chosen_by": "index", **_dialog_notice(ctx, rules),
+                **rules}
 
     candidates = _attach_candidates(await _com(c.list_connections))
     chosen_by = "dialog"
@@ -2737,8 +2820,9 @@ async def sap_connect_existing(
             "call sap_connect_existing again."
         )
     log_attach_event(attached, chosen_by)
-    return {**info, "chosen_by": chosen_by, **_dialog_notice(ctx),
-            **await _rules_notice(c)}
+    rules = await _rules_notice(c)
+    return {**info, "chosen_by": chosen_by, **_dialog_notice(ctx, rules),
+            **rules}
 
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
@@ -2825,9 +2909,10 @@ async def sap_send_key(
     F11 / Save requires user confirmation via elicitation before proceeding;
     the response then has confirmed_by_user: true. A declined save
     returns status 'cancelled' with an error, as does a save whose screen
-    changed after the approval (action 'changed'): nothing was sent. Where
-    a rule for the SAP system refuses saves, F11 / Save is refused with an
-    error instead of the save question: leave the save to the user."""
+    changed after the approval (action 'changed'): nothing was sent. A rule
+    for the SAP system (rules.save in the session info) can replace the
+    question: F11 / Save is then refused with an error (leave the save to
+    the user) or sent unasked (save_question: not_asked)."""
     _check_write(ctx)
     vkey = _parse_key(key)
     c = _ctrl(ctx)
@@ -2932,8 +3017,9 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
     A popup button is checked like sap_handle_popup's press: a press that
     may save, or any answer but Cancel to a popup question the tool cannot
     read, asks the user first (confirmed_by_user: true when accepted).
-    Where a rule for the SAP system refuses saves, such a press is refused
-    with an error instead of the question: leave it to the user."""
+    A rule for the SAP system (rules.save) can replace the question: such
+    a press is then refused with an error (leave it to the user) or sent
+    unasked (save_question: not_asked)."""
     _check_write(ctx)
     c = _ctrl(ctx)
     if is_save_button(button_id):
@@ -2965,17 +3051,23 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
     rule = _save_rule(system)
     if rule.mode == SAVE_DENY:
         raise _save_denied(rule, "sap_press_button", popup=True)
-    approved = await _confirm_popup_save(ctx, plan, "sap_press_button",
-                                         rule=rule, system=system)
-    if isinstance(approved, Ask):
-        return approved.result
-    if approved not in APPROVERS:  # only a known approver presses
-        return (approved if isinstance(approved, dict)
-                else _no_approver({"button_id": button_id}, "sap_press_button",
-                                  popup=True))
-    if rule.mode == SAVE_ASK_USER and approved != APPROVED_BY_USER:
-        return _not_a_person(rule, {"button_id": button_id},
-                             "sap_press_button", popup=True)
+    not_asked = _needs_no_question(rule)
+    if not_asked:
+        _log_save_without_question(
+            rule, "sap_press_button", await _com(c.save_target),
+            unread_question=bool(plan.get("unread_question")))
+    else:
+        approved = await _confirm_popup_save(ctx, plan, "sap_press_button",
+                                             rule=rule, system=system)
+        if isinstance(approved, Ask):
+            return approved.result
+        if approved not in APPROVERS:  # only a known approver presses
+            return (approved if isinstance(approved, dict)
+                    else _no_approver({"button_id": button_id},
+                                      "sap_press_button", popup=True))
+        if rule.mode == SAVE_ASK_USER and approved != APPROVED_BY_USER:
+            return _not_a_person(rule, {"button_id": button_id},
+                                 "sap_press_button", popup=True)
 
     def recheck_and_press():
         # Another system, or another popup than the one asked about.
@@ -2986,10 +3078,13 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
 
     result, changed = await _com(recheck_and_press)
     if changed:
-        # The yes is in the audit log as accepted: say what became of it.
+        # The log says accepted (or allowed_by_rule): say what became of it.
         log_confirmation_event(SAVE_POINT, "sap_press_button", "changed")
     if "error" not in result:
-        result[confirmed_key(approved)] = True
+        if not_asked:
+            result[NOT_ASKED_KEY] = NOT_ASKED
+        else:
+            result[confirmed_key(approved)] = True
     return result
 
 
@@ -3545,9 +3640,10 @@ async def sap_handle_popup(
     sap_send_key. So does any answer but Cancel when the popup's question
     cannot be read (question_readable: false; SAP GUI's Edge browser
     control). On such a popup, confirm never falls back to Enter, and auto
-    only reads. An accepted press reports confirmed_by_user: true. Where a
-    rule for the SAP system refuses saves, such a press is refused with an
-    error instead of the question: leave it to the user.
+    only reads. An accepted press reports confirmed_by_user: true. A rule
+    for the SAP system (rules.save) can replace the question: such a press
+    is then refused with an error (leave it to the user) or sent unasked
+    (save_question: not_asked).
 
     Returns the popup contents plus classification, requested action,
     and post-action screen/popup state when something was pressed."""
@@ -3570,15 +3666,21 @@ async def sap_handle_popup(
     rule = _save_rule(system)
     if rule.mode == SAVE_DENY:
         raise _save_denied(rule, "sap_handle_popup", popup=True)
-    approved = await _confirm_popup_save(ctx, plan, rule=rule, system=system)
-    if isinstance(approved, Ask):
-        return approved.result
-    button = {"button": (plan.get("button") or {}).get("text")}
-    if approved not in APPROVERS:  # only a known approver presses
-        return (approved if isinstance(approved, dict)
-                else _no_approver(button, "sap_handle_popup", popup=True))
-    if rule.mode == SAVE_ASK_USER and approved != APPROVED_BY_USER:
-        return _not_a_person(rule, button, "sap_handle_popup", popup=True)
+    not_asked = _needs_no_question(rule)
+    if not_asked:
+        _log_save_without_question(
+            rule, "sap_handle_popup", await _com(c.save_target),
+            unread_question=bool(plan.get("unread_question")))
+    else:
+        approved = await _confirm_popup_save(ctx, plan, rule=rule, system=system)
+        if isinstance(approved, Ask):
+            return approved.result
+        button = {"button": (plan.get("button") or {}).get("text")}
+        if approved not in APPROVERS:  # only a known approver presses
+            return (approved if isinstance(approved, dict)
+                    else _no_approver(button, "sap_handle_popup", popup=True))
+        if rule.mode == SAVE_ASK_USER and approved != APPROVED_BY_USER:
+            return _not_a_person(rule, button, "sap_handle_popup", popup=True)
 
     def recheck_and_apply():
         # Another system, or another popup than the one asked about.
@@ -3592,10 +3694,13 @@ async def sap_handle_popup(
 
     result, changed = await _com(recheck_and_apply)
     if changed:
-        # The yes is in the audit log as accepted: say what became of it.
+        # The log says accepted (or allowed_by_rule): say what became of it.
         log_confirmation_event(SAVE_POINT, "sap_handle_popup", "changed")
     if result.get("action") != "error":
-        result[confirmed_key(approved)] = True
+        if not_asked:
+            result[NOT_ASKED_KEY] = NOT_ASKED
+        else:
+            result[confirmed_key(approved)] = True
     return result
 
 
@@ -4542,7 +4647,12 @@ _SAVE_WORDS = {
     SAVE_DENY: "refused",
     SAVE_ASK_USER: "asked about, and only a person's yes counts",
     SAVE_ASK: "asked about",
+    SAVE_ALLOW: "sent without a question",
 }
+
+# Why an "allow" of the user's file counts as "ask" in this run
+# (ServerConfig.save_allow_counts).
+_ALLOW_SET_ASIDE = "\"allow\" does not count over HTTP or with --code-mode"
 
 
 def _rules_file_lines(title: str, rules: Optional[SystemsFile],
@@ -4641,7 +4751,9 @@ def _policy_report(system: Optional[str]) -> str:
         USER: f"set by {USER_FILE_NAME}, entry \"{rule.entry}\"",
     }.get(rule.layer, "no rule sets it")
     lines.append(f"On {name}, a save is {_SAVE_WORDS[rule.mode]} "
-                 f"(\"{rule.mode}\", {by}).")
+                 f"(\"{rule.mode}\", {by}"
+                 + (f"; {_ALLOW_SET_ASIDE}" if rule.allow_set_aside else "")
+                 + ").")
     lines.append(
         # What the rule reaches, so that "refused" does not read as a lock.
         "A save is what the server recognises as one: F11, the Save button "
@@ -4738,6 +4850,13 @@ def _rules_in_force(system) -> dict:
             "A save (F11, the Save button, a popup answer that may save) is "
             f"refused on {save.system}. Leave every save there to the user, "
             "who can save in SAP GUI. Tell the user now."
+        )
+    elif _needs_no_question(save):
+        said["note"] = (
+            "A save (F11, the Save button, a popup answer that may save) is "
+            f"sent on {save.system} without a question: the server asks "
+            "nobody. Save only what the user asked for, and where that is "
+            "not clear, ask in the chat first."
         )
     return {"system": name, "transactions": transactions, "save": said}
 
@@ -4969,6 +5088,7 @@ def main():
         profile=args.profile,
         confirmation_floor=list(args.confirm or []),
         client_approves=list(args.client_approves or []),
+        save_allow_counts=args.transport == "stdio" and not args.code_mode,
         detach_on_exit=args.detach_on_exit,
         strict_errors=args.strict_errors or strict_errors_from_env(os.environ),
     )
@@ -5051,6 +5171,31 @@ def main():
                 "a save is asked about as before",
                 user_rules.path,
                 ", ".join(f"{name} {value}" for name, value in save_by.items()))
+        said_allow = [name for name, value in save_by.items()
+                      if value == SAVE_ALLOW]
+        if said_allow:
+            # An entry with "allow" always names system and client.
+            in_force = {name: _save_rule(tuple(name.split("/")))
+                        for name in said_allow}
+            # Read-only mode refuses every save, whatever its rule says.
+            unasked = [name for name, rule in in_force.items()
+                       if _needs_no_question(rule) and not config.read_only]
+            policy_event["save_without_question"] = unasked
+            if unasked:
+                logger.warning(
+                    "Rules per system: a save on %s is sent WITHOUT a "
+                    "question, from every client that uses this server%s",
+                    ", ".join(unasked),
+                    "" if args.audit_log else
+                    ". Without --audit-log no file records these saves")
+            set_aside = [name for name in said_allow if name not in unasked]
+            if set_aside:
+                logger.warning(
+                    "Rules per system: \"save\": \"allow\" does not count "
+                    "in this run for %s (%s)", ", ".join(set_aside),
+                    "read-only mode refuses every save" if config.read_only else
+                    _ALLOW_SET_ASIDE if not config.save_allow_counts else
+                    "the machine-wide rules are stricter there")
         if described["attach_set_in"]:
             logger.info(
                 "Rules per system: %s sets attach: %s. Checked at the attach "
@@ -5062,8 +5207,8 @@ def main():
         logger.warning(
             "--client-approves counts only where the rule for a save is "
             "'ask': on a system whose rule is 'ask-user' only a person's "
-            "yes sends a save, and on one whose rule is 'deny' nothing "
-            "does.")
+            "yes sends a save, on one whose rule is 'deny' nothing does, "
+            "and on one whose rule is 'allow' nothing is asked.")
     logging.getLogger("mcp_sap_gui.audit").info(json.dumps(policy_event))
     if object_tree["disabled_sites"] or object_tree["trace_file"]:
         logger.info("GetObjectTree: disabled for %s (%s); trace file %s",

@@ -20,7 +20,10 @@ An entry holds up to three keys, each optional:
   a session attached on the logon screen gets its client only at the logon.
 - ``transactions``: a preset name, or the object a policy file holds
   (``preset``, ``block``, ``allow``). Which transactions may start there.
-- ``save``: ``deny``, ``ask-user`` or ``ask``. What happens at a save.
+- ``save``: ``deny``, ``ask-user``, ``ask`` or ``allow``. What happens at a
+  save. ``allow`` (no question) needs an entry with system and client in the
+  user's file; in the machine-wide file it only says that this file sets no
+  limit there.
 
 A system is written as the server shows it: ``DEV/100`` is client 100 of
 system DEV, ``DEV`` alone is every client of DEV. For each key separately the
@@ -98,7 +101,7 @@ _REG_SZ = 1
 
 ATTACH_VALUES = ("allow", "deny")
 # From strict to loose.
-SAVE_VALUES = ("deny", "ask-user", "ask")
+SAVE_VALUES = ("deny", "ask-user", "ask", "allow")
 
 ENTRY_KEYS = ("attach", "transactions", "save")
 _TOP_KEYS = ("default", "systems")
@@ -673,7 +676,7 @@ class _Validator:
         if "attach" in value:
             attach = self._choice(value, "attach", ATTACH_VALUES)
         if "save" in value:
-            save = self._choice(value, "save", SAVE_VALUES)
+            save = self._save(value, name, named_client=named_client)
         if "transactions" in value:
             transactions = self._transactions(
                 value["transactions"], value.lines["transactions"], name,
@@ -692,6 +695,21 @@ class _Validator:
                 + ", ".join(values),
             )
         return value
+
+    def _save(self, entry: _Object, name: str, *, named_client: bool) -> str:
+        """The value of "save". "allow" takes the save question away, so in
+        the user's file each such system is named, with its client, as for
+        the preset "open"."""
+        if self._kind != USER or named_client:
+            return self._choice(entry, "save", SAVE_VALUES)
+        if entry["save"] == "allow":
+            raise self._fail(
+                entry.lines["save"],
+                '"save": "allow" is accepted only in an entry for one client '
+                f'of one system, such as "DEV/100", not in {_quoted(name)}',
+            )
+        return self._choice(
+            entry, "save", tuple(v for v in SAVE_VALUES if v != "allow"))
 
     def _transactions(self, value: Any, line: int, name: str, *,
                       named_client: bool) -> TransactionPolicy:
