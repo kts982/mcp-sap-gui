@@ -138,6 +138,6 @@ More fields of the `policy` line:
   - `rules`: the entries as they were read, each with the preset and the `block` and `allow` lists of its `transactions`, with its `save` and with its `attach`;
   - `transactions_set_in`: the entries that set `transactions`;
   - `save_set_in` and `attach_set_in`: the entries that set `save` and `attach`, each with its value.
-- `save_without_question`: when an entry of `systems.json` says `"save": "allow"`. The systems where a save is sent without a question in this run; `[]` when the entries do not count (over HTTP, with `--code-mode`, or under stricter machine-wide rules).
+- `save_without_question`: when an entry of `systems.json` says `"save": "allow"`. The systems where a save is sent without a question in this run; `[]` when the entries do not count (over HTTP, with `--code-mode`, in read-only mode, or under stricter machine-wide rules).
 - `policy_from_launch`: also when `systems.json` exists. A launch option named the policy, so it counts on every system.
 - `machine_systems_file`: when the registry names a machine-wide rules file. It has the same six fields.

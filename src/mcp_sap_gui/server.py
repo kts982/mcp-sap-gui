@@ -5177,8 +5177,9 @@ def main():
             # An entry with "allow" always names system and client.
             in_force = {name: _save_rule(tuple(name.split("/")))
                         for name in said_allow}
+            # Read-only mode refuses every save, whatever its rule says.
             unasked = [name for name, rule in in_force.items()
-                       if _needs_no_question(rule)]
+                       if _needs_no_question(rule) and not config.read_only]
             policy_event["save_without_question"] = unasked
             if unasked:
                 logger.warning(
@@ -5187,11 +5188,12 @@ def main():
                     ", ".join(unasked),
                     "" if args.audit_log else
                     ". Without --audit-log no file records these saves")
-            asked = [name for name in said_allow if name not in unasked]
-            if asked:
+            set_aside = [name for name in said_allow if name not in unasked]
+            if set_aside:
                 logger.warning(
                     "Rules per system: \"save\": \"allow\" does not count "
-                    "in this run for %s (%s)", ", ".join(asked),
+                    "in this run for %s (%s)", ", ".join(set_aside),
+                    "read-only mode refuses every save" if config.read_only else
                     _ALLOW_SET_ASIDE if not config.save_allow_counts else
                     "the machine-wide rules are stricter there")
         if described["attach_set_in"]:

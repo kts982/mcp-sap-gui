@@ -791,6 +791,19 @@ class TestTheStart:
             'Rules per system: "save": "allow" does not count in this run for '
             'DEV/100 ("allow" does not count over HTTP or with --code-mode)']
 
+    @pytest.mark.parametrize("more", [(), ("--transport", "http")])
+    def test_in_read_only_mode_it_promises_no_save(
+            self, user_file, monkeypatch, tmp_path, caplog, more):
+        """Read-only mode refuses the save, so the start must not say that
+        one is sent."""
+        events = _main(monkeypatch, tmp_path, "--read-only", *more)
+
+        [policy] = [e for e in events if e["event"] == "policy"]
+        assert policy["save_without_question"] == []
+        assert _warnings(caplog) == [
+            'Rules per system: "save": "allow" does not count in this run for '
+            "DEV/100 (read-only mode refuses every save)"]
+
     def test_a_stricter_machine_wide_rule_is_said(
             self, user_file, machine_file, monkeypatch, tmp_path, caplog):
         machine_file('{"default": {"save": "ask"}}')
