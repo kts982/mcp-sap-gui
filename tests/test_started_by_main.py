@@ -70,6 +70,20 @@ def test_main_sets_the_flag_before_it_runs(monkeypatch):
     assert seen == [True]
 
 
+@pytest.mark.parametrize("argv", [(), ("--transport", "http")])
+def test_the_start_asks_nobody_for_a_newer_version(monkeypatch, argv):
+    """FastMCP's banner sends a request to PyPI, and waits 2 seconds where
+    PyPI cannot be reached."""
+    seen = []
+    _hermetic(monkeypatch, *argv)
+    monkeypatch.setattr(server, "_started_by_main", False)
+    monkeypatch.setattr(server.mcp, "run", lambda **kw: seen.append(kw))
+
+    server.main()
+
+    assert [kw["show_banner"] for kw in seen] == [False]
+
+
 def test_main_does_not_set_it_when_it_stops_early(monkeypatch):
     """--show-policy prints and ends; nothing starts."""
     _hermetic(monkeypatch, "--show-policy")

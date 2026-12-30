@@ -5299,6 +5299,8 @@ def main():
 
     # Every setting is in force: the lifespan may start the server.
     _started_by_main = True
+    # show_banner=False: FastMCP's banner asks PyPI for a newer FastMCP, which
+    # holds the start up for 2 seconds where PyPI cannot be reached.
     if args.transport == "http":
         logger.info("Starting HTTP transport on %s:%d", args.host, args.port)
         if args.host not in ("127.0.0.1", "localhost", "::1") and not args.allowed_host:
@@ -5307,13 +5309,13 @@ def main():
                 "localhost or 127.0.0.1 are accepted. Pass --allowed-host "
                 "with the name clients use for this machine.", args.host,
             )
-        mcp.run(transport="http", host=args.host, port=args.port,
+        mcp.run(transport="http", host=args.host, port=args.port, show_banner=False,
                 **http_guard_kwargs(args.allowed_host, args.allowed_origin))
     else:
         # Named, not left to FastMCP: without a transport mcp.run() takes
         # FASTMCP_TRANSPORT (environment or a .env file in the working
         # directory), and HTTP would start without the checks above.
-        mcp.run(transport="stdio")
+        mcp.run(transport="stdio", show_banner=False)
 
 
 if __name__ == "__main__":
