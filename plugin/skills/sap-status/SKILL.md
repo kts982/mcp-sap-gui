@@ -1,6 +1,6 @@
 ---
 name: sap-status
-description: Say where the user is in SAP GUI - open connections, system, client, user, transaction, status bar message, open popup, and the rules that apply there. Use when the user asks which SAP system they are on, whether SAP is connected, what a message or popup says, or what state their SAP session is in. Read-only.
+description: Say where the user is in SAP GUI - open connections, system, client, user, transaction, status bar message, open popup, and the rules that apply there. Use when the user asks which SAP system they are on, whether SAP is connected, what a message or popup says, or what state their SAP session is in. Read-only. For a check of the setup use sap-setup.
 compatibility: Windows only. Needs SAP GUI for Windows with SAP GUI Scripting enabled, and uv on the PATH.
 ---
 

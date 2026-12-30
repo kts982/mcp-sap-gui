@@ -1,6 +1,6 @@
 ---
 name: sap-setup
-description: Set up or check mcp-sap-gui on this PC - whether SAP GUI Scripting works, whether the server can start, whether this program shows the server's confirmation questions, and which rules apply to which SAP system. Use the first time the user works with SAP GUI here, when the sap_* tools are missing or the server does not start, when no SAP session is found, or when a save is refused although the user wanted it.
+description: Check or set up SAP GUI for the assistant (mcp-sap-gui) on this PC, and test whether the server's confirmation question reaches the user. Covers SAP GUI Scripting, the start of the server, the confirmation question test and the rules per SAP system. Use when the user asks to check the SAP GUI setup or to test the confirmation questions, the first time they work with SAP GUI here, when the sap_* tools are missing or the server does not start, when no SAP session is found, or when a save is refused although the user wanted it.
 compatibility: Windows only. Needs SAP GUI for Windows with SAP GUI Scripting enabled, and uv on the PATH.
 ---
 
@@ -18,8 +18,10 @@ Run this in a terminal. It looks at the PC and at SAP GUI and changes nothing:
 uvx "mcp-sap-gui[screenshots]==0.7.1" --doctor
 ```
 
-If you have no terminal here, ask the user to run it in PowerShell and to paste
-the output. The output names open SAP systems.
+If you have no terminal here, or yours is a sandbox, ask the user to run it in
+PowerShell and to paste the output. The output names open SAP systems. Do not
+work around a sandbox: from there neither SAP GUI nor the user's rules are seen,
+and the server does not run in it. Go on with step 2.
 
 - Each line starts with how it went. Explain only the lines that are not `[ok]`.
 - **`uvx` is not found:** uv is missing. The user installs it with
@@ -76,6 +78,10 @@ question will appear and that they answer it as they like:
 
 Ask the user whether they saw the question. If they did not, or said no, the
 point stays on in this chat, and a new chat starts without it.
+
+If you do not have `sap_set_confirmation_points`, say so and stop here: this
+program then hides tools of the server. Nothing else replaces this test, no
+save and no automated test either.
 
 ## 5. Rules per SAP system
 

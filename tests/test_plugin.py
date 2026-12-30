@@ -20,6 +20,7 @@ _spec = importlib.util.spec_from_file_location("check_plugin", ROOT / "scripts/c
 check_plugin = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check_plugin)
 
+MANIFEST = "plugin/.claude-plugin/plugin.json"
 SKILLS = sorted((ROOT / "plugin/skills").glob("*/SKILL.md"))
 TEXTS = [ROOT / "plugin/README.md", *SKILLS]
 
@@ -60,19 +61,18 @@ class TestVersion:
     def test_a_new_package_version_is_refused_until_written(self, copy):
         _set_version(copy, "9.8.7")
         errors = "\n".join(check_plugin.check(copy))
-        for name in ("plugin/plugin.json", "plugin/mcp.json", "plugin/.claude-plugin/plugin.json",
-                     "plugin/README.md", "plugin/skills/sap-setup/SKILL.md"):
+        for name in (MANIFEST, "plugin/README.md", "plugin/skills/sap-setup/SKILL.md"):
             assert name in errors
 
         changed = check_plugin.write(copy)
 
-        assert len(changed) == 5
+        assert len(changed) == 3
         assert check_plugin.check(copy) == []
-        assert "==9.8.7" in (copy / "plugin/mcp.json").read_text(encoding="utf-8")
+        assert "==9.8.7" in (copy / MANIFEST).read_text(encoding="utf-8")
         assert check_plugin.write(copy) == []
 
     def test_write_keeps_the_line_ends(self, copy):
-        path = copy / "plugin/mcp.json"
+        path = copy / MANIFEST
         path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         lines = path.read_bytes().count(b"\r\n")
         _set_version(copy, "9.8.7")
@@ -87,36 +87,32 @@ class TestVersion:
 
 
 class TestLaunchLine:
-    @pytest.mark.parametrize("name", ["plugin/mcp.json", "plugin/.claude-plugin/plugin.json"])
     @pytest.mark.parametrize("change", [
         lambda s: s["sap-gui"]["args"].append("--transport"),
         lambda s: s["sap-gui"].update(command="cmd"),
         lambda s: s["sap-gui"].update(env={"A": "B"}),
         lambda s: s.update(second=dict(s["sap-gui"])),
     ])
-    def test_only_the_known_one_is_accepted(self, copy, name, change):
-        _edit_json(copy / name, lambda data: change(data["mcpServers"]))
-        assert any(name in error and "mcpServers" in error for error in check_plugin.check(copy))
+    def test_only_the_known_one_is_accepted(self, copy, change):
+        _edit_json(copy / MANIFEST, lambda data: change(data["mcpServers"]))
+        assert any("mcpServers" in error for error in check_plugin.check(copy))
 
     def test_a_key_that_stands_twice_is_refused(self, copy):
-        _edit(copy / "plugin/mcp.json", '"mcpServers": {', '"mcpServers": {}, "mcpServers": {')
+        _edit(copy / MANIFEST, '"mcpServers": {', '"mcpServers": {}, "mcpServers": {')
         assert any("stands twice" in error for error in check_plugin.check(copy))
 
 
-class TestManifests:
-    def test_the_two_say_the_same(self, copy):
-        _edit_json(copy / "plugin/plugin.json", lambda data: data.update(license="GPL-3.0"))
-        assert any("differ in: license" in error for error in check_plugin.check(copy))
-
+class TestManifest:
     @pytest.mark.parametrize("key", ["hooks", "userConfig", "commands"])
-    def test_claude_code_gets_nothing_more(self, copy, key):
-        _edit_json(copy / "plugin/.claude-plugin/plugin.json", lambda data: data.update({key: {}}))
+    def test_nothing_more_stands_in_it(self, copy, key):
+        _edit_json(copy / MANIFEST, lambda data: data.update({key: {}}))
         assert any(f"unexpected keys: {key}" in error for error in check_plugin.check(copy))
 
-    def test_the_schema_is_the_one_codex_reads(self, copy):
-        # Codex 0.180.0 does not install a plugin with the 1.1.0 schema.
-        _edit(copy / "plugin/plugin.json", "1.0.0/plugin", "1.1.0/plugin")
-        assert any("$schema" in error for error in check_plugin.check(copy))
+    @pytest.mark.parametrize("name", ["plugin.json", "mcp.json"])
+    def test_not_the_format_with_which_codex_hides_tools(self, copy, name):
+        shutil.copy(copy / MANIFEST, copy / "plugin" / name)
+        assert any(f"plugin/{name}" in error and "Codex" in error
+                   for error in check_plugin.check(copy))
 
     @pytest.mark.parametrize("change", [
         lambda entry: entry.update(version="0.0.1"),

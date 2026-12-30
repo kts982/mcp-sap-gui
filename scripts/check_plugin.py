@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check that the plugin in plugin/ fits the package it starts.
 
-The plugin has two manifests (Agent Plugins for Copilot, VS Code and Codex;
-.claude-plugin for Claude Code), and both name the exact server version. This
+The plugin has one manifest, .claude-plugin/plugin.json, which Claude Code,
+Copilot CLI and Codex CLI all read, and it names the exact server version. This
 check refuses a version or a launch line that differs from the release, a file
 that does not belong there, and texts that would open a safety gate.
 
@@ -21,13 +21,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = Path("plugin")
 MARKETPLACE = Path(".claude-plugin/marketplace.json")
-PORTABLE = PLUGIN / "plugin.json"
-PORTABLE_MCP = PLUGIN / "mcp.json"
-CLAUDE = PLUGIN / ".claude-plugin/plugin.json"
-MANIFESTS = (PORTABLE, PORTABLE_MCP, CLAUDE)
+MANIFEST = PLUGIN / ".claude-plugin/plugin.json"
+
+# The manifest of the Agent Plugins format. Codex CLI prefers it, and gives the
+# tools of such a plugin 64,000 bytes together, counting up to 1,000 bytes of
+# the server's instructions for each tool. Of our 61 tools it then offered 35,
+# in the order of the alphabet: no sap_send_key, no sap_set_field, and no word
+# about it (0.180.0). With the manifest above it offers all of them.
+PORTABLE = ("plugin.json", "mcp.json")
 
 NAME = "mcp-sap-gui"
-SCHEMAS = "https://agent-plugins.org/schemas/1.0.0/"
+KEYS = {"name", "displayName", "version", "description", "author", "homepage",
+        "repository", "license", "keywords", "mcpServers"}
 PIN_RE = re.compile(r"mcp-sap-gui\[[a-z,-]+\](?:==([0-9][0-9A-Za-z.]*))?")
 VERSION_RE = re.compile(r'("version": ")[^"]*(")')
 SKILL_FILE_RE = re.compile(r"skills/([a-z0-9]+(?:-[a-z0-9]+)*)/SKILL\.md")
@@ -74,32 +79,18 @@ def _load(path: Path, errors: list[str]) -> dict:
     return data
 
 
-def _check_manifests(root: Path, version: str, errors: list[str]) -> None:
-    portable = _load(root / PORTABLE, errors)
-    portable_mcp = _load(root / PORTABLE_MCP, errors)
-    claude = _load(root / CLAUDE, errors)
-
-    for path, data, schema in ((PORTABLE, portable, "plugin.schema.json"),
-                               (PORTABLE_MCP, portable_mcp, "mcp.schema.json")):
-        if data.get("$schema") != SCHEMAS + schema:
-            errors.append(f"{path.as_posix()}: $schema is not {SCHEMAS + schema}")
-    for path, data in ((PORTABLE, portable), (CLAUDE, claude)):
-        if data.get("version") != version:
-            errors.append(f"{path.as_posix()}: version {data.get('version')!r}, "
-                          f"the package has {version!r}")
-        if data.get("name") != NAME:
-            errors.append(f"{path.as_posix()}: name is not {NAME!r}")
-    for path, data in ((PORTABLE_MCP, portable_mcp), (CLAUDE, claude)):
-        if data.get("mcpServers") != launch(version):
-            errors.append(f"{path.as_posix()}: mcpServers is not {json.dumps(launch(version))}")
-
-    shared = set(portable) - {"$schema"}
-    different = sorted(key for key in shared if portable[key] != claude.get(key))
-    if different:
-        errors.append(f"the two manifests differ in: {', '.join(different)}")
-    extra = sorted(set(claude) - shared - {"displayName", "mcpServers"})
+def _check_manifest(root: Path, version: str, errors: list[str]) -> None:
+    data = _load(root / MANIFEST, errors)
+    where = MANIFEST.as_posix()
+    if data.get("version") != version:
+        errors.append(f"{where}: version {data.get('version')!r}, the package has {version!r}")
+    if data.get("name") != NAME:
+        errors.append(f"{where}: name is not {NAME!r}")
+    if data.get("mcpServers") != launch(version):
+        errors.append(f"{where}: mcpServers is not {json.dumps(launch(version))}")
+    extra = sorted(set(data) - KEYS)
     if extra:
-        errors.append(f"{CLAUDE.as_posix()}: unexpected keys: {', '.join(extra)}")
+        errors.append(f"{where}: unexpected keys: {', '.join(extra)}")
 
     entries = _load(root / MARKETPLACE, errors).get("plugins")
     if not isinstance(entries, list) or len(entries) != 1:
@@ -139,7 +130,7 @@ def _check_skill(relative: str, folder: str, text: str, errors: list[str]) -> No
 
 
 def _check_files(root: Path, version: str, errors: list[str]) -> None:
-    allowed = {path.relative_to(PLUGIN).as_posix() for path in MANIFESTS} | {"README.md"}
+    allowed = {MANIFEST.relative_to(PLUGIN).as_posix(), "README.md"}
     skills = 0
     for path in sorted((root / PLUGIN).rglob("*")):
         relative = path.relative_to(root / PLUGIN).as_posix()
@@ -147,6 +138,10 @@ def _check_files(root: Path, version: str, errors: list[str]) -> None:
             errors.append(f"plugin/{relative}: a link does not belong in the plugin")
             continue
         if path.is_dir():
+            continue
+        if relative in PORTABLE:
+            errors.append(f"plugin/{relative}: with this file Codex CLI hides tools of the "
+                          "server (see PORTABLE in scripts/check_plugin.py)")
             continue
         skill = SKILL_FILE_RE.fullmatch(relative)
         if not skill and relative not in allowed:
@@ -169,7 +164,7 @@ def check(root: Path = ROOT) -> list[str]:
     """What is wrong with the plugin; empty when it fits the package."""
     errors: list[str] = []
     version = package_version(root)
-    _check_manifests(root, version, errors)
+    _check_manifest(root, version, errors)
     _check_files(root, version, errors)
     return errors
 
@@ -179,7 +174,7 @@ def write(root: Path = ROOT) -> list[str]:
     version = package_version(root)
     changed = []
     texts = [root / PLUGIN / "README.md", *sorted((root / PLUGIN / "skills").rglob("*.md"))]
-    for path in [root / manifest for manifest in MANIFESTS] + texts:
+    for path in [root / MANIFEST, *texts]:
         with path.open(encoding="utf-8", newline="") as file:
             old = file.read()
         new = PIN_RE.sub(lambda m: m.group(0).partition("==")[0] + f"=={version}", old)

@@ -1,6 +1,6 @@
 ---
 name: sap-test-evidence
-description: Make test evidence from SAP GUI - go through the steps the user gives, read and compare the values, save one screenshot per step with the field framed, confidential values blacked out and a caption, and finish with a table of steps, values and files. Use for test protocols, user acceptance tests, defect reports and user guides with SAP screenshots.
+description: Make test evidence from SAP GUI - go through the steps the user gives, read and compare the values, save one screenshot per step with the field framed, confidential values blacked out and a caption, and finish with a table of steps, values and files. Use for test protocols, user acceptance tests, defect reports and user guides with SAP screenshots. Not for a check of the SAP GUI setup or of the confirmation question, which is sap-setup.
 compatibility: Windows only. Needs SAP GUI for Windows with SAP GUI Scripting enabled, and uv on the PATH.
 ---
 
