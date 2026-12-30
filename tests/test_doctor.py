@@ -56,11 +56,12 @@ def pc(monkeypatch):
     state = SimpleNamespace(
         registry={"UserScripting": (1, 1), "WarnOnAttach": (None, 0)},
         engines=[("saplogon", "SAPGUI", engine(connection(session())))],
-        saplogon_answers=True, saplogon_runs=True)
+        saplogon_answers=True, saplogon_runs=True, sandbox=False)
     monkeypatch.setattr(platform, "system", lambda: "Windows")
     monkeypatch.setattr(doctor, "_security_values",
                         lambda name: state.registry[name])
     monkeypatch.setattr(doctor, "_saplogon_runs", lambda: state.saplogon_runs)
+    monkeypatch.setattr(doctor, "_in_a_sandbox", lambda: state.sandbox)
     base = controller.SAPGUIControllerBase
     monkeypatch.setattr(base, "_iter_scripting_engines",
                         lambda self: iter(state.engines))
@@ -147,6 +148,18 @@ class TestThePC:
         assert fine and "mcp-sap-gui[screenshots]" in text
         assert "\nNo problems, 1 note.\n" in text
 
+    def test_a_sandbox_ends_there(self, pc):
+        """What it would say of SAP GUI and the rules is not true of the
+        server: the terminal of an assistant ran it as another user."""
+        pc.sandbox = True
+        pc.engines = []
+
+        fine, text = report(rules="Rules: x", start_problem="y")
+
+        assert not fine and "PowerShell window of your own" in text
+        assert "Rules: x" not in text and "does not start" not in text
+        assert "not running" not in text and "\n1 problem.\n" in text
+
     def test_a_start_problem_does_not_end_the_look(self, pc):
         fine, text = report(start_problem="rules per system: line 3")
 
@@ -169,6 +182,7 @@ class TestSAPGUIIsNotReached:
             ((None, None), True, True, "no access to scripting", "installed"),
             ((1, 1), False, True, "cannot reach it", "same Windows user"),
             ((1, 1), False, False, "SAP Logon is not running", "log on"),
+            ((1, 1), False, None, "does not say whether it runs", "same Windows user"),
         ])
     def test_the_reason(self, pc, registry, answers, runs, said, todo):
         pc.registry["UserScripting"] = registry
@@ -301,13 +315,16 @@ class TestTheLookups:
 
         assert doctor._security_values("UserScripting") == read
 
-    @pytest.mark.parametrize("listed, runs", [
-        (b"\r\nsaplogon.exe   4711 Console  1  90,000 K\r\n", True),
-        (b"INFO: No tasks are running which match the criteria.\r\n", False),
+    @pytest.mark.parametrize("listed, code, runs", [
+        (b"\r\nsaplogon.exe   4711 Console  1  90,000 K\r\n", 0, True),
+        (b"INFO: No tasks are running which match the criteria.\r\n", 0, False),
+        # "ERROR: Access denied", in a sandbox: that does not say no.
+        (b"", 1, None),
     ])
-    def test_the_process_list(self, monkeypatch, listed, runs):
-        monkeypatch.setattr(doctor.subprocess, "run",
-                            lambda *a, **k: SimpleNamespace(stdout=listed))
+    def test_the_process_list(self, monkeypatch, listed, code, runs):
+        monkeypatch.setattr(
+            doctor.subprocess, "run",
+            lambda *a, **k: SimpleNamespace(stdout=listed, returncode=code))
 
         assert doctor._saplogon_runs() is runs
 
@@ -317,7 +334,33 @@ class TestTheLookups:
 
         monkeypatch.setattr(doctor.subprocess, "run", missing)
 
-        assert doctor._saplogon_runs() is False
+        assert doctor._saplogon_runs() is None
+
+    @pytest.mark.parametrize("opened, restricted, sandbox", [
+        (1, 1, True), (1, 0, False), (0, 1, False)])
+    def test_a_restricted_token_is_a_sandbox(
+            self, monkeypatch, opened, restricted, sandbox):
+        closed = []
+
+        class Kernel32:
+            def GetCurrentProcess():  # noqa: N802, N805 - Windows name
+                return -1
+
+            CloseHandle = closed.append
+
+        advapi32 = SimpleNamespace(
+            OpenProcessToken=lambda process, access, token: opened,
+            IsTokenRestricted=lambda token: restricted)
+        monkeypatch.setattr(doctor.ctypes, "windll", SimpleNamespace(
+            kernel32=Kernel32, advapi32=advapi32), raising=False)
+
+        assert doctor._in_a_sandbox() is sandbox
+        assert len(closed) == opened
+
+    def test_not_windows_has_no_such_token(self, monkeypatch):
+        monkeypatch.delattr(doctor.ctypes, "windll", raising=False)
+
+        assert doctor._in_a_sandbox() is False
 
     def test_sap_logon(self):
         one = controller.SAPGUIControllerBase()

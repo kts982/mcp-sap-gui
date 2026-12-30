@@ -23,6 +23,8 @@ It looks at this PC, at SAP GUI and at the systems you are logged on to, and say
 
 It does not start the server and changes nothing. If your client's server entry has options, add them too: an option or a rules file that stops the start is then one of the lines. The report does not cover the client itself; for that, read on below.
 
+Run it in a terminal of your own. An assistant that runs it for you may do so in a sandbox (Codex CLI does), from which SAP GUI and your rules cannot be seen; the report then says so and ends there.
+
 "unrecognized arguments: --doctor" means that `uvx` still has a release older than 0.7.2: [update](GETTING_STARTED.md#updating-to-a-new-release). The report names your SAP systems, so take the names out before you post it in an issue.
 
 ## The SAP tools do not appear in the client

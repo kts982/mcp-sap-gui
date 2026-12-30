@@ -15,6 +15,7 @@ a second copy of it with an empty configuration (AGENTS.md).
 
 from __future__ import annotations
 
+import ctypes
 import platform
 import struct
 import subprocess
@@ -78,17 +79,45 @@ def _security_values(name: str) -> Tuple[Optional[int], Optional[int]]:
             read(winreg.HKEY_CURRENT_USER, 0))
 
 
-def _saplogon_runs() -> bool:
-    """Whether a SAP Logon process runs, also one this process cannot reach."""
+def _saplogon_runs() -> Optional[bool]:
+    """Whether a SAP Logon process runs, also one this process cannot reach.
+    None when Windows does not give the list: that is no "no"."""
     try:
         listed = subprocess.run(
             ["tasklist", "/FI", "IMAGENAME eq saplogon.exe", "/NH"],
             capture_output=True, timeout=15,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ).stdout
+        )
     except (OSError, subprocess.SubprocessError):
+        return None
+    if listed.returncode:
+        return None
+    return b"saplogon.exe" in listed.stdout.lower()
+
+
+def _in_a_sandbox() -> bool:
+    """Whether Windows runs this with a restricted token.
+
+    Some AI assistants run the commands of their terminal that way. Seen with
+    Codex CLI 0.180: another Windows account, so other rules files, no list of
+    the processes, and SAP GUI out of reach, while the server that the same
+    program starts reaches all of it.
+    """
+    try:
+        kernel32, advapi32 = ctypes.windll.kernel32, ctypes.windll.advapi32
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        token = ctypes.c_void_p()
+        token_query = 0x0008
+        if not advapi32.OpenProcessToken(
+                ctypes.c_void_p(kernel32.GetCurrentProcess()), token_query,
+                ctypes.byref(token)):
+            return False
+        try:
+            return bool(advapi32.IsTokenRestricted(token))
+        finally:
+            kernel32.CloseHandle(token)
+    except (AttributeError, OSError):
         return False
-    return b"saplogon.exe" in listed.lower()
 
 
 def _version_of(package: str) -> str:
@@ -152,7 +181,15 @@ def _unreachable(controller: SAPGUIController, asks: bool) -> Check:
             + " in SAP GUI at Options > Accessibility & Scripting > "
               "Scripting: without \"Enable scripting\" there, scripting was "
               "left out when SAP GUI was installed.")
-    if _saplogon_runs():
+    runs = _saplogon_runs()
+    if runs is None:
+        return Check(
+            PROBLEM, "SAP Logon does not answer, and Windows does not say "
+                     "whether it runs",
+            "If it is not running, start it and log on to a system. If it is, "
+            "start SAP Logon and your MCP client the same way: as the same "
+            "Windows user, and both or neither as administrator.")
+    if runs:
         return Check(
             PROBLEM, "SAP Logon runs, but this program cannot reach it",
             "Start SAP Logon and your MCP client the same way: as the same "
@@ -226,6 +263,15 @@ def checks(*, start_problem: str = "", rules: str = "",
     """
     pc = _this_pc()
     yield pc
+    if pc.state != PROBLEM and _in_a_sandbox():
+        # Before the rules: here they are those of another Windows account.
+        yield Check(
+            PROBLEM, "This check runs in a sandbox, where it sees neither SAP "
+                     "GUI nor your rules",
+            "Run it in a PowerShell window of your own. An AI assistant that "
+            "runs it in its terminal may be in such a sandbox. This says "
+            "nothing about the server, which your MCP client starts.")
+        return
     if start_problem:
         yield Check(PROBLEM, f"The server does not start: {start_problem}",
                     "Correct it in the file or in the server entry of your "
