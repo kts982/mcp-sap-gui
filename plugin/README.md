@@ -70,7 +70,6 @@ If you added `sap-gui` by hand before, the plugin does not take over its options
 ## What it downloads and sends
 
 - At the start `uvx` downloads the server in the version above, and the packages it needs, from PyPI. After that it runs from the cache.
-- The server works with SAP GUI on your PC. FastMCP, the library it is built on, asks PyPI for its own newest version from time to time; nothing from SAP is in that request.
-- What the server reads from the screen goes to your AI assistant, and so to the provider of its model.
+- The server itself works with SAP GUI on your PC and with nothing else. What it reads from the screen goes to your AI assistant, and so to the provider of its model.
 
 License: MIT
