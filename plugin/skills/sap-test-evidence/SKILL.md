@@ -6,6 +6,10 @@ compatibility: Windows only. Needs SAP GUI for Windows with SAP GUI Scripting en
 
 # Test evidence from SAP GUI
 
+**Not for a test of the setup.** If the user wants the SAP GUI setup checked or
+the confirmation question tested, stop here and use the skill `sap-setup`: it
+knows the steps, so ask the user for none.
+
 ## Before the first step
 
 Settle these with the user, and ask only for what is missing:

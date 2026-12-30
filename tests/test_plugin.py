@@ -167,6 +167,14 @@ class TestSkills:
         assert [path.parent.name for path in SKILLS] == [
             "sap-explore", "sap-setup", "sap-status", "sap-test-evidence"]
 
+    @pytest.mark.parametrize("name", ["sap-status", "sap-test-evidence"])
+    def test_a_check_of_the_setup_is_sent_on(self, name):
+        """In the text itself: with many skills installed, Copilot CLI (1.0.129)
+        lists the last ones by name alone, so their descriptions decide nothing."""
+        text = (ROOT / f"plugin/skills/{name}/SKILL.md").read_text(encoding="utf-8")
+        first = text.split("\n# ", 1)[1].split("\n\n")[1]
+        assert "stop here and use the skill `sap-setup`" in first
+
     @pytest.mark.parametrize("path", TEXTS, ids=lambda path: path.parent.name)
     async def test_every_tool_named_exists(self, path):
         tools = {tool.name for tool in await server.mcp.list_tools()}

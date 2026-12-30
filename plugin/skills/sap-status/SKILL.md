@@ -6,6 +6,9 @@ compatibility: Windows only. Needs SAP GUI for Windows with SAP GUI Scripting en
 
 # SAP session status
 
+**Not for a check of the setup.** If the user wants the SAP GUI setup checked or
+the confirmation question tested, stop here and use the skill `sap-setup`.
+
 Read only: no keys, no buttons, no changes.
 
 1. `sap_list_connections`: every open connection and its sessions. A connection
