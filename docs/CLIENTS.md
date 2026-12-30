@@ -6,8 +6,8 @@ The server works with any MCP client that can start a local `stdio` server. What
 
 | Client | Version tested | Tested on | MCP protocol | Confirmation questions |
 |---|---|---|---|---|
-| Claude Code CLI | 2.1.312 | 2026-10-28 | 2026-07-28 | Shown: a checkbox ("Yes, save") and Accept |
-| GitHub Copilot CLI | 1.0.105 | 2026-10-28 | 2026-07-28 | Shown: Yes / No |
+| Claude Code CLI | 2.1.358 | 2026-12-30 | 2026-07-28 | Shown: a checkbox ("Yes, save") and Accept |
+| GitHub Copilot CLI | 1.0.129 | 2026-12-30 | 2026-07-28 | Shown: Yes / No |
 | VS Code with GitHub Copilot | 1.148.0 | 2026-11-29 | 2026-07-28 | Shown |
 | Codex CLI | 0.180.0 | 2026-12-30 | 2026-07-28 | Shown |
 | Codex desktop app | 26.1218.14179.0 (Codex 0.180.0-alpha.5.1) | 2026-12-30 | 2026-07-28 | Shown: a card with Yes / No and Accept |
