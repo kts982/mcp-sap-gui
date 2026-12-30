@@ -8,7 +8,7 @@
 - **Fill in and change:** set fields, checkboxes, radio buttons and dropdowns, fill whole forms at once, edit table cells and text editors, use F4 value help (hit lists, restriction dialogs, date and time pickers), work in table maintenance (`SM30`, `SM34` view clusters) and IMG activities.
 - **Navigate:** start transactions, press buttons and function keys, choose menu entries, switch tabs, expand and search trees such as SPRO.
 - **Handle popups:** every action reports a popup it opened, recognised for what it is (a question, a warning, an F4 list, a date picker, an SAP message in any logon language). Only clearly harmless information popups are closed automatically.
-- **Show and record:** take screenshots, inline or saved as a full-resolution file, and show you a preview of the screen and the values about to be written before anything is saved.
+- **Show and record:** take screenshots, inline or saved as a full-resolution file, with fields framed or blacked out and a caption ([Screenshots](SCREENSHOTS.md)), and show you a preview of the screen and the values about to be written before anything is saved.
 
 A save with F11 or the Save button waits for your yes, and you can make other changes wait for it too: [Confirmations](CONFIRMATIONS.md). [Rules per SAP system](SYSTEM_RULES.md) can refuse saves on a system, let a test system save without the question, limit what the assistant may start there, or keep it out of that system.
 
@@ -22,7 +22,7 @@ In SM30, show me the entries of V_T005 for country GR.
 Find the IMG activity for defining countries in SPRO and open it.
 Fill in this form with the values below, show me the screen first, then save.
 What does the error in the status bar mean? Open its long text.
-Take a screenshot of this screen and save it to C:\temp\shot.png.
+Take a screenshot of this screen, frame the delivery date in red, black out the customer, and save it to C:\temp\shot.png.
 Ask me before every field write from now on.
 ```
 

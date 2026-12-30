@@ -18,7 +18,8 @@ It works with any MCP client that can start a local server: Claude Code, GitHub 
 - **Fills in and changes:** fields, checkboxes, dropdowns, whole forms, table cells, F4 value help, table maintenance and IMG activities.
 - **Navigates:** transactions, buttons, function keys, menus, tabs, SPRO and other trees.
 - **Handles popups**, recognising questions, warnings, F4 lists and SAP messages in any logon language.
-- **Shows before it saves:** a preview of the screen and the values about to be written, and screenshots on request.
+- **Shows before it saves:** a preview of the screen and the values about to be written.
+- **Takes screenshots for documents and tests:** the field in question framed in red, confidential values blacked out, a caption with system, transaction and time: [Screenshots](https://github.com/kts982/mcp-sap-gui/blob/master/docs/SCREENSHOTS.md).
 
 More, with example prompts: [What it can do](https://github.com/kts982/mcp-sap-gui/blob/master/docs/OVERVIEW.md).
 
@@ -67,6 +68,7 @@ The **Claude Code CLI**, the **GitHub Copilot CLI**, **VS Code with GitHub Copil
 | [What it can do](https://github.com/kts982/mcp-sap-gui/blob/master/docs/OVERVIEW.md) | What to ask, and what is covered |
 | [Clients](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CLIENTS.md) | Setup per MCP client, and which ones show the confirmation questions |
 | [Confirmations](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CONFIRMATIONS.md) | What asks, and what each answer does |
+| [Screenshots](https://github.com/kts982/mcp-sap-gui/blob/master/docs/SCREENSHOTS.md) | Marked and masked screenshots for test evidence, user guides and defect reports |
 | [Troubleshooting](https://github.com/kts982/mcp-sap-gui/blob/master/docs/TROUBLESHOOTING.md) | When something does not work |
 | [Preparing SAP](https://github.com/kts982/mcp-sap-gui/blob/master/docs/SAP_SETUP.md) | Enabling scripting, also for named users or read-only; SAP Business Client |
 | [Configuration](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CONFIGURATION.md) | Every option and environment variable; profiles, HTTP, code mode |

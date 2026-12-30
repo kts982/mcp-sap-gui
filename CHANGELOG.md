@@ -2,6 +2,12 @@
 
 Every release and what changed for someone running the server. The [GitHub release pages](https://github.com/kts982/mcp-sap-gui/releases) also list the merged pull requests and their authors.
 
+## Unreleased
+
+### Documentation
+
+- **A page for screenshots: [Screenshots for documents and tests](docs/SCREENSHOTS.md).** What `sap_screenshot` can do for test evidence, user guides and defect reports, with prompts to copy: frame a field, black out a value, show only one part of the screen, add a caption with system, transaction and time. Until now only the tool reference said so.
+
 ## 0.7.1 — 2026-12-24
 
 A save asks, unless you named the SAP system as one where it need not: `systems.json` takes `"save": "allow"` in an entry with system and client. Without such an entry nothing changes.
