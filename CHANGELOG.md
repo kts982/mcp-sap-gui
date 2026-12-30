@@ -4,6 +4,10 @@ Every release and what changed for someone running the server. The [GitHub relea
 
 ## Unreleased
 
+### Added
+
+- **A check of the setup: `--doctor`.** `uvx "mcp-sap-gui[screenshots]" --doctor` looks at the PC, at SAP GUI and at the SAP systems you are logged on to, and says for each thing that is missing what to do about it: SAP Logon not running or not reachable (another Windows user, administrator rights), scripting switched off in SAP GUI or by an administrator of the PC, a SAP system that does not allow scripting or lets scripts read only, Pillow missing, and an option or a rules file that stops the start. For each open system it also says what the rules do with a save there. It does not start the server, attaches to no session, writes nothing to the audit log, and ends with exit code 1 when there is a problem. ([Troubleshooting](docs/TROUBLESHOOTING.md#start-here---doctor))
+
 ### Documentation
 
 - **A page for screenshots: [Screenshots for documents and tests](docs/SCREENSHOTS.md).** What `sap_screenshot` can do for test evidence, user guides and defect reports, with prompts to copy: frame a field, black out a value, show only one part of the screen, add a caption with system, transaction and time. Until now only the tool reference said so.

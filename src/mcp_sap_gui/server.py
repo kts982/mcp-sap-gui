@@ -22,11 +22,12 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import List, Literal, Optional
+from typing import List, Literal, NoReturn, Optional
 
 import jsonschema
 from dotenv import load_dotenv
@@ -40,7 +41,7 @@ from mcp.types import CallToolRequestParams, ImageContent, TextContent
 from mcp_types import InputRequiredResult
 from pydantic import BaseModel, ConfigDict
 
-from . import __version__
+from . import __version__, doctor
 from .arguments import ArgumentMiddleware
 from .audit import AuditMiddleware
 from .confirmation import (
@@ -4764,6 +4765,32 @@ def _policy_report(system: Optional[str]) -> str:
     return "\n".join(lines)
 
 
+def _doctor_rules() -> str:
+    """The rules of this start in a line, for ``--doctor``."""
+    files = [name for name, rules in (
+        ("the machine-wide rules file", config.machine_rules),
+        (USER_FILE_NAME, config.user_rules)) if rules is not None]
+    return (f"Rules: transaction policy {_policy_words(config.policy)}"
+            + (", with " + " and ".join(files) if files
+               else ", no rules per SAP system")
+            + (", read-only mode" if config.read_only else "")
+            + ". --show-policy prints them")
+
+
+def _doctor_rules_on(sid: str, client: str) -> tuple[bool, str]:
+    """For ``--doctor``: whether the rules keep the assistant out of a
+    system, and what becomes of a save there."""
+    try:
+        if _attach_denied_by((sid, client)) is not None:
+            return True, ""
+        save = _save_rule((sid, client))
+    except (TypeError, ValueError):
+        return False, ""
+    if config.read_only:
+        return False, "A save is refused (read-only mode)."
+    return False, f"A save is {_SAVE_WORDS[save.mode]}."
+
+
 # ---------------------------------------------------------------------------
 # The rules of a session, in the result of an attach and of
 # sap_get_session_info
@@ -4987,14 +5014,20 @@ def main():
                              "'error' themselves")
     parser.add_argument("--audit-log", metavar="FILE",
                         help="Write audit log to FILE (JSON lines)")
-    parser.add_argument("--show-policy", nargs="?", const="", metavar="SYSTEM",
-                        help="Print the rules this start would run with and "
-                             "exit without starting the server: the "
-                             "transaction policy, the rules files read, and "
-                             "for SYSTEM (system ID and client, such as "
-                             "DEV/100) what counts there. A file that cannot "
-                             "be used stops it with the message a start "
-                             "gives: the way to test a file before a restart")
+    reports = parser.add_mutually_exclusive_group()
+    reports.add_argument("--doctor", action="store_true",
+                         help="Check this PC and SAP GUI, print what is "
+                              "missing and what to do about it, and exit "
+                              "without starting the server. Exit code 1 when "
+                              "there is a problem")
+    reports.add_argument("--show-policy", nargs="?", const="", metavar="SYSTEM",
+                         help="Print the rules this start would run with and "
+                              "exit without starting the server: the "
+                              "transaction policy, the rules files read, and "
+                              "for SYSTEM (system ID and client, such as "
+                              "DEV/100) what counts there. A file that cannot "
+                              "be used stops it with the message a start "
+                              "gives: the way to test a file before a restart")
     parser.add_argument("--code-mode", action="store_true",
                         help="EXPERIMENTAL: replace the tool catalog with "
                              "search/get_schema/tags/execute meta-tools; agents "
@@ -5004,14 +5037,29 @@ def main():
                         help="Enable debug logging")
     args = parser.parse_args()
 
+    def stop(message: str) -> NoReturn:
+        """End with the reason this start cannot be made. --doctor reports
+        it as one of its lines and goes on to look at the PC and SAP GUI."""
+        if args.doctor:
+            sys.exit(0 if doctor.run(
+                __version__, doctor.checks(start_problem=message)) else 1)
+        parser.error(message)
+
     # The launch option is for a script that starts this server as its own
     # child process. Over HTTP the launcher is not the client; in code mode
     # the script comes from the model.
     if args.client_approves and args.transport == "http":
-        parser.error("--client-approves works over stdio only, not with "
-                     "--transport http")
+        stop("--client-approves works over stdio only, not with "
+             "--transport http")
     if args.client_approves and args.code_mode:
-        parser.error("--client-approves cannot be used with --code-mode")
+        stop("--client-approves cannot be used with --code-mode")
+    if args.code_mode:
+        try:
+            import pydantic_monty  # noqa: F401  # fail fast, not on first execute
+        except ImportError:
+            stop("--code-mode requires the Monty sandbox. Install the extra: "
+                 "uv sync --extra code-mode  "
+                 "(or: pip install 'mcp-sap-gui[code-mode]')")
 
     if args.debug:
         logging.basicConfig(level=logging.DEBUG)
@@ -5036,25 +5084,25 @@ def main():
             policy_file=resolve_policy_file(args.policy_file),
         )
     except PolicyError as exc:
-        parser.error(f"transaction policy: {exc}")
+        stop(f"transaction policy: {exc}")
     # The same for the rules per SAP system. Their files have no option and
     # no variable: the machine-wide file is the one the registry names, the
     # user's is systems.json in the user's own folder, or there is none.
     try:
         machine_rules = machine_rules_at_start()
     except PolicyError as exc:
-        parser.error(f"machine-wide rules: {exc}")
+        stop(f"machine-wide rules: {exc}")
     try:
         user_rules = user_rules_at_start()
     except PolicyError as exc:
-        parser.error(f"rules per system: {exc}")
+        stop(f"rules per system: {exc}")
 
     # Same for the GetObjectTree switch: a mistyped site name would leave on
     # the very call it was meant to turn off.
     try:
         object_tree = _object_tree_settings()
     except ValueError as exc:
-        parser.error(str(exc))
+        stop(str(exc))
 
     # --allowed-transactions takes exact codes. An entry such as SU* is refused
     # here with the way to say it; left to ServerConfig it ended in a traceback.
@@ -5062,7 +5110,7 @@ def main():
         allowed_transactions = _normalize_transaction_list(args.allowed_transactions)
     except ValueError as exc:
         reason = str(exc).rstrip()
-        parser.error(
+        stop(
             f"--allowed-transactions: {reason}{'' if reason.endswith('.') else '.'} "
             "The option takes exact transaction "
             "codes. A pattern such as SU* goes in the allow list of a policy "
@@ -5092,6 +5140,10 @@ def main():
         detach_on_exit=args.detach_on_exit,
         strict_errors=args.strict_errors or strict_errors_from_env(os.environ),
     )
+    if args.doctor:
+        # Like --show-policy: nothing is started, nothing is audited.
+        sys.exit(0 if doctor.run(__version__, doctor.checks(
+            rules=_doctor_rules(), rules_on=_doctor_rules_on)) else 1)
     if args.show_policy is not None:
         # A check, not a run: nothing is started and nothing goes to the
         # audit log. The files were read as at a start, so a file that
@@ -5241,13 +5293,6 @@ def main():
                      args.profile, ", ".join(sorted(allowed_tags)))
 
     if args.code_mode:
-        try:
-            import pydantic_monty  # noqa: F401  # fail fast, not on first execute
-        except ImportError:
-            parser.error(
-                "--code-mode requires the Monty sandbox. Install the extra: "
-                "uv sync --extra code-mode  (or: pip install 'mcp-sap-gui[code-mode]')"
-            )
         mcp.add_transform(_build_code_mode_transform())
         logger.info("Code mode: tool catalog replaced with meta-tools "
                     "(search/get_schema/tags/execute)")

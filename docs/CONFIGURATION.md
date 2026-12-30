@@ -29,6 +29,7 @@ Options go after the package name in the client's server configuration, for exam
 | `--allowed-transactions T ...` | An allowlist of exact codes (no patterns); it restricts on top of the policy. For patterns, use a policy file with `--policy-preset strict` |
 | `--audit-log FILE` | Writes every tool call, question and answer as JSON lines. See [Audit log](SECURITY_GUIDE.md#audit-log) |
 | `--strict-errors` | Returns a failed result as an MCP error. See [Strict errors](#strict-errors) |
+| `--doctor` | Checks this PC, SAP GUI and the SAP systems you are logged on to, prints what is missing and what to do about it, and exits; nothing is started. Exit code 1 when there is a problem. See [Troubleshooting](TROUBLESHOOTING.md#start-here---doctor) |
 | `--show-policy [SYSTEM]` | Prints the rules this start would run with and exits; nothing is started. See [Checking the rules](SYSTEM_RULES.md#checking-the-rules) |
 | `--detach-on-exit` | On shutdown, leaves every SAP session open, also the ones the server opened with `sap_connect` |
 | `--transport stdio\|http` | `stdio` (default) or streamable HTTP. See [HTTP transport](#http-transport) |

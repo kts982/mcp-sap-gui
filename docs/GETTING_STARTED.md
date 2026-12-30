@@ -40,6 +40,12 @@ Restart the client (or reload its MCP servers) after adding the server.
 
 Open SAP Logon and log on as usual. The server attaches to the session that is already open, so your password never passes through the assistant. (`sap_connect` can open an SAP Logon entry with logon data from [environment variables](CONFIGURATION.md#environment-variables), but logging on yourself is the safer way.)
 
+To check the setup up to here, run this in a terminal. It says what is missing, if anything, and changes nothing:
+
+```powershell
+uvx "mcp-sap-gui[screenshots]" --doctor
+```
+
 ## 4. Ask something
 
 ```text
@@ -71,4 +77,4 @@ To stay on one release instead, put the version in the client's arguments: `mcp-
 
 ## If something does not work
 
-[Troubleshooting](TROUBLESHOOTING.md) covers the usual causes: SAP Logon not running, scripting not allowed, the tools not showing up in the client, an action that is blocked.
+Run the server's own check first, `uvx "mcp-sap-gui[screenshots]" --doctor`. [Troubleshooting](TROUBLESHOOTING.md) explains it and covers the usual causes: SAP Logon not running, scripting not allowed, the tools not showing up in the client, an action that is blocked.

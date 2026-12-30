@@ -1335,6 +1335,20 @@ class SAPGUIControllerBase:
         logger.info("Disconnected")
         return closed
 
+    @staticmethod
+    def _engine_version(engine: Any) -> str:
+        """The SAP GUI release of an engine, such as "8.10 PL1"; "" when it
+        cannot be read."""
+        try:
+            major = int(engine.MajorVersion)
+            patch = int(engine.Patchlevel)
+        except Exception as e:
+            logger.debug("SAP GUI version not readable: %s", e)
+            return ""
+        release = (f"{major // 1000}.{major % 1000 // 10:02d}"
+                   if major >= 1000 else str(major))
+        return f"{release} PL{patch}"
+
     def _read_session_traits(self) -> None:
         """Cache the SAP GUI release and the server's scripting mode.
 
@@ -1342,15 +1356,7 @@ class SAPGUIControllerBase:
         server and engine). MajorVersion is a number: 8100 for 8.10, 7700
         for 7.70.
         """
-        try:
-            major = int(self._application.MajorVersion)
-            patch = int(self._application.Patchlevel)
-            release = (f"{major // 1000}.{major % 1000 // 10:02d}"
-                       if major >= 1000 else str(major))
-            self.sap_gui_version = f"{release} PL{patch}"
-        except Exception as e:
-            logger.debug("SAP GUI version not readable: %s", e)
-            self.sap_gui_version = ""
+        self.sap_gui_version = self._engine_version(self._application)
         try:
             self.scripting_read_only = bool(
                 self._session.Info.ScriptingModeReadOnly
@@ -1661,6 +1667,57 @@ class SAPGUIControllerBase:
             connections.append(entry)
 
         return connections
+
+    def survey(self) -> Dict[str, List[Dict[str, Any]]]:
+        """What ``--doctor`` reports: every SAP GUI that answers, and for
+        each connection whether its sessions can be used.
+
+        Found the way every other call finds them (``_discover_connections``).
+        It binds nothing. A session that cannot be read has an empty system.
+
+        Raises:
+            SAPGUINotAvailableError: If no scripting engine is reachable.
+        """
+        found = self._discover_connections()
+        engines = [{"host": host, "version": self._engine_version(engine)}
+                   for host, _name, engine in self._iter_scripting_engines()]
+        connections = []
+        for _host, _name, _engine, conn in found:
+            try:
+                name = str(conn.Description or "")
+            except Exception:
+                name = ""
+            sessions = []
+            disabled = self._is_scripting_disabled(conn)
+            try:
+                count = 0 if disabled else int(conn.Children.Count)
+            except Exception:
+                count = 0
+            for i in range(count):
+                session: Dict[str, Any] = {
+                    "system": "", "client": "", "logged_on": False,
+                    "read_only": False}
+                try:
+                    info = conn.Children(i).Info
+                    session.update(system=str(info.SystemName or ""),
+                                   client=str(info.Client or ""),
+                                   logged_on=bool(info.User))
+                    session["read_only"] = bool(info.ScriptingModeReadOnly)
+                except Exception as e:
+                    logger.debug("Session not readable in full: %s", e)
+                sessions.append(session)
+            connections.append({"name": name, "scripting_disabled": disabled,
+                                "sessions": sessions})
+        return {"engines": engines, "connections": connections}
+
+    def saplogon_answers(self) -> bool:
+        """Whether SAP Logon can be reached at all, with or without scripting."""
+        self._ensure_com_initialized()
+        try:
+            return self._win32com.GetObject("SAPGUI") is not None
+        except Exception as e:
+            logger.debug("SAP Logon not reachable: %s", e)
+            return False
 
     # =========================================================================
     # Transaction & Navigation
