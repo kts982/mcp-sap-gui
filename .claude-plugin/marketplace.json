@@ -1,0 +1,15 @@
+{
+  "name": "kts982",
+  "description": "mcp-sap-gui: work in SAP GUI for Windows with an AI assistant.",
+  "owner": {
+    "name": "kts982",
+    "url": "https://github.com/kts982"
+  },
+  "plugins": [
+    {
+      "name": "mcp-sap-gui",
+      "source": "./plugin",
+      "description": "Work in SAP GUI for Windows: read screens and tables, fill fields, run transactions, save test evidence. A save asks you first. Windows only."
+    }
+  ]
+}

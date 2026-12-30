@@ -20,6 +20,8 @@ Without winget, use uv's own installer: `powershell -ExecutionPolicy ByPass -c "
 
 ## 2. Add the server to your assistant
 
+In Claude Code, GitHub Copilot CLI and Codex CLI the [plugin](../plugin/README.md) does this step for you and adds skills for the first setup and for test evidence. By hand, or with options of your own:
+
 Every client needs the same three things:
 
 ```text

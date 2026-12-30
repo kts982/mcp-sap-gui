@@ -9,12 +9,14 @@ on:
     paths:
       - "*.md"
       - "docs/**"
+      - "plugin/**"
       - "scripts/check_docs.py"
       - ".github/workflows/docs.yml"
   pull_request:
     paths:
       - "*.md"
       - "docs/**"
+      - "plugin/**"
       - "scripts/check_docs.py"
       - ".github/workflows/docs.yml"
   schedule:

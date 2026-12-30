@@ -55,6 +55,9 @@ jobs:
           print(f"Verified tag {actual} matches package and server.json versions.")
           PY
 
+      - name: Verify the plugin starts this version
+        run: python scripts/check_plugin.py
+
       # Outside the checkout: hatchling puts every file git does not ignore
       # into the sdist, and dist/ is published, uploaded and checksummed.
       - name: Extract release notes from CHANGELOG.md

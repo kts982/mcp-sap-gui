@@ -41,7 +41,7 @@ More, with example prompts: [What it can do](https://github.com/kts982/mcp-sap-g
    Transport: stdio
    ```
 
-   In the Claude Code CLI, for example: `claude mcp add sap-gui --scope user -- uvx "mcp-sap-gui[screenshots]"`. Every client: [Clients](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CLIENTS.md).
+   In the Claude Code CLI, for example: `claude mcp add sap-gui --scope user -- uvx "mcp-sap-gui[screenshots]"`. Claude Code, GitHub Copilot CLI and Codex CLI can install it as a [plugin](https://github.com/kts982/mcp-sap-gui/blob/master/plugin/README.md) instead, with skills for setup and test evidence. Every client: [Clients](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CLIENTS.md).
 3. Log on to SAP in SAP Logon, then ask: *"Connect to my open SAP session and tell me what system I'm on."*
 
 Step by step, including updating to a new release: [Getting started](https://github.com/kts982/mcp-sap-gui/blob/master/docs/GETTING_STARTED.md).
@@ -67,6 +67,7 @@ Details for admins, Basis and security teams: [Security guide](https://github.co
 | [Getting started](https://github.com/kts982/mcp-sap-gui/blob/master/docs/GETTING_STARTED.md) | Installing it and the first questions |
 | [What it can do](https://github.com/kts982/mcp-sap-gui/blob/master/docs/OVERVIEW.md) | What to ask, and what is covered |
 | [Clients](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CLIENTS.md) | Setup per MCP client, and which ones show the confirmation questions |
+| [Plugin](https://github.com/kts982/mcp-sap-gui/blob/master/plugin/README.md) | The server and four skills in one installation, for Claude Code, GitHub Copilot CLI and Codex CLI |
 | [Confirmations](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CONFIRMATIONS.md) | What asks, and what each answer does |
 | [Screenshots](https://github.com/kts982/mcp-sap-gui/blob/master/docs/SCREENSHOTS.md) | Marked and masked screenshots for test evidence, user guides and defect reports |
 | [Troubleshooting](https://github.com/kts982/mcp-sap-gui/blob/master/docs/TROUBLESHOOTING.md) | When something does not work |

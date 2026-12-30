@@ -12,6 +12,7 @@ An MCP server (FastMCP 4.x, Python 3.11+) that drives SAP GUI for Windows throug
 - `src/mcp_sap_gui/sap_controller.py`: `SAPGUIController`, composed from the mixins in `fields.py`, `tables.py`, `trees.py` and `discovery.py` on top of `controller.py` (`SAPGUIControllerBase`: connecting, sessions, screen info, GetObjectTree reads).
 - `session_manager.py`: the SAP session bound to each MCP session, and the single COM thread.
 - `confirmation.py`: confirmation points and the dialog helpers. `policy.py`: the transaction policy (presets, policy file). `systems.py`: the rules per SAP system (the user's `systems.json` and the machine-wide file a registry value names). `audit.py`: the JSON audit log. `doctor.py`: the report of `--doctor`. `strict.py`: `--strict-errors`. `preview.py`: `sap_preview`. `prompts.py`: workflow guides.
+- `plugin/`: the plugin for Claude Code (`.claude-plugin/plugin.json`) and for clients that read Agent Plugins (`plugin.json`, `mcp.json`), with its skills; `.claude-plugin/marketplace.json` lists it. `scripts/check_plugin.py` keeps it in step with the package.
 - `tests/`: pytest, no SAP GUI needed.
 - `docs/`: user documentation, one page per task; `docs/TOOLS.md` lists every tool. `README.md` is also the PyPI project page, so it links by absolute GitHub URL (`https://github.com/kts982/mcp-sap-gui/blob/master/...`); `scripts/check_docs.py` checks those links against the local files.
 
@@ -57,6 +58,7 @@ python scripts/check_docs.py
 
 ### Docs and data
 
+- The plugin's skills name tools and their parameters: renaming one also changes `plugin/skills/` (`tests/test_plugin.py`). The plugin starts the server in one way only, without options; a skill has no `allowed-tools`, and no text in `plugin/` says how to answer or skip the save question (`scripts/check_plugin.py`). After a version bump, `python scripts/check_plugin.py --write` sets the version in the plugin.
 - A user-visible change gets an entry under `## Unreleased` in `CHANGELOG.md`. Adding, removing or renaming a tool also updates `docs/TOOLS.md` and the tool count at its top, the only page that states it.
 - No real system IDs, client numbers, user names, host names or customer object names in committed files: code, tests, docs and commit messages. Use `DEV`, `100` and `TESTUSER`, as the tests do.
 - Do not bump versions or edit release metadata (`pyproject.toml` version, `server.json`, `__init__.py`); the maintainer releases.

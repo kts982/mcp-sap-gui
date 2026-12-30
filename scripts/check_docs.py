@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKDOWN_FILES = [
     ROOT / "README.md", ROOT / "CHANGELOG.md", ROOT / "AGENTS.md", ROOT / "CONTRIBUTING.md",
     ROOT / "SECURITY.md", *sorted((ROOT / "docs").rglob("*.md")),
+    *sorted((ROOT / "plugin").rglob("*.md")),
 ]
 
 LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
