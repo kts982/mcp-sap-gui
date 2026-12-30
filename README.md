@@ -58,7 +58,7 @@ Details for admins, Basis and security teams: [Security guide](https://github.co
 
 ## Which clients show the confirmation questions
 
-The **Claude Code CLI**, the **GitHub Copilot CLI**, **VS Code with GitHub Copilot** and the **Codex CLI** show them. The **Claude desktop app** does not, so a save is refused there: the assistant can fill the screen, and you press Save in SAP GUI yourself. Tested versions and dates, and the other clients: [Clients](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CLIENTS.md#which-clients-show-the-confirmation-questions).
+**Claude Code** (the CLI, and the Code tab of an up-to-date Claude desktop app), the **GitHub Copilot CLI**, **VS Code with GitHub Copilot** and the **Codex CLI** show them. The **Chat tab of the Claude desktop app** does not, so a save is refused there: the assistant can fill the screen, and you press Save in SAP GUI yourself. Tested versions and dates, and the other clients: [Clients](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CLIENTS.md#which-clients-show-the-confirmation-questions).
 
 ## Documentation
 
@@ -80,7 +80,7 @@ The **Claude Code CLI**, the **GitHub Copilot CLI**, **VS Code with GitHub Copil
 
 ## What's new
 
-**0.7.1** lets you name a test system where a save is sent without a question: `"save": "allow"` in your `systems.json`. Such a system can then be used from a client that does not show the questions, such as the Claude desktop app. On every other system a save asks as before. The rules per SAP system came with 0.7.0: where the assistant may work, which transactions it may start there, and what happens at a save. What to check when you update, and every change: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
+**0.7.1** lets you name a test system where a save is sent without a question: `"save": "allow"` in your `systems.json`. Such a system can then be used from a client that does not show the questions, such as the Chat tab of the Claude desktop app. On every other system a save asks as before. The rules per SAP system came with 0.7.0: where the assistant may work, which transactions it may start there, and what happens at a save. What to check when you update, and every change: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
 
 ## Contributing
 

@@ -11,6 +11,7 @@ Every release and what changed for someone running the server. The [GitHub relea
 ### Documentation
 
 - **A page for screenshots: [Screenshots for documents and tests](docs/SCREENSHOTS.md).** What `sap_screenshot` can do for test evidence, user guides and defect reports, with prompts to copy: frame a field, black out a value, show only one part of the screen, add a caption with system, transaction and time. Until now only the tool reference said so.
+- **The Code tab of the Claude desktop app shows the confirmation questions.** Tested on 20.10192.1; the app does it since 19.39161.1 (17 December 2026). A server you added to Claude Code can then save there after your yes. The Chat tab still does not support the questions. ([Clients](docs/CLIENTS.md#claude-desktop-app))
 
 ## 0.7.1 — 2026-12-24
 

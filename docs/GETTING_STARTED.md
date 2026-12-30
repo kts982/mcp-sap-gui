@@ -6,7 +6,7 @@ This page takes you from nothing to a first answer from SAP in your AI assistant
 
 - **Windows** with **SAP GUI for Windows** installed, and SAP Logon running (or a session in SAP Business Client, experimental).
 - **SAP GUI Scripting allowed**, in your SAP GUI options and on the SAP system. The second one is up to your Basis team: [Preparing SAP](SAP_SETUP.md) has what to ask for.
-- **An AI assistant that supports MCP servers**, ideally one that shows the server's confirmation questions, so that you can approve a save. The Claude Code CLI, GitHub Copilot (CLI and VS Code) and the Codex CLI do; the Claude desktop app does not. Details per client: [Clients](CLIENTS.md).
+- **An AI assistant that supports MCP servers**, ideally one that shows the server's confirmation questions, so that you can approve a save. Claude Code (CLI, and the Code tab of the Claude desktop app), GitHub Copilot (CLI and VS Code) and the Codex CLI do; the Chat tab of the Claude desktop app does not. Details per client: [Clients](CLIENTS.md).
 
 ## 1. Install uv
 
