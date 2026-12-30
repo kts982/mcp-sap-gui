@@ -11,7 +11,7 @@ The server works with any MCP client that can start a local `stdio` server. What
 | VS Code with GitHub Copilot | 1.148.0 | 2026-11-29 | 2026-07-28 | Shown |
 | Codex CLI | 0.165.0 | 2026-10-28 | 2025-06-18 | Shown: True / False |
 | Claude desktop app, Code tab | 20.10192.1 (bundled Claude Code 2.1.358) | 2026-12-30 | 2026-07-28 | Shown: a card with a checkbox ("Yes, save") and Submit. Before 19.39161.1 the app declined at once, without showing anything |
-| Claude desktop app, Chat (includes Cowork) | 6.28899.6 | 2026-12-01 | 2025-11-25 | Not supported |
+| Claude desktop app, Chat (includes Cowork) | 20.10192.1 | 2026-12-30 | 2025-11-25 | Not supported |
 
 In a client that does not show them, the assistant can still work: it starts transactions, reads screens and fills them. A save, a popup answer that may save and any call at a confirmation point are refused, and the refusal says why and what you can do: what the assistant entered stays on the screen, and you can press Save in SAP GUI yourself. Nothing that needs an answer is done without one. When the client declared no support for the questions, the assistant learns it as soon as it attaches to a SAP session, and is told to tell you.
 
@@ -119,7 +119,7 @@ The **Code** tab shows the confirmation questions since version 19.39161.1 (17 D
   ```
 
   Quit the app from the tray icon and start it again after editing the file.
-- **Code** is Claude Code. It uses the same configuration as the Claude Code CLI above: add the server there, and the questions show. The tab also lists the servers of the app's file, but reaches them through the same client as Chat, which did not support the questions when we tested it (1 December 2026).
+- **Code** is Claude Code. It uses the same configuration as the Claude Code CLI above: add the server there, and the questions show. The tab also lists the servers of the app's file, but reaches them through the same client as Chat, which does not support the questions.
 
 ## Google Antigravity
 
