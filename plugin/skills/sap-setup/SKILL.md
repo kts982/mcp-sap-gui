@@ -36,8 +36,13 @@ the output. The output names open SAP systems.
 The plugin starts its own server, named `sap-gui`, with the default settings. If
 the user added this server by hand before, both can run side by side, and the
 plugin's server does not have the options of the other one, such as
-`--read-only` or `--confirm`. List the servers (`claude mcp list`,
-`codex mcp list`, `copilot mcp list`, or the program's own list).
+`--read-only` or `--confirm`.
+
+Look at your own tools: are the `sap_*` tools there twice, from two servers? If
+so, look at the entry added by hand, and at that one only
+(`claude mcp get sap-gui`, `codex mcp get sap-gui`, `copilot mcp get sap-gui`).
+Do not print the configuration of all servers: it can hold keys and passwords of
+the others, and they would end up in this chat.
 
 - The entry added by hand has options of its own: tell the user that the plugin
   does not have them. The safe choice is to keep that entry and turn the plugin

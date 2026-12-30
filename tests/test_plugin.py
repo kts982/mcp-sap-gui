@@ -142,7 +142,7 @@ class TestFiles:
 
     @pytest.mark.parametrize("text", [
         "--client-approves save", '"save": "allow"', '"save" : "allow"', "save: allow",
-        "--transport http", "--code-mode", "SAP_PASSWORD",
+        "--transport http", "--code-mode", "SAP_PASSWORD", "claude mcp list",
     ])
     @pytest.mark.parametrize("name", ["README.md", "skills/sap-setup/SKILL.md"])
     def test_no_text_opens_a_gate(self, copy, name, text):

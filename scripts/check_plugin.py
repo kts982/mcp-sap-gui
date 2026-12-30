@@ -35,10 +35,12 @@ FRONT_MATTER_RE = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 SKILL_KEYS = {"name", "description", "compatibility"}
 
 # A text of the plugin reaches the assistant. None may name the settings that
-# answer or skip the save question, or start the server in another way.
+# answer or skip the save question, or start the server in another way. Nor may
+# one have it list all MCP servers: that prints their keys into the chat (seen
+# in the first test of sap-setup).
 FORBIDDEN_RE = re.compile(
     r"client[-_]approves|\"save\"\s*:\s*\"allow\"|save:\s*allow"
-    r"|--(?:transport|host|port|code-mode)\b|SAP_PASSWORD",
+    r"|--(?:transport|host|port|code-mode)\b|SAP_PASSWORD|\bmcp\s+list\b",
     re.IGNORECASE,
 )
 
