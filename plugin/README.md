@@ -34,14 +34,16 @@ copilot plugin marketplace add kts982/mcp-sap-gui
 copilot plugin install mcp-sap-gui@kts982
 ```
 
-**Codex CLI**
+**Codex** (the desktop app uses what you install here)
 
 ```powershell
 codex plugin marketplace add kts982/mcp-sap-gui
 codex plugin add mcp-sap-gui@kts982
 ```
 
-Then start a new session and ask: "Check my SAP GUI setup."
+Then start a new session and ask: "Check my SAP GUI setup, including the confirmation question test." If the assistant takes another skill, name this one: "Use the /sap-setup skill."
+
+Tested with this plugin on 30 December 2026, each with a confirmation question that a person saw and answered: Claude Code 2.1.358, the Code tab of the Claude desktop app 20.10192.1, GitHub Copilot CLI 1.0.129, Codex CLI 0.180.0 and the Codex desktop app 26.1218.14179.0.
 
 ## The skills
 
