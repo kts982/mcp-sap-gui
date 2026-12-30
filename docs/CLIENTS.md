@@ -9,7 +9,8 @@ The server works with any MCP client that can start a local `stdio` server. What
 | Claude Code CLI | 2.1.312 | 2026-10-28 | 2026-07-28 | Shown: a checkbox ("Yes, save") and Accept |
 | GitHub Copilot CLI | 1.0.105 | 2026-10-28 | 2026-07-28 | Shown: Yes / No |
 | VS Code with GitHub Copilot | 1.148.0 | 2026-11-29 | 2026-07-28 | Shown |
-| Codex CLI | 0.165.0 | 2026-10-28 | 2025-06-18 | Shown: True / False |
+| Codex CLI | 0.180.0 | 2026-12-30 | 2026-07-28 | Shown |
+| Codex desktop app | 26.1218.14179.0 (Codex 0.180.0-alpha.5.1) | 2026-12-30 | 2026-07-28 | Shown: a card with Yes / No and Accept |
 | Claude desktop app, Code tab | 20.10192.1 (bundled Claude Code 2.1.358) | 2026-12-30 | 2026-07-28 | Shown: a card with a checkbox ("Yes, save") and Submit. Before 19.39161.1 the app declined at once, without showing anything |
 | Claude desktop app, Chat (includes Cowork) | 20.10192.1 | 2026-12-30 | 2025-11-25 | Not supported |
 
@@ -90,7 +91,9 @@ Notes:
 codex mcp add sap-gui -- uvx "mcp-sap-gui[screenshots]"
 ```
 
-That writes `~/.codex/config.toml`. Add a longer tool timeout there by hand: Codex waits for a confirmation question inside the tool call, and its default of 60 seconds can cut you off while you read the question.
+That writes `~/.codex/config.toml`. You can take your time with a confirmation question: with Codex 0.180.0 an answer after more than two and a half minutes still counted, without any setting.
+
+An older Codex that speaks MCP 2025-06-18 (seen with 0.165.0) waits for the question inside the tool call, and its default of 60 seconds can cut you off while you read. Update Codex, or add a longer tool timeout to the file by hand:
 
 ```toml
 [mcp_servers.sap-gui]

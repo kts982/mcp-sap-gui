@@ -60,7 +60,7 @@ The client lists the server as failed. The reason is the server's last message: 
 - **A save is asked about, or refused, although `systems.json` says `"save": "allow"`**: run `--show-policy` with the system and client the session is on, for example `DEV/100`; its line about the save says what counts and why. The value does not count over HTTP or with `--code-mode`, a stricter machine-wide rules file wins, and the file is read once, at the start of the server ([Saves without a question](SYSTEM_RULES.md#saves-without-a-question)).
 - **"declined by user"**: you, or the client, answered no. Nothing was done.
 - **"changed before the answer arrived"**: the SAP screen or popup changed while the question was open. Ask again.
-- **The client gives up while the question is still open** (Codex, after 60 seconds by default): raise the client's tool timeout, see [Clients](CLIENTS.md#codex-cli).
+- **The client gives up while the question is still open** (an older Codex, after 60 seconds by default): update the client or raise its tool timeout, see [Clients](CLIENTS.md#codex-cli).
 
 ## The action is blocked
 

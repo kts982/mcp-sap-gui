@@ -20,6 +20,7 @@ Every release and what changed for someone running the server. The [GitHub relea
 
 - **A page for screenshots: [Screenshots for documents and tests](docs/SCREENSHOTS.md).** What `sap_screenshot` can do for test evidence, user guides and defect reports, with prompts to copy: frame a field, black out a value, show only one part of the screen, add a caption with system, transaction and time. Until now only the tool reference said so.
 - **The Code tab of the Claude desktop app shows the confirmation questions.** Tested on 20.10192.1; the app does it since 19.39161.1 (17 December 2026). A server you added to Claude Code can then save there after your yes. The Chat tab still does not support the questions. ([Clients](docs/CLIENTS.md#claude-desktop-app))
+- **Codex no longer needs a longer tool timeout for the confirmation questions, and its desktop app shows them too.** Tested with Codex CLI 0.180.0, where an answer after more than two and a half minutes counted, and with the desktop app 26.1218.14179.0. An older Codex (seen with 0.165.0) still gives up after 60 seconds by default. ([Clients](docs/CLIENTS.md#codex-cli))
 
 ## 0.7.1 — 2026-12-24
 
