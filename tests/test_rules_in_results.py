@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from fastmcp import Client
@@ -582,6 +583,44 @@ class TestInTheResults:
         for old, new in zip(before, after):
             assert list(new) == [*old, "rules"]
             assert {key: new[key] for key in old} == old
+
+
+class TestTheConfirmationPoints:
+    """sap_set_confirmation_points lists save as always on. Where a rule per
+    system decides at a save, that alone was wrong (seen with a system whose
+    saves need no question)."""
+
+    @pytest.fixture
+    def points(self, tools, monkeypatch):
+        def _points(**settings):
+            controller = tools(Sessions(OPEN), **settings)
+            manager = MagicMock()
+            manager.get_confirmation_points.return_value = set()
+            monkeypatch.setattr(server, "_session_mgr", manager)
+            monkeypatch.setattr(server, "_forget_when_session_ends", lambda *a: None)
+            monkeypatch.setattr(server, "_session_key", lambda ctx: "one")
+            result = _run(server.sap_set_confirmation_points(["field_writes"], FakeCtx()))
+            assert controller.system_reads == 0
+            return result
+        return _points
+
+    @pytest.mark.parametrize("settings", [
+        dict(user='{"systems": {"DEV/100": {"save": "allow"}}}'),
+        dict(user='{"systems": {"PRD": {"save": "deny"}}}'),
+        dict(machine='{"default": {"save": "ask-user"}}'),
+    ])
+    def test_a_rule_for_saves_is_named(self, points, settings):
+        result = points(**settings)
+        assert result["always_on"] == ["save"]
+        assert "rules.save" in result["save_note"]
+
+    @pytest.mark.parametrize("settings", [
+        {},
+        dict(user='{"default": {"save": "ask"}}'),
+        dict(user='{"systems": {"PRD": {"transactions": "strict"}}}'),
+    ])
+    def test_without_one_the_result_is_as_before(self, points, settings):
+        assert "save_note" not in points(**settings)
 
 
 # ===========================================================================

@@ -4225,6 +4225,15 @@ async def sap_preview(
 # Confirmation point tools
 # ===========================================================================
 
+#: The points hold on every SAP system, so "save: always on" alone is wrong
+#: where a rule refuses a save or sends it without a question.
+SAVE_BY_RULE_NOTE = (
+    "What happens at a save depends on the SAP system here: a rule per system "
+    "decides instead of the save point. rules.save in the result of "
+    "sap_get_session_info says it for the system you are attached to."
+)
+
+
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_set_confirmation_points(
     points: list[Literal["batch_fields", "field_writes", "transactions",
@@ -4251,7 +4260,8 @@ async def sap_set_confirmation_points(
       dialog, unless the call names a system with exactly one open session.
 
     'save' (F11 / Save key, Save toolbar button) is always on and cannot be
-    turned off. Points set by the server's --confirm flag cannot be removed
+    turned off; where a rule per SAP system decides instead, the result has
+    save_note. Points set by the server's --confirm flag cannot be removed
     either. Adding a point is silent; *removing* one asks the user first, and
     a declined removal keeps the point.
 
@@ -4325,7 +4335,7 @@ async def sap_set_confirmation_points(
         )
     else:
         message = f"Active confirmation points: {', '.join(active)}"
-    return {
+    result = {
         "points": points_with_provenance(floor, stored),
         "active": active,
         "removal_declined": declined,
@@ -4333,6 +4343,9 @@ async def sap_set_confirmation_points(
         "settable": list(SETTABLE_POINTS),
         "message": message,
     }
+    if config.save_by_system:
+        result["save_note"] = SAVE_BY_RULE_NOTE
+    return result
 
 
 # ===========================================================================

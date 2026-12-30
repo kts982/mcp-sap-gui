@@ -12,6 +12,10 @@ Every release and what changed for someone running the server. The [GitHub relea
 
 - **The server no longer asks PyPI for a newer FastMCP when it starts.** FastMCP, the library it is built on, did that for its start banner, which no MCP client shows. Where PyPI cannot be reached, each start waited up to 2 seconds for it. The server itself now needs no network to start.
 
+### Fixed
+
+- **`sap_set_confirmation_points` no longer says only "save: always on" where a rule per SAP system decides.** With a `save` rule in `systems.json` or in the machine-wide file the result has a `save_note` that points to the rule of the system. What happens at a save has not changed.
+
 ### Documentation
 
 - **A page for screenshots: [Screenshots for documents and tests](docs/SCREENSHOTS.md).** What `sap_screenshot` can do for test evidence, user guides and defect reports, with prompts to copy: frame a field, black out a value, show only one part of the screen, add a caption with system, transaction and time. Until now only the tool reference said so.
