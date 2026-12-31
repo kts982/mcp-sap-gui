@@ -14,6 +14,7 @@ Every release and what changed for someone running the server. The [GitHub relea
 
 ### Fixed
 
+- **A screenshot of plain SAP GUI no longer depends on what lies in front of it.** `sap_screenshot` and `sap_preview` had SAP GUI take the image (`HardCopy`), which brings its window to the front and copies the screen. Once, on SAP GUI 8.10, the image was the application in front instead of SAP. Now the window is rendered by its handle, as in SAP Business Client since 0.6.2, and SAP GUI stays where it is. This needs the `screenshots` extra; without it, or where Windows cannot render the window, SAP GUI takes the image as before, and the result says `capture: hardcopy`.
 - **`sap_set_confirmation_points` no longer says only "save: always on" where a rule per SAP system decides.** With a `save` rule in `systems.json` or in the machine-wide file the result has a `save_note` that points to the rule of the system. What happens at a save has not changed.
 
 ### Documentation

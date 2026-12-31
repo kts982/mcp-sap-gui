@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List
 
 from .capture import (
+    WindowMinimizedError,
     annotate_png,
     cell_scale,
     cut_at_frame,
@@ -19,6 +20,7 @@ from .capture import (
     is_embedded,
     is_maximized,
     physical_width,
+    print_plain_window_png,
     print_window_png,
     scale_outward,
 )
@@ -1884,13 +1886,13 @@ class DiscoveryMixin:
             )
             capture_path = capture_file.name
             capture_file.close()
-            origin, method = self._capture_window(window, capture_path)
+            origin, method, frame = self._capture_window(window, capture_path)
             if not os.path.isfile(capture_path) or os.path.getsize(capture_path) == 0:
                 raise SAPGUIError("SAP GUI did not write the screenshot file")
 
             if highlight or mask or caption.strip():
                 self._annotate_capture(
-                    window, capture_path, origin, highlight, mask, before,
+                    window, capture_path, origin, frame, highlight, mask, before,
                     caption.strip(), include_context, isolate, window_id,
                 )
             self._save_new(capture_path, target)
@@ -1936,8 +1938,8 @@ class DiscoveryMixin:
                 os.remove(target)
                 raise
 
-    def _annotate_capture(self, window, path: str, origin, highlight, mask, before,
-                          caption: str, include_context: bool, isolate: bool,
+    def _annotate_capture(self, window, path: str, origin, frame: int, highlight, mask,
+                          before, caption: str, include_context: bool, isolate: bool,
                           window_id: str) -> None:
         """Draw the targets onto the capture, once the screen is known not to have moved."""
         if before:
@@ -1946,7 +1948,7 @@ class DiscoveryMixin:
                     "The screen changed during the capture (scrolled or moved); "
                     "nothing saved. Retry."
                 )
-            origin, size, frame, k = self._image_origin(window, path, origin)
+            origin, size, frame, k = self._image_origin(window, path, origin, frame)
             boxes = [(left - origin[0], top - origin[1], width, height)
                      for left, top, width, height in before]
             if k != 1:  # SAP's screen units are not the image's pixels: one unit is k pixels
@@ -1965,7 +1967,7 @@ class DiscoveryMixin:
             isolate=isolate,
         )
 
-    def _image_origin(self, window, path: str, origin) -> tuple:
+    def _image_origin(self, window, path: str, origin, frame: int = 0) -> tuple:
         """Where the image is on the screen: ``((left, top), (width, height), frame, k)``.
 
         The image has to be the window SAP reports, pixel for pixel, or the same
@@ -1977,27 +1979,32 @@ class DiscoveryMixin:
         when the sizes are equal, and when it is not the origin is SAP's own, in
         SAP's units. One more case differs by
         design: SAP reports a maximized window with its invisible frame
-        (3224x1940 at -12,-12 on a screen 3200 wide) and ``HardCopy`` leaves the
-        frame out (3200x1916). The image then starts one frame width inside the
-        window, on every side the same; *frame* is that width, 0 in every other
-        case.
+        (3224x1940 at -12,-12 on a screen 3200 wide) and the image is without it
+        (3200x1916). The image then starts one frame width inside the window, on
+        every side the same; the *frame* returned is that width in image pixels,
+        0 in every other case. The capture says how much it cut off (*frame*);
+        for ``HardCopy`` it follows from the two sizes.
         """
         size = self._png_size(path)
         reported = (int(window.Width), int(window.Height))
         hardcopy = origin is None
         if hardcopy:  # SAP's own window origin
             origin = (int(window.ScreenLeft), int(window.ScreenTop))
-        if size == reported:
-            return origin, size, 0, 1.0
+        # The whole window in image pixels, with what the capture cut off.
+        full = size and (size[0] + 2 * frame, size[1] + 2 * frame)
+        if full == reported:
+            return (origin[0] + frame, origin[1] + frame), size, frame, 1.0
         if hardcopy and size is not None and self._window_is_maximized(window):
             extra_width, extra_height = reported[0] - size[0], reported[1] - size[1]
             if extra_width == extra_height and extra_width > 0 and extra_width % 2 == 0:
                 frame = extra_width // 2
                 return (origin[0] + frame, origin[1] + frame), size, frame, 1.0
-        if size is not None and reported[0] > 0 and reported[1] > 0:
-            k = size[0] / reported[0]
-            if 0.25 <= k <= 4 and abs(k - 1) > 0.02 and abs(size[1] - reported[1] * k) <= 1:
-                return (int(window.ScreenLeft), int(window.ScreenTop)), size, 0, k
+        if full is not None and reported[0] > 0 and reported[1] > 0:
+            k = full[0] / reported[0]
+            if 0.25 <= k <= 4 and abs(k - 1) > 0.02 and abs(full[1] - reported[1] * k) <= 1:
+                inside = frame / k  # in SAP's units
+                return (int(window.ScreenLeft) + inside,
+                        int(window.ScreenTop) + inside), size, frame, k
         raise SAPGUIError(
             f"The image is {size} but SAP reports the window as "
             f"{reported} (display scaling?); not drawing on it, nothing saved."
@@ -2029,12 +2036,15 @@ class DiscoveryMixin:
             os.remove(copy.name)
 
     def _capture_window(self, window, path: str):
-        """Capture *window* into *path*; return ``((left, top) | None, method)``.
+        """Capture *window* into *path*; return ``((left, top) | None, method, frame)``.
 
-        Embedded in Business Client, ``HardCopy`` copies the screen, so the
-        window is rendered by its handle (``PrintWindow``) and a minimized
-        window or a hidden tab is refused; there is no fallback. On plain SAP
-        GUI ``HardCopy`` draws the window itself; only a minimized one is refused.
+        The window is rendered by its handle (``PrintWindow``): ``HardCopy``
+        copies the screen. In Business Client a minimized window or a hidden tab
+        is refused and there is no fallback. On plain SAP GUI a minimized window
+        is refused; where the window cannot be rendered (no Pillow, no handle),
+        ``HardCopy`` takes the image. It raises the SAP window first, so another
+        application in front is nearly always left out, but not always (seen
+        once on 8.10). *frame* is what was cut off a maximized window.
 
         The host is that of the session's main window too: a popup in Business
         Client is a top-level dialog of its own, and with Business Client
@@ -2048,11 +2058,19 @@ class DiscoveryMixin:
                     "The SAP window gives no handle to capture it by, and in "
                     "Business Client there is no other way."
                 )
-            return print_window_png(hwnd, path), "printwindow"
+            return print_window_png(hwnd, path), "printwindow", 0
         if window.Iconic is True:
-            raise SAPGUIError("The SAP window is minimized; restore it and retry.")
+            raise WindowMinimizedError("The SAP window is minimized; restore it and retry.")
+        if hwnd:
+            try:
+                origin, frame = print_plain_window_png(hwnd, path)
+                return origin, "printwindow", frame
+            except WindowMinimizedError:
+                raise
+            except Exception as e:
+                logger.info("PrintWindow failed (%s); using HardCopy", e)
         window.HardCopy(path, _HARDCOPY_PNG)
-        return None, "hardcopy"
+        return None, "hardcopy", 0
 
     def _screen_boxes(self, window_id: str, mask, highlight) -> list:
         """Boxes of the mask targets, then the highlight ones.
