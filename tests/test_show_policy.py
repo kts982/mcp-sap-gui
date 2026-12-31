@@ -215,7 +215,11 @@ class TestTheReport:
 
         assert server._policy_report(system) == (
             HEAD + "Transaction policy: preset 'default' (built in, no policy "
-            "file)\n" + FILES + "\n" + what_counts + SESSION_COMMANDS)
+            "file)\n" + FILES + "\n" + what_counts + (
+                SESSION_COMMANDS.replace("may save.\n", "may save. There it also refuses "
+                                         "what looks like a save or a post by its text, "
+                                         "icon or function code.\n")
+                if system.startswith("QAS") else SESSION_COMMANDS))
 
     @pytest.mark.parametrize("machine,user,system,said", [
         ('{"systems": {"PRD": {"attach": "deny"}}}', None, "PRD/100",

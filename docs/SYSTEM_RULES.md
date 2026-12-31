@@ -120,7 +120,7 @@ On a system whose rule says `deny`, the server reads the label of what is about 
 
 What keeps only your own view or a file passes: Save Layout, Save as Variant, Save to PC file, Save Trace.
 
-The words are known in English and German, where they were tried on the function texts of a test system. The word for *Save* is in the list for every logon language of SAP, as SAP translates it, and the word for *Post* for French, Spanish, Portuguese, Italian and Dutch; these are not tried. *Activate*, *Release* and the questions of popups are known in English and German only. In other languages the icons and the function codes still count.
+The words are known in English and German, where they were tried on the function texts of a test system. The word for *Save* is in the list for 39 languages, as SAP translates it in SAPUI5, and the word for *Post* for French, Spanish, Portuguese, Italian and Dutch; these are not tried. *Activate*, *Release* and the questions of popups are known in English and German only. In other languages the icons and the function codes still count.
 
 A rule by words has gaps. The server does not recognise:
 
