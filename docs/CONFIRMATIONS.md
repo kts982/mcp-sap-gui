@@ -34,6 +34,8 @@ The server recognises a save by how it is sent, not by what it does in SAP. What
 - A save through a menu (for example Table View → Save in SM30) or through a Save button in an ALV or application toolbar: those element IDs differ by screen and logon language, so the server cannot recognise them as a save.
 - An application button or function that posts or changes data (Execute, Activate, Post, an ALV "More Methods" entry), or a function code typed into the command field.
 
+A popup that asks about saving is recognised by its words: the word for *save* in 39 languages, as SAP translates it in SAPUI5. Only popups in English and German were seen on a real system. One that asks about saving in other words gets no question.
+
 To be asked before every action that can change something, switch on `all_writes`. The SAP user's authorizations remain the boundary for what can change at all.
 
 ## What a question looks like

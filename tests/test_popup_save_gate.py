@@ -577,6 +577,63 @@ def test_one_button_unread_popup_is_not_asked(controller):
     assert controller.plan_popup_action("confirm")["save_risk"] is False
 
 
+# "Save" as SAP translates it (SEMANTIC_CONTROL_SAVE in the message bundles of
+# OpenUI5), by language.
+SAVE_IN = {
+    "ar": "\u062d\u0641\u0638", "bg": "Запазване", "ca": "Desar", "cs": "Uložit", "da": "Gem",
+    "de": "Sichern", "el": "Αποθήκευση", "en": "Save", "es": "Guardar", "et": "Salvesta",
+    "fi": "Tallenna", "fr": "Sauvegarder", "he": "\u05e9\u05de\u05d5\u05e8", "hi": "सहेजें",
+    "hr": "Snimi", "hu": "Mentés", "it": "Salva", "ja": "保存", "kk": "Сақтау", "ko": "저장",
+    "lt": "Įrašyti", "lv": "Saglabāt", "ms": "Simpan", "nl": "Opslaan", "no": "Lagre",
+    "pl": "Zapisz", "pt": "Gravar", "ro": "Salvare", "ru": "Сохранить", "sh": "Sačuvaj",
+    "sk": "Uložiť", "sl": "Shranjevanje", "sv": "Spara", "th": "เก็บบันทึก", "tr": "Sakla",
+    "uk": "Зберегти", "vi": "Lưu", "zh": "保存", "zf": "儲存",
+}
+
+
+@pytest.mark.parametrize("language", SAVE_IN)
+def test_a_popup_about_saving_is_known_in_every_language(controller, language):
+    word = SAVE_IN[language]
+    asks = {"window_id": "wnd[1]", "title": "", "texts": [f"4711: {word}?"],
+            "buttons": [{"text": "1", "tooltip": ""}, {"text": "2", "tooltip": ""}]}
+    other = {**asks, "texts": ["4711?"]}
+    yes = asks["buttons"][0]
+    assert controller._popup_save_risk(asks, yes)
+    assert not controller._popup_save_risk(other, yes)
+    for label in (word, word.upper(), f"{word} (F11)"):
+        assert controller._popup_save_risk(other, {"text": "", "tooltip": label}), label
+
+
+@pytest.mark.parametrize("text, about_saving", [
+    # Questions about entries that were not saved, in other forms of the word.
+    ("Unsaved data will be lost. Exit?", True),
+    ("Nicht gesicherte Daten gehen verloren. Beenden?", True),
+    ("Les données non sauvegardées seront perdues.", True),
+    ("Os dados não gravados serão perdidos. Sair?", True),
+    ("Los datos no grabados se perderán. ¿Salir?", True),
+    ("¿Desea grabar primero las modificaciones?", True),
+    ("Dati non salvati. Uscire?", True),
+    ("Niet-opgeslagen gegevens gaan verloren.", True),
+    ("Niezapisane dane zostaną utracone.", True),
+    ("Neuložená data budou ztracena.", True),
+    ("Несохраненные данные будут потеряны.", True),
+    ("Vil du gemme ændringerne?", True),
+    ("Osparade data går förlorade.", True),
+    # Words that only look like one of them.
+    ("Delete order 4711?", False),
+    ("Auftrag 4711 löschen?", False),
+    ("Allgemeine Daten gem. Vorgabe übernehmen?", False),
+    ("Document 4711: release payment?", False),
+    ("Change the salvage value?", False),
+    ("¿Cambiar la clase de desarrollo?", False),
+    ("Metallenes Teil ersetzen?", False),
+])
+def test_what_a_question_is_about(controller, text, about_saving):
+    popup = {"window_id": "wnd[1]", "title": "", "texts": [text],
+             "buttons": [{"text": "1", "tooltip": ""}, {"text": "2", "tooltip": ""}]}
+    assert controller._popup_save_risk(popup, popup["buttons"][0]) is about_saving
+
+
 @pytest.mark.parametrize("button, is_cancel", [
     ({"text": "Cancel   (F12)", "tooltip": ""}, True),
     ({"text": "", "tooltip": "Cancel   (F12)"}, True),

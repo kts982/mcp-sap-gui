@@ -7,6 +7,8 @@ session list for the attach picker, the points for a removal. These tests
 change SAP between the question round and the answer round.
 """
 
+import json
+import logging
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -18,6 +20,7 @@ from mcp_types import ElicitResult as WireElicitResult
 from mcp_types import InputRequiredResult
 
 from mcp_sap_gui import confirmation, server
+from mcp_sap_gui.systems import USER, parse_systems_file
 from tests.conftest import MCP_TEST_ERA
 from tests.test_attach import DEV_1, DEV_2, FakeController, _connections
 
@@ -248,6 +251,90 @@ async def test_popup_button_press_counts_only_for_the_popup_shown(default_config
     controller.press_button.assert_not_called()
 
 
+# The popup the user was asked about is closed in SAP GUI, and the program asks
+# the next thing: not about saving, so no question is due for it.
+SAVE_POPUP = {**_popup_plan(["Save changes?"])["popup"], "popup_exists": True}
+NEXT_POPUP = {"window_id": "wnd[1]", "title": "Delete", "texts": ["Delete order 4711?"],
+              "popup_exists": True}
+BY_TEXT = ("sap_handle_popup", {"action": "press", "button_text": "Yes"})
+BY_ID = ("sap_press_button", {"button_id": "wnd[1]/usr/btnSPOP-OPTION1"})
+
+
+def _next_popup_controller(after):
+    controller = MagicMock(Busy=False)
+    first = _popup_plan(["Save changes?"])
+    controller.plan_popup_action.side_effect = [
+        first, {"save_risk": False, "popup": dict(after), "button": first["button"]}]
+    controller.plan_popup_button.side_effect = [first, None]
+    controller.get_popup_window.return_value = dict(after)
+    controller.session_system.return_value = ("DEV", "100")
+    controller.press_button.return_value = {"status": "pressed"}
+    controller.apply_popup_plan.return_value = {"action": "pressed"}
+    return controller
+
+
+@pytest.mark.parametrize("rules", [None, '{"systems": {"DEV/100": {"save": "allow"}}}'],
+                         ids=["asks", "rule turned to allow"])
+@pytest.mark.parametrize("answer", [YES, NO], ids=["yes", "no"])
+@pytest.mark.parametrize("after", [NEXT_POPUP, {"popup_exists": False}], ids=["next", "none"])
+@pytest.mark.parametrize("tool, args", [BY_TEXT, BY_ID], ids=["by text", "by ID"])
+async def test_an_answer_presses_nothing_on_the_popup_that_came_next(
+        monkeypatch, caplog, tool, args, after, answer, rules):
+    monkeypatch.setattr(server, "config", server.ServerConfig())
+    controller = _next_popup_controller(after)
+
+    def between():
+        if rules:
+            user_rules = parse_systems_file(
+                rules.encode(), "systems.json", server._normalize_transaction_code, kind=USER)
+            monkeypatch.setattr(server, "config", server.ServerConfig(user_rules=user_rules))
+
+    caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
+    with patch.multiple(server, _ctrl=MagicMock(return_value=controller), _com=_inline):
+        async with Client(server.mcp, elicitation_handler=_accept) as client:
+            _, done = await _rounds(client.session, tool, args, answer, between)
+
+    controller.press_button.assert_not_called()
+    controller.apply_popup_plan.assert_not_called()
+    sc = done.structured_content
+    assert (sc["status"], sc["action"]) == ("cancelled", "changed")
+    assert sc["error"].startswith("Popup button not pressed.")
+    assert "confirmed_by_user" not in sc
+    outcomes = [json.loads(r.message).get("outcome") for r in caplog.records
+                if r.name == "mcp_sap_gui.audit"]
+    assert [o for o in outcomes if o] == ["asked", "changed"]
+
+
+async def test_a_no_to_a_save_holds_when_a_rule_would_not_ask_any_more(monkeypatch):
+    monkeypatch.setattr(server, "config", server.ServerConfig())
+    controller = _save_controller(["Maintain User Profile"])
+
+    def between():
+        monkeypatch.setattr(server, "_needs_no_question", lambda rule: True)
+
+    with patch.multiple(server, _ctrl=MagicMock(return_value=controller), _com=_inline):
+        async with Client(server.mcp, elicitation_handler=_accept) as client:
+            _, done = await _rounds(client.session, "sap_send_key", {"key": "F11"}, NO, between)
+    assert "declined by user" in done.structured_content["error"]
+    controller.send_vkey.assert_not_called()
+
+
+async def test_a_no_at_a_point_holds_when_the_point_is_off_by_then(monkeypatch):
+    monkeypatch.setattr(server, "config", server.ServerConfig(confirmation_floor=["field_writes"]))
+    controller = MagicMock(Busy=False)
+
+    def between():
+        monkeypatch.setattr(server, "config", server.ServerConfig())
+
+    args = {"field_id": "wnd[0]/usr/txtA", "value": "1"}
+    with patch.multiple(server, _ctrl=MagicMock(return_value=controller), _com=_inline):
+        async with Client(server.mcp, elicitation_handler=_accept) as client:
+            _, done = await _rounds(client.session, "sap_set_field", args, NO, between)
+    assert done.is_error
+    assert "declined by user at confirmation point 'field_writes'" in done.content[0].text
+    controller.set_field.assert_not_called()
+
+
 async def test_declined_popup_answer_over_mrtr_still_reads_as_declined(default_config):
     controller = MagicMock(Busy=False)
     controller.plan_popup_action.side_effect = (
@@ -348,6 +435,25 @@ async def test_picker_attaches_the_session_picked(monkeypatch):
     assert not done.is_error
     assert done.structured_content["chosen_by"] == "dialog"
     assert fake.attached == [(0, 1)]
+
+
+@pytest.mark.parametrize("answer", [
+    NO, WireElicitResult(action="accept", content={"value": "0/0"})], ids=["no", "yes"])
+async def test_the_one_session_left_is_not_attached_after_the_question(monkeypatch, answer):
+    # Two sessions on DEV were shown; one is closed before the answer. The one
+    # that is left would be attached without a question in a new call.
+    monkeypatch.setattr(server, "config", server.ServerConfig(confirmation_floor=["attach"]))
+    fake = FakeController([_connections(DEV_1, DEV_2)])
+
+    def between():
+        fake._connections = [_connections(DEV_1)]
+
+    with patch.multiple(server, _ctrl=MagicMock(return_value=fake), _com=_inline):
+        async with Client(server.mcp, elicitation_handler=_accept) as client:
+            _, done = await _rounds(client.session, "sap_connect_existing",
+                                    {"system": "DEV"}, answer, between)
+    assert done.is_error and "Nothing was attached" in done.content[0].text
+    assert fake.attached == []
 
 
 # ---------------------------------------------------------------------------

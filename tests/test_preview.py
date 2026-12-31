@@ -217,6 +217,19 @@ class TestPreviewTextSafety:
         assert len(value) == 200
         assert value.endswith("...")
 
+    def test_a_long_element_id_keeps_its_end(self):
+        """The end names the field. Real IDs get this long (sub-screens in
+        sub-screens), and the question of a confirmation point uses the rows."""
+        long = ("wnd[0]/usr/" + "subSUB:SAPLZZZZ:0100/" * 10
+                + "tblSAPLZZZZTC/ctxtZZZZ-FIELD[1,0]")
+        for written in (long, "/app/con[0]/ses[0]/" + long):
+            text = build_preview_text(pending_fields={written: "5"})
+            row = next(line for line in text.splitlines() if "FIELD" in line)
+            label, value = row.strip().split(" : ", 1)
+            assert len(label) == 200 and value == "5"
+            assert label.startswith(written[:40])
+            assert label.endswith("/tblSAPLZZZZTC/ctxtZZZZ-FIELD[1,0]")
+
     def test_field_rows_are_capped_with_trailer(self):
         fields = {f"FIELD_{i:03d}": str(i) for i in range(55)}
         text = build_preview_text(pending_fields=fields)

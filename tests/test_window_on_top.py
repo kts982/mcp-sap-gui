@@ -172,6 +172,7 @@ NOT_MARKED = {
     "plan_popup_action": "popup on top",
     "apply_popup_plan": "popup on top",
     "plan_popup_button": "reads",
+    "get_popup_window": "reads",
     "popup_changed": "reads",
     "covered_refusal": "the check itself",
     "save_target": "reads",

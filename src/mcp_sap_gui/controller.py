@@ -94,6 +94,7 @@ _DEAD_SESSION_HRESULTS = frozenset({_HRESULT_DISCONNECTED, _HRESULT_SERVER_UNAVA
 # stops reading an ID at a NUL character, so 'wnd[0]/tbar[0]/okcd\x00x' is
 # the command field) and no other script (see _WINDOW_ID_RE).
 _ID_NAME_CHAR = r"[!-.0-Z\\^-~]"  # '!' to '~' without / [ ]
+_ID_PREFIX_RE = re.compile(r"/?(?:app/)?(?:con\[[0-9]+\]/)?(?:ses\[[0-9]+\]/)?")
 _ELEMENT_ID_RE = re.compile(
     r"^wnd\[([0-9]+)\]"
     r"(?:/(?:usr|mbar|sbar|titl|tbar\[[0-9]+\]|shellcont(?:\[[0-9]+\])?)"
@@ -596,7 +597,11 @@ class SAPGUIControllerBase:
     def _validate_element_id(self, element_id: Any) -> str:
         """Validate a user-supplied SAP element/container ID."""
         normalized = self._normalize_element_id(element_id)
-        if not _ELEMENT_ID_RE.fullmatch(normalized):
+        # Before the window only what SAP GUI itself puts there. Any other
+        # text would be dropped here and shown to the user in a question.
+        before = str(element_id).strip()[:-len(normalized) or None]
+        if not (_ELEMENT_ID_RE.fullmatch(normalized)
+                and _ID_PREFIX_RE.fullmatch(before)):
             raise ValueError(
                 "Invalid SAP element ID: "
                 f"{element_id!r}. Expected format like 'wnd[0]/usr/...', "

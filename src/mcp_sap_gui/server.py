@@ -57,11 +57,13 @@ from .confirmation import (
     REMEDY_POPUP,
     REMEDY_RELAX,
     REMEDY_SAVE,
+    SAVE_GATE,
     SAVE_POINT,
     SETTABLE_POINTS,
     Ask,
     ConfirmationMiddleware,
     _local_name,
+    answers,
     ask_user,
     build_relax_prompt,
     client_declared_dialogs,
@@ -2199,7 +2201,7 @@ async def _elicit_save(ctx: Context, message: str,
     # Shown as a checkbox (CLI): tick it and Accept to save.
     answer = await ask_user(ctx, points=SAVE_POINT, tool=tool,
                             message=message, response_title=title,
-                            gate="save", can_ask=True, shown=shown,
+                            gate=SAVE_GATE, can_ask=True, shown=shown,
                             launch_points=(config.client_approves
                                            if rule.mode == SAVE_ASK else ()),
                             remedy=remedy)
@@ -2351,7 +2353,7 @@ async def _gated_save(ctx: Context, c, *, tool: str, what: str,
     rule = _save_rule(_system_of_target(target))
     if rule.mode == SAVE_DENY:
         raise _save_denied(rule, tool)
-    not_asked = _needs_no_question(rule)
+    not_asked = _needs_no_question(rule) and not await answers(ctx, SAVE_GATE)
     if not_asked:
         _log_save_without_question(rule, tool, target)
     else:
@@ -2708,7 +2710,10 @@ async def sap_connect_existing(
     says how it was chosen (`chosen_by`: named, dialog or index), and with
     rules per SAP system the `rules` of this one (see sap_get_session_info)."""
     c = _ctrl(ctx)
-    attach_point = ATTACH_POINT in active_confirmation_points(ctx)
+    # Asked in an earlier round of this call: the answer counts, also when one
+    # session is left meanwhile or the point is off.
+    answered = await answers(ctx, "attach")
+    attach_point = answered or ATTACH_POINT in active_confirmation_points(ctx)
 
     if system is None and not attach_point:
         def attach_by_index():
@@ -2750,7 +2755,7 @@ async def sap_connect_existing(
                 f"No open session on {system}. Open sessions: "
                 f"{_candidate_summary(candidates)}"
             )
-        if len(matches) == 1:
+        if len(matches) == 1 and not answered:
             pick, chosen_by = matches[0], "named"
         elif attach_point:
             pick = await _pick_session(
@@ -3037,11 +3042,17 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
             send=lambda: c.press_button(button_id),
         )
 
+    answered = await answers(ctx, SAVE_GATE)
+
     def plan_or_press():
         # One COM job, as before, unless the button answers a popup that
         # needs the user: then stop after the read. With a rule for saves
         # per system, the system is read in the same job.
         plan = c.plan_popup_button(button_id)
+        if plan is None and answered:
+            # The popup the user was asked about is gone. The answer was not
+            # about the one that is open now, whether it needs the user or not.
+            plan = {"popup": c.get_popup_window(), "button": None}
         if plan is not None:
             return plan, None, _system_for_save(c)
         return None, c.press_button(button_id), None
@@ -3052,7 +3063,7 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
     rule = _save_rule(system)
     if rule.mode == SAVE_DENY:
         raise _save_denied(rule, "sap_press_button", popup=True)
-    not_asked = _needs_no_question(rule)
+    not_asked = _needs_no_question(rule) and not answered
     if not_asked:
         _log_save_without_question(
             rule, "sap_press_button", await _com(c.save_target),
@@ -3652,11 +3663,15 @@ async def sap_handle_popup(
     _check_write(ctx)
     c = _ctrl(ctx)
 
+    answered = await answers(ctx, SAVE_GATE)
+
     def plan_or_handle():
         # One COM job, as before, unless the press may save: then stop
-        # after the read and ask the user before pressing.
+        # after the read and ask the user before pressing. An answer that is
+        # already there is compared with the popup that is open now: it does
+        # not count for another one, whether that needs the user or not.
         plan = c.plan_popup_action(action, button_text)
-        if plan.get("save_risk"):
+        if plan.get("save_risk") or answered:
             # With a rule for saves per system, the system is read in the
             # same job as the popup.
             return plan, None, _system_for_save(c)
@@ -3668,7 +3683,7 @@ async def sap_handle_popup(
     rule = _save_rule(system)
     if rule.mode == SAVE_DENY:
         raise _save_denied(rule, "sap_handle_popup", popup=True)
-    not_asked = _needs_no_question(rule)
+    not_asked = _needs_no_question(rule) and not answered
     if not_asked:
         _log_save_without_question(
             rule, "sap_handle_popup", await _com(c.save_target),

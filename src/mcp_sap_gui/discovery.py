@@ -665,12 +665,22 @@ class DiscoveryMixin:
     _CONFIRM_PATTERNS = ("ok", "yes", "continue", "confirm", "execute", "save")
     _CANCEL_PATTERNS = ("cancel", "no", "abort", "close", "back")
     # Words that make a popup save-shaped: SAP's "Save the changes first?"
-    # dialog, or a button that saves. English plus the common logon
-    # languages; a substring match, so "unsaved" counts too (errs towards
-    # asking).
-    _SAVE_PATTERNS = (
-        "save", "sichern", "speichern", "enregistrer", "guardar", "salvar",
-        "salvare", "opslaan",
+    # dialog, or a button that saves, in the languages of SAP's screens. The
+    # words are those of SAP's own translations of "Save" (the message
+    # bundles of OpenUI5), cut to the part that other forms share: "unsaved"
+    # and "gesichert" count too. A word too many asks once more than needed;
+    # a missing one presses Yes unasked.
+    _SAVE_RE = re.compile(
+        r"save|sichern|gesichert|speichern|gespeichert"  # en, de
+        r"|sauvegard|enregistr|guarda[rd]|graba[rd]|grava[rd]|salva(?!ge)"  # fr es pt it ro
+        r"|opslaan|opgeslagen|\bdesa(?:r|ts?|da|des)\b"  # nl ca
+        r"|\bgem(?:me[rs]?|t|te)?\b(?!\.)|lagre|\bo?spara(?:s|d|de|t|r)?\b"  # da no sv
+        r"|\btallen|salvest|saglab|įraš|\bment(?:és|eni|ett|i\b|se)"  # fi et lv lt hu
+        r"|zapis|ulož|\bsnimi|\bsnimlj|sačuva|shran"  # pl cs sk hr sr sl
+        r"|сохран|збере[гж]|запаз|сақта"  # ru uk bg kk
+        r"|αποθηκε|αποθήκε|\bsakla|\bkayde[dt]|حفظ|שמור|שמיר"  # el tr ar he
+        r"|保存|儲存|저장|บันทึก|\blưu\b|\bsimpan|सहेज",  # ja zh ko th vi ms hi
+        re.IGNORECASE,
     )
 
     def _popup_save_risk(
@@ -682,10 +692,9 @@ class DiscoveryMixin:
         and it offers a choice (more than one button) or no button was
         matched at all. A single-button "Data was saved" notice is not one.
         """
-        if btn is not None and self._match_button([btn], self._SAVE_PATTERNS):
+        if btn is not None and self._names_a_save(btn):
             return True
-        text_blob = self._popup_text_blob(popup)
-        if not any(p in text_blob for p in self._SAVE_PATTERNS):
+        if not self._SAVE_RE.search(self._popup_text_blob(popup)):
             return False
         return btn is None or len(popup.get("buttons", [])) > 1
 
@@ -698,7 +707,8 @@ class DiscoveryMixin:
     )
 
     def _names_a_save(self, btn: Dict[str, Any]) -> bool:
-        return self._match_button([btn], self._SAVE_PATTERNS) is not None
+        return any(self._SAVE_RE.search(btn.get(key) or "")
+                   for key in ("text", "tooltip"))
 
     def _is_cancel_button(self, btn: Dict[str, Any]) -> bool:
         """A button that backs out. One that names a save never does:

@@ -53,6 +53,7 @@ _MASKED = "***"
 _MAX_VALUE_CHARS = 200
 _MAX_FIELD_ROWS = 50
 _WHITESPACE_RE = re.compile(r"\s+")
+_ELEMENT_ID_RE = re.compile(r"(?:/app/con\[[0-9]+\]/ses\[[0-9]+\]/)?wnd\[[0-9]+\]/[^ ]*$")
 
 
 def prefab_available() -> bool:
@@ -103,6 +104,10 @@ def _text(value: Any) -> str:
 def _clip(value: str) -> str:
     if len(value) <= _MAX_VALUE_CHARS:
         return value
+    if _ELEMENT_ID_RE.match(value):
+        # The end of an element ID names the field, its start only where it
+        # lies: real IDs get longer than this.
+        return value[:40] + "..." + value[43 - _MAX_VALUE_CHARS:]
     return value[: _MAX_VALUE_CHARS - 3] + "..."
 
 
