@@ -46,6 +46,24 @@ MAX_STEPS = 20
 MAX_SECONDS = 40.0
 
 
+#: The tools a step stands for, and the batch write that several ``set`` steps
+#: replace. With --compact-tools they are left out of the tool list.
+STEP_TOOLS = frozenset({
+    "sap_alv_cell_action", "sap_click_tree_link", "sap_collapse_tree_node",
+    "sap_double_click_cell", "sap_double_click_tree_item",
+    "sap_double_click_tree_node", "sap_execute_transaction",
+    "sap_expand_tree_node", "sap_handle_popup", "sap_modify_cell",
+    "sap_press_alv_toolbar_button", "sap_press_button",
+    "sap_scroll_table_control", "sap_select_all_rows",
+    "sap_select_all_table_control_columns", "sap_select_alv_columns",
+    "sap_select_alv_context_menu_item", "sap_select_checkbox",
+    "sap_select_combobox_entry", "sap_select_menu", "sap_select_multiple_rows",
+    "sap_select_radio_button", "sap_select_tab", "sap_select_table_row",
+    "sap_select_tree_node", "sap_send_key", "sap_set_batch_fields",
+    "sap_set_current_cell", "sap_set_field", "sap_set_focus", "sap_set_textedit",
+})
+
+
 class StepError(ValueError):
     """A list that cannot be read as steps; *number* is the step it is about,
     counted from 1, or 0 for the list as a whole."""

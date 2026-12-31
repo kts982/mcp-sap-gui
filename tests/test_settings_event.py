@@ -10,6 +10,8 @@ import logging
 import sys
 from datetime import datetime
 
+import pytest
+
 import mcp_sap_gui
 import mcp_sap_gui.server as server
 
@@ -20,8 +22,9 @@ DEFAULTS = {
     "profile": "full",
     "confirm": [],
     "client_approves": [],
+    "compact_tools": False,
     "code_mode": False,
-    "strict_errors": False,
+    "strict_errors": True,
     "detach_on_exit": False,
     "transport": "stdio",
 }
@@ -89,13 +92,13 @@ def test_without_options_every_setting_is_stated(monkeypatch, tmp_path):
 def test_the_options_that_decide_what_the_assistant_may_do(monkeypatch, tmp_path):
     settings = _main(
         monkeypatch, tmp_path, "--read-only", "--confirm", "field_writes",
-        "transactions", "--strict-errors", "--detach-on-exit")[0]
+        "transactions", "--no-strict-errors", "--detach-on-exit")[0]
 
     assert _without_ts(settings) == {
         **DEFAULTS,
         "read_only": True,
         "confirm": ["field_writes", "transactions"],
-        "strict_errors": True,
+        "strict_errors": False,
         "detach_on_exit": True,
     }
 
@@ -110,11 +113,20 @@ def test_the_launch_approval_is_named(monkeypatch, tmp_path):
 
 def test_a_value_from_the_environment_counts(monkeypatch, tmp_path):
     """The line states what applies, not what the command line said."""
-    monkeypatch.setenv(server.STRICT_ERRORS_ENV, "1")
+    monkeypatch.setenv(server.STRICT_ERRORS_ENV, "0")
 
     settings = _main(monkeypatch, tmp_path)[0]
 
-    assert settings["strict_errors"] is True
+    assert settings["strict_errors"] is False
+
+
+@pytest.mark.parametrize("env, option, applies", [
+    ("0", "--strict-errors", True), ("1", "--no-strict-errors", False)])
+def test_the_option_wins_over_the_environment(
+        monkeypatch, tmp_path, env, option, applies):
+    monkeypatch.setenv(server.STRICT_ERRORS_ENV, env)
+
+    assert _main(monkeypatch, tmp_path, option)[0]["strict_errors"] is applies
 
 
 def test_http_names_the_address_and_who_may_call(monkeypatch, tmp_path):

@@ -930,8 +930,8 @@ class SAPGUIControllerBase:
             result["error_code"] = "element_not_found"
             if include_hint:
                 result["hint"] = (
-                    "Use sap_get_screen_info to check the active window "
-                    "and sap_get_screen_elements to rediscover element IDs. "
+                    "Use sap_look to see which window is on top and to "
+                    "rediscover element IDs. "
                     "Do not retry the same ID."
                 )
         elif isinstance(exc, WindowCoveredError):

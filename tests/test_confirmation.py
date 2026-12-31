@@ -1023,7 +1023,8 @@ class TestConfirmationAudit:
         elicitor = _Elicitor(action)
         with caplog.at_level(logging.INFO, logger="mcp_sap_gui.audit"), patcher:
             async with Client(srv.mcp, elicitation_handler=elicitor.handler) as client:
-                await client.call_tool("sap_send_key", {"key": "Save"})
+                await client.call_tool("sap_send_key", {"key": "Save"},
+                                       raise_on_error=False)
 
         events = _confirmation_records(caplog)
         assert [(e["point"], e["tool"], e["outcome"]) for e in events] == [

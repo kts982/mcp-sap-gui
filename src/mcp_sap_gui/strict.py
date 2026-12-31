@@ -1,16 +1,17 @@
-"""Opt-in strict error mode: failed tool results become MCP errors.
+"""Strict errors: a failed tool result is an MCP error.
 
 Most SAP failures do not raise. The controller catches the COM exception and
 returns the tool's normal dict with an ``error`` key (``_error_result``), so
-the client receives an ordinary result with ``isError: false``. A client that
-checks only ``isError`` then treats a refused write as done.
+the client would receive an ordinary result with ``isError: false``, and one
+that checks only ``isError`` would treat a refused write as done.
 
 ``result_error`` is the one definition of a failed result. ``AuditMiddleware``
 uses it in every mode, so the audit status follows the result.
-``StrictErrorMiddleware`` uses it only when the server runs with
-``--strict-errors`` (or ``MCP_SAP_GUI_STRICT_ERRORS=1``): the result is then
-returned with ``is_error=True`` and its structured content unchanged, so the
-client still gets ``available_keys``, ``hint`` and ``screen``.
+``StrictErrorMiddleware`` returns such a result with ``is_error=True`` and its
+structured content unchanged, so the client still gets ``available_keys``,
+``hint`` and ``screen``. ``--no-strict-errors`` (or
+``MCP_SAP_GUI_STRICT_ERRORS=0``) brings back the ordinary result, which was the
+default up to 0.7.
 """
 
 from __future__ import annotations
@@ -23,12 +24,12 @@ from fastmcp.tools import ToolResult
 
 from .act import ACT_TOOL
 
-#: Environment variable that turns strict mode on, for launches (uvx, an MCP
-#: client's server config) where adding a CLI flag is awkward.
+#: Environment variable for launches (uvx, an MCP client's server config)
+#: where adding a CLI flag is awkward. The option wins over it.
 STRICT_ERRORS_ENV = "MCP_SAP_GUI_STRICT_ERRORS"
 
 
-#: Tools whose failed result is an MCP error without the option as well.
+#: Tools whose failed result is an MCP error with --no-strict-errors as well.
 _ALWAYS = frozenset({ACT_TOOL})
 
 
@@ -57,13 +58,10 @@ def result_error(tool_name: str, structured: Any) -> str | None:
     return None
 
 
-def _env_flag(value: str | None) -> bool:
-    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
-
-
 def strict_errors_from_env(environ: Mapping[str, str]) -> bool:
-    """Read ``MCP_SAP_GUI_STRICT_ERRORS`` (1/true/yes/on)."""
-    return _env_flag(environ.get(STRICT_ERRORS_ENV))
+    """Read ``MCP_SAP_GUI_STRICT_ERRORS``: off for 0/false/no/off, else on."""
+    value = environ.get(STRICT_ERRORS_ENV) or ""
+    return value.strip().lower() not in {"0", "false", "no", "off"}
 
 
 class StrictErrorMiddleware(Middleware):

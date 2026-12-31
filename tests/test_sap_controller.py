@@ -2218,8 +2218,7 @@ class TestSensitiveLogging:
             "no element with this ID on the current screen"
         )
         assert result["error_code"] == "element_not_found"
-        assert "sap_get_screen_info" in result["hint"]
-        assert "sap_get_screen_elements" in result["hint"]
+        assert "sap_look" in result["hint"]
         assert "sapfront.HLP" not in str(result)
         assert "secret" not in str(result)
 

@@ -8,7 +8,7 @@ Options go after the package name in the client's server configuration, for exam
     "sap-gui": {
       "command": "uvx",
       "args": ["mcp-sap-gui[screenshots]", "--confirm", "field_writes", "--audit-log", "C:\\sap\\audit.jsonl"],
-      "env": { "MCP_SAP_GUI_STRICT_ERRORS": "1" }
+      "env": { "SAP_LANGUAGE": "EN" }
     }
   }
 }
@@ -28,7 +28,8 @@ Options go after the package name in the client's server configuration, for exam
 | `--policy-file FILE` | A JSON transaction policy with your own blocks and allows |
 | `--allowed-transactions T ...` | An allowlist of exact codes (no patterns); it restricts on top of the policy. For patterns, use a policy file with `--policy-preset strict` |
 | `--audit-log FILE` | Writes every tool call, question and answer as JSON lines. See [Audit log](SECURITY_GUIDE.md#audit-log) |
-| `--strict-errors` | Returns a failed result as an MCP error. See [Strict errors](#strict-errors) |
+| `--no-strict-errors` | Returns a failed result as a normal result, not as an MCP error. See [Strict errors](#strict-errors) |
+| `--compact-tools` | Leaves the tools for single actions out of the tool list; `sap_act` does them as its steps. See [Short tool list](#short-tool-list) |
 | `--doctor` | Checks this PC, SAP GUI and the SAP systems you are logged on to, prints what is missing and what to do about it, and exits; nothing is started. Exit code 1 when there is a problem. See [Troubleshooting](TROUBLESHOOTING.md#start-here---doctor) |
 | `--show-policy [SYSTEM]` | Prints the rules this start would run with and exits; nothing is started. See [Checking the rules](SYSTEM_RULES.md#checking-the-rules) |
 | `--detach-on-exit` | On shutdown, leaves every SAP session open, also the ones the server opened with `sap_connect` |
@@ -48,7 +49,7 @@ Set them in the client's server configuration (`env`, as in the example above).
 | Variable | What it does |
 |---|---|
 | `MCP_SAP_GUI_POLICY_FILE` | The policy file, when `--policy-file` is not given: [Files](#files) |
-| `MCP_SAP_GUI_STRICT_ERRORS=1` | The same as `--strict-errors` |
+| `MCP_SAP_GUI_STRICT_ERRORS=0` | The same as `--no-strict-errors`. An option on the command line (`--strict-errors`, `--no-strict-errors`) wins over it |
 | `MCP_SAP_GUI_DISABLE_OBJECT_TREE`, `MCP_SAP_GUI_TRACE_FILE` | Switches for a SAP GUI build that misbehaves on one-call reads: [SAP GUI versions](SAP_GUI_VERSIONS.md#switches-for-a-misbehaving-sap-gui-build) |
 | `PREFAB_BUNDLED_RENDERER=1` | Builds the preview card without loading its renderer from a CDN: [Preview cards](#preview-cards) |
 | `SAP_USER`, `SAP_PASSWORD`, `SAP_CLIENT`, `SAP_LANGUAGE` | Logon data for `sap_connect`. Passwords are never a tool parameter and never reach the client or the audit log. Logging on in SAP Logon yourself and attaching with `sap_connect_existing` is the safer way, since these values sit in a configuration file in plain text. In a source checkout a `.env` file in the repository root works too |
@@ -87,9 +88,19 @@ Every tool is tagged `read` or `write`, and the profile decides which ones the a
 
 The profile applies to every chat the server serves. A call to a tool the profile hides is refused as an unknown tool, and no confirmation question is asked about it. To be asked before writes in one chat only, use confirmation points.
 
+## Short tool list
+
+`--compact-tools` leaves 31 of the 63 tools out of the list the assistant gets: the ones for a single action, such as `sap_set_field` or `sap_press_button`. [`sap_act`](TOOLS.md#several-steps-in-one-call) does all of them as its steps, so nothing becomes impossible, and the list is a little over half as long (about 37,000 instead of 65,000 characters). It is meant for clients that put every tool into the model's context; a client that loads tools when they are needed, such as Claude Code, gains little.
+
+- **It limits nothing.** The tools stay on the server, because a step of `sap_act` is a call of one of them, and a call by name still works, with all its checks and questions. To limit what the assistant may do, use `--read-only`, a [profile](#profiles) or the [rules per SAP system](SYSTEM_RULES.md).
+- **Your client can no longer tell the actions apart.** With the full list you can always allow `sap_set_focus` and be asked about `sap_press_button`; with the short one both are `sap_act`. Let the server ask instead, with a [confirmation point](CONFIRMATIONS.md).
+- It does not go with `--code-mode`, and with `--profile exploration`, which has no `sap_act`, it changes nothing.
+
 ## Strict errors
 
-Most SAP failures come back as a normal result with an `error` key, so a client that only checks the MCP error flag treats a refused write as done. With `--strict-errors` (or `MCP_SAP_GUI_STRICT_ERRORS=1`) such a result, and a `sap_set_batch_fields` call with a field that was not set, is returned as an MCP error, with the same content. Off by default. Inside a `--code-mode` script `call_tool` still returns the result, so scripts check `error` themselves.
+A failed SAP call has an `error` key in its result. The server returns such a result, and a `sap_set_batch_fields` call with a field that was not set, as an MCP error with the same content, so a client that only checks the MCP error flag does not treat a refused write as done. Up to 0.7 this was the option `--strict-errors` and off by default.
+
+`--no-strict-errors` (or `MCP_SAP_GUI_STRICT_ERRORS=0`) returns them as normal results again, for a script of your own that relies on that. `sap_act` returns its failures as errors in any case. Inside a `--code-mode` script `call_tool` returns the result either way and does not raise, so scripts check `error` themselves.
 
 ## HTTP transport
 

@@ -1,4 +1,4 @@
-"""--strict-errors, the audit status, and the Save key contract.
+"""Strict errors (the default since 0.8), the audit status, and the Save key contract.
 
 Every call goes through the real server module and its middleware chain
 (fastmcp's in-memory client), with a fake controller in place of SAP GUI.
@@ -117,30 +117,30 @@ def test_result_error(tool, structured, expected):
 
 
 @pytest.mark.parametrize("value, expected", [
-    (None, False), ("", False), ("0", False), ("no", False),
-    ("1", True), ("true", True), ("YES", True), (" on ", True),
+    (None, True), ("", True), ("1", True), ("true", True), ("anything", True),
+    ("0", False), ("no", False), ("FALSE", False), (" off ", False),
 ])
 def test_env_flag(value, expected):
     env = {} if value is None else {"MCP_SAP_GUI_STRICT_ERRORS": value}
     assert strict_errors_from_env(env) is expected
 
 
-def test_strict_is_off_by_default():
-    assert server.ServerConfig().strict_errors is False
+def test_strict_is_the_default():
+    assert server.ServerConfig().strict_errors is True
 
 
 # --- the middleware ----------------------------------------------------------
 
-def test_default_mode_returns_failure_as_normal_result(fake):
+def test_switched_off_a_failure_is_a_normal_result(fake, monkeypatch):
+    strict(monkeypatch, on=False)
+
     result = call("sap_set_field", {"field_id": FIELD, "value": "x"})
 
     assert result.is_error is False
     assert result.structured_content == REFUSED
 
 
-def test_strict_mode_returns_failure_as_mcp_error(fake, monkeypatch):
-    strict(monkeypatch)
-
+def test_by_default_a_failure_is_an_mcp_error(fake):
     result = call("sap_set_field", {"field_id": FIELD, "value": "x"})
 
     assert result.is_error is True
@@ -169,11 +169,6 @@ def test_strict_mode_flags_partial_batch(fake, monkeypatch):
 
     assert result.is_error is True
     assert result.structured_content["failed"] == 1
-
-
-def test_strict_mode_off_again(fake, monkeypatch):
-    strict(monkeypatch, on=False)
-    assert call("sap_set_field", {"field_id": FIELD, "value": "x"}).is_error is False
 
 
 # --- audit status ------------------------------------------------------------

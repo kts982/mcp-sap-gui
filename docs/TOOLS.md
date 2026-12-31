@@ -258,7 +258,9 @@ What the `screen_id` does not notice: a row selected in a table control and scro
 | `refused` | Nothing was done |
 | `unknown` | The step that goes to SAP failed, but may have reached it. Read `look` before repeating it |
 
-`stopped`, `refused` and `unknown` are MCP errors, also without `--strict-errors`.
+`stopped`, `refused` and `unknown` are MCP errors, also with `--no-strict-errors`.
+
+With [`--compact-tools`](CONFIGURATION.md#short-tool-list) the tools in the right column of the step table are not in the list; `sap_act` stands for them.
 
 ### Popup Handling
 

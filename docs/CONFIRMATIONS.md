@@ -46,7 +46,7 @@ What holds all the same: the question before a save, the transaction policy, the
 
 - For a system where nothing should be saved: `"save": "deny"`, or `"attach": "deny"` to keep the assistant out, in [`systems.json`](SYSTEM_RULES.md).
 - Ask before every action: the confirmation point `all_writes`; or `transactions` before each start of a transaction.
-- Do not always allow `sap_act`: allow the single tools you are comfortable with instead.
+- Do not always allow `sap_act`: allow the single tools you are comfortable with instead. With [`--compact-tools`](CONFIGURATION.md#short-tool-list) the assistant has no single tools, so use a confirmation point there.
 
 ## What a question looks like
 
@@ -146,6 +146,6 @@ Two things to know when writing the client with the MCP Python SDK's `mcp.Client
 StdioServerParameters(
     command="uvx",
     args=["mcp-sap-gui", "--client-approves", "save", "--audit-log", "audit.jsonl"],
-    env={"MCP_SAP_GUI_STRICT_ERRORS": "1"},
+    env={"MCP_SAP_GUI_POLICY_FILE": "C:\\sap\\policy.json"},
 )
 ```

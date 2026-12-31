@@ -46,6 +46,7 @@ from . import __version__, doctor
 from .act import ACT_TOOL, Call, StepError, calls_of, run_steps
 from .arguments import ArgumentMiddleware
 from .audit import AuditMiddleware
+from .compact import CompactToolsMiddleware, compact_instructions
 from .confirmation import (
     APPROVED_BY_USER,
     APPROVERS,
@@ -349,9 +350,11 @@ class ServerConfig:
     # --detach-on-exit: server shutdown never closes a session, not even one
     # this server opened with sap_connect.
     detach_on_exit: bool = False
-    # --strict-errors / MCP_SAP_GUI_STRICT_ERRORS: return a failed result
-    # (strict.result_error) as an MCP error (isError true). Off by default.
-    strict_errors: bool = False
+    # --no-strict-errors / MCP_SAP_GUI_STRICT_ERRORS=0 turns it off: a failed
+    # result (strict.result_error) is then no MCP error (isError true).
+    strict_errors: bool = True
+    # --compact-tools: the tool list has sap_act instead of the single actions.
+    compact_tools: bool = False
 
     # Behavior settings
     auto_connect_existing: bool = True
@@ -528,9 +531,9 @@ screen (SM34 view clusters, IMG activities) is under `wnd[0]/shellcont`, not \
 
 ## Popup Handling
 
-Popups often follow button presses, Enter, F8 and double-clicks. \
-`sap_get_popup_window` gives the text, the buttons, a classification and a safe \
-next step; `sap_handle_popup` acts on it.
+Popups often follow button presses, Enter, F8 and double-clicks. `sap_look` and \
+`sap_get_popup_window` give the text, the buttons and a classification; \
+`sap_handle_popup` acts on it.
 
 ## Tables
 
@@ -549,8 +552,8 @@ Never `sap_read_tree` SPRO (1000+ nodes). `sap_search_tree_nodes` searches \
 expanded nodes only: expand parents with \
 `sap_get_tree_node_children(expand=true)`. Run an activity with \
 `sap_click_tree_link(tree_id, node_key, "2")`; column "1" opens its \
-documentation. In a view cluster (SM34) use `double_click_tree_item` with the \
-column name (usually "Column1").
+documentation. In a view cluster (SM34) use `sap_double_click_tree_item` with \
+the column name (usually "Column1").
 
 ## Keys and Common Mistakes
 
@@ -638,21 +641,21 @@ The status bar (`wnd[0]/sbar`) shows messages after actions:
 - **W** (Warning): Warning that may need acknowledgment
 - **I** (Info): Informational message
 
-Use `sap_read_field("wnd[0]/sbar")` to read the status bar after actions.
+Every action returns the message; `sap_look` shows it too.
 
 ## SPRO Navigation Pattern (Step-by-Step)
 
 SPRO (transaction SPRO) is SAP's customizing tree with 1000+ nodes.
 
 1. Execute transaction: `sap_execute_transaction("SPRO")`
-2. Click "SAP Reference IMG" button (check toolbar with `sap_get_toolbar_buttons`)
+2. Press the "SAP Reference IMG" button (`sap_look` lists it, and the tree after it)
 3. Search for your target: `sap_search_tree_nodes(tree_id, "your search text")`
    - **Limitation**: only searches already-expanded/loaded nodes
    - If no results, expand parent nodes with `sap_get_tree_node_children(expand=true)` first
 4. Navigate to the node using `sap_get_tree_node_children` with `expand=true`
 5. Execute the activity: `sap_click_tree_link(tree_id, node_key, "2")`
    - Column "2" is the execute/activity icon in SPRO trees
-   - Do NOT use `double_click_tree_node` — it does not run the activity
+   - Do NOT use `sap_double_click_tree_node` — it does not run the activity
    - Column "1" opens the activity's documentation
 6. Handle the resulting screen (often a popup selection screen or table maintenance view)
 
@@ -684,7 +687,7 @@ colour of a line (`negative` = red / error, `positive`, `total`, `heading`)
 ## Web Dynpro Screens
 
 Some newer SAP screens use Web Dynpro technology:
-- `sap_get_screen_elements` may return 0 elements on wnd[0]/usr
+- `sap_look` and `sap_get_screen_elements` may show no elements on wnd[0]/usr
 - Use `sap_screenshot` as fallback to see what's displayed
 - Element IDs follow different patterns (deeper nesting)
 - Try increasing `max_depth` in `sap_get_screen_elements`
@@ -693,7 +696,8 @@ Some newer SAP screens use Web Dynpro technology:
 
 Some transactions use split-screen layouts:
 - Elements are nested inside `shellcont[0]`, `shellcont[1]`, etc.
-- Use `sap_get_screen_elements` with `max_depth=3` or higher
+- `sap_look` lists grids and trees at any depth; `sap_get_screen_elements` needs \
+`max_depth=3` or higher
 - Example: Warehouse Monitor `/SCWM/MON` uses splitter with tree in `shellcont[0]`
 
 ## Docking Containers (View Clusters)
@@ -702,7 +706,8 @@ A docking container is attached to the window BESIDE the user area, so its ID \
 starts with `wnd[0]/shellcont` instead of `wnd[0]/usr`:
 - The dialog-structure tree of a view cluster (SM34, most IMG activities) is \
 typically `wnd[0]/shellcont/shell`; the tables it opens stay under `wnd[0]/usr`
-- `sap_get_screen_elements` on the user area reports them as `docking_containers`
+- `sap_look` lists their trees and grids under `controls`; \
+`sap_get_screen_elements` on the user area reports them as `docking_containers`
 - `sap_get_screen_elements(container_id="wnd[0]", max_depth=1)` lists every \
 top-level area of a window (title, menu bar, toolbars, user area, status bar, \
 docking containers)
@@ -737,6 +742,7 @@ mcp.add_middleware(AuditMiddleware(identity=lambda ctx: _sap_identity(ctx)))
 # error) is already in the result it flags. The lambda reads the running
 # module's config at call time, because main() rebinds it.
 mcp.add_middleware(StrictErrorMiddleware(enabled=lambda: config.strict_errors))
+mcp.add_middleware(CompactToolsMiddleware(enabled=lambda: config.compact_tools))
 # Inside audit, so that the refusal is logged, and outside the confirmation
 # gate, so that nobody is asked about a call that will not run.
 mcp.add_middleware(ArgumentMiddleware())
@@ -3571,8 +3577,8 @@ async def sap_set_batch_fields(
 
     The result gives counts; `results` lists only the fields that did NOT
     succeed (all of them with verbose=true). Check failed == 0: a field
-    that was not set does not stop the others. With --strict-errors such a
-    batch is returned as an error.
+    that was not set does not stop the others. Such a batch is returned as an
+    error, although the other fields are set.
 
     Args:
         fields: Dict mapping field_id -> value.
@@ -4917,8 +4923,8 @@ def _settings_event(args, config: "ServerConfig", ts: str) -> dict:
     The transaction policy and the GetObjectTree switch have their own events
     (``policy``, ``object_tree``); this one holds the other settings that
     decide what the assistant may do. The values are the ones that apply, not
-    the command line: ``strict_errors`` is true when the option or its
-    environment variable set it. The HTTP keys are written only for that
+    the command line: ``strict_errors`` is false when the option or its
+    environment variable turned it off. The HTTP keys are written only for that
     transport. ``ts`` is the start time, shared by the start-up lines.
     """
     event = {
@@ -4929,6 +4935,7 @@ def _settings_event(args, config: "ServerConfig", ts: str) -> dict:
         "profile": config.profile,
         "confirm": list(config.confirmation_floor),
         "client_approves": list(config.client_approves),
+        "compact_tools": config.compact_tools,
         "code_mode": bool(args.code_mode),
         "strict_errors": config.strict_errors,
         "detach_on_exit": config.detach_on_exit,
@@ -5402,6 +5409,12 @@ def main():
     parser.add_argument("--profile", choices=["exploration", "operator", "full"],
                         default="full",
                         help="Default policy profile (default: full)")
+    parser.add_argument("--compact-tools", action="store_true",
+                        help="Leave the tools for single actions out of the "
+                             "tool list: sap_act does them all as its steps. "
+                             "For clients that load every tool into the "
+                             "model's context. This limits nothing; see "
+                             "--profile and --read-only for that")
     parser.add_argument("--confirm", nargs="+", metavar="POINT",
                         choices=list(SETTABLE_POINTS), default=[],
                         help="Require blocking user confirmation for these "
@@ -5423,12 +5436,13 @@ def main():
                         help="On shutdown, detach from every SAP session and "
                              "close none, not even sessions this server "
                              "opened with sap_connect")
-    parser.add_argument("--strict-errors", action="store_true",
+    parser.add_argument("--strict-errors", action=argparse.BooleanOptionalAction,
                         help="Return a failed tool result (an 'error' key, "
                              "or a batch with fields that were not set) as "
                              "an MCP error (isError true), keeping its "
-                             "structured content. Also enabled by "
-                             f"${STRICT_ERRORS_ENV}=1. Under --code-mode a "
+                             "structured content. On by default; turned off "
+                             "by --no-strict-errors or "
+                             f"${STRICT_ERRORS_ENV}=0. Under --code-mode a "
                              "script's call_tool still returns the result "
                              "dict and does not raise: scripts check "
                              "'error' themselves")
@@ -5473,6 +5487,9 @@ def main():
              "--transport http")
     if args.client_approves and args.code_mode:
         stop("--client-approves cannot be used with --code-mode")
+    if args.compact_tools and args.code_mode:
+        stop("--compact-tools cannot be used with --code-mode, which has a "
+             "tool list of its own")
     if args.code_mode:
         try:
             import pydantic_monty  # noqa: F401  # fail fast, not on first execute
@@ -5558,7 +5575,9 @@ def main():
         client_approves=list(args.client_approves or []),
         save_allow_counts=args.transport == "stdio" and not args.code_mode,
         detach_on_exit=args.detach_on_exit,
-        strict_errors=args.strict_errors or strict_errors_from_env(os.environ),
+        strict_errors=(strict_errors_from_env(os.environ)
+                       if args.strict_errors is None else args.strict_errors),
+        compact_tools=args.compact_tools,
     )
     if args.doctor:
         # Like --show-policy: nothing is started, nothing is audited.
@@ -5573,8 +5592,9 @@ def main():
         except ValueError as exc:
             parser.error(f"--show-policy: {exc}")
         return
-    if config.strict_errors:
-        logger.info("Strict errors: failed results are returned with isError")
+    if not config.strict_errors:
+        logger.info("Strict errors are off: a failed result is returned "
+                    "without isError")
 
     # The audit log of a run starts with what it was started with: without
     # this line it does not say whether the run was read-only or which points
@@ -5711,6 +5731,9 @@ def main():
             mcp.disable(tags={tag})
         logger.info("Server profile: %s (enabled tags: %s)",
                      args.profile, ", ".join(sorted(allowed_tags)))
+
+    if config.compact_tools:
+        mcp.instructions = compact_instructions(_INSTRUCTIONS)
 
     if args.code_mode:
         mcp.add_transform(_build_code_mode_transform())

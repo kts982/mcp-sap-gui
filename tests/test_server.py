@@ -1073,8 +1073,7 @@ class TestPrompts:
 
         result = asyncio.run(render())
         text = result.messages[0].content.text
-        assert "sap_set_focus" in text
-        assert "sap_send_key" in text
+        assert '[{"focus": "wnd[0]/usr/ctxtMATNR"}, {"key": "F4"}]' in text
         assert "F4" in text
         assert "wnd[0]/usr/ctxtMATNR" in text
 
@@ -1088,7 +1087,7 @@ class TestPrompts:
 
         result = asyncio.run(render())
         text = result.messages[0].content.text
-        assert "click_tree_link" in text
+        assert '"do": "click", "item": "2"' in text
         assert "Do NOT use" in text or "do NOT use" in text or "CRITICAL" in text
 
 
@@ -1158,7 +1157,7 @@ class TestWorkflowGuideTool:
         assert result["workflow"] == "search_help"
         assert result["target_parameter"] == "field_id"
         assert result["target"] == "wnd[0]/usr/ctxtMATNR"
-        assert "sap_set_focus" in result["guide"]
+        assert '{"focus": "wnd[0]/usr/ctxtMATNR"}' in result["guide"]
         assert "F4" in result["guide"]
         assert "wnd[0]/usr/ctxtMATNR" in result["guide"]
 
@@ -1184,7 +1183,7 @@ class TestWorkflowGuideTool:
         assert result["workflow"] == "spro_navigate"
         assert result["target_parameter"] == "activity_name"
         assert result["target"] == "Define Storage Types"
-        assert "click_tree_link" in result["guide"]
+        assert '"do": "click", "item": "2"' in result["guide"]
         assert "Define Storage Types" in result["guide"]
 
     @pytest.mark.asyncio
@@ -1323,7 +1322,7 @@ class TestTransactionGuideTool:
         assert result["mode"] == "read-first"
         assert '/n/SCWM/MON' in result["guide"]
         assert "splitter layout" in result["guide"]
-        assert "sap_get_popup_window" in result["guide"]
+        assert "`look.popup`" in result["guide"]
         assert "sap_search_tree_nodes" in result["guide"]
         assert "sap_read_table" in result["guide"]
 

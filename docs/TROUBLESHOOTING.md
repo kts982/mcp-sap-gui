@@ -73,9 +73,9 @@ The client lists the server as failed. The reason is the server's last message: 
 
 ## "Element not found"
 
-Element IDs differ between SAP systems, releases and customizing. The assistant should discover them on the screen (`sap_get_screen_elements`) instead of guessing; ask it to look at the screen again.
+Element IDs differ between SAP systems, releases and customizing. The assistant should discover them on the screen (`sap_look`) instead of guessing; ask it to look at the screen again.
 
-When SAP GUI cannot find an ID (its error 619), the result says so: the `error` text ends with "no element with this ID on the current screen", `error_code` is `element_not_found`, and a `hint` tells the assistant to read the screen again (`sap_get_screen_info`, `sap_get_screen_elements`) instead of trying the same ID. In `sap_set_batch_fields` the line of that field carries the same text.
+When SAP GUI cannot find an ID (its error 619), the result says so: the `error` text ends with "no element with this ID on the current screen", `error_code` is `element_not_found`, and a `hint` tells the assistant to read the screen again (`sap_look`) instead of trying the same ID. In `sap_set_batch_fields` the line of that field carries the same text.
 
 ## "A popup is open"
 

@@ -321,7 +321,8 @@ async def act(*steps, screen_id="one", **kwargs):
 def why(tool, result, text):
     """The reason a single call was refused with, or None."""
     if result.is_error:
-        return text.removeprefix(f"Error calling tool '{tool}': ").rstrip(".")
+        if not text.startswith("{"):  # raised, not returned
+            return text.removeprefix(f"Error calling tool '{tool}': ").rstrip(".")
     return (json.loads(text).get("error") or "").rstrip(".") or None
 
 

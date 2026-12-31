@@ -60,52 +60,60 @@ def normalize_transaction(raw: str) -> str:
 # Guide text generators (shared by prompts and the workflow-guide tool)
 # ---------------------------------------------------------------------------
 
+# The guides act with sap_act, so they hold with --compact-tools as well.
+_ACT_NOTE = """\
+A `steps:` line is one call of `sap_act` with that list and the `screen_id` of \
+the last `sap_look` or `sap_act`. Its answer has the next screen in `look`: \
+the fields and buttons, grouped by container (an ID is the group, `/` and the \
+name), the tables and trees in `controls`, and an open popup in `popup`."""
+
 
 def render_search_help_guide(field_id: str) -> str:
     """Return the step-by-step guide for F4 search help on *field_id*."""
     return f"""\
-Follow these steps to use F4 value help on field `{field_id}`:
+Follow these steps to use F4 value help on field `{field_id}`.
+
+{_ACT_NOTE}
 
 ## Step 1 — Dropdowns have no F4
 A dropdown (`GuiComboBox`, ID prefix `cmb`) opens nothing on F4. List its \
 values and set one by its key or its text:
 ```
 sap_get_combobox_entries("{field_id}")
-sap_set_field("{field_id}", "<key or text>")
+steps: [{{"set": "{field_id}", "value": "<key or text>"}}]
 ```
 For any other field, continue.
 
 ## Step 2 — Focus the field and press F4
 ```
-sap_set_focus("{field_id}")
-sap_send_key("F4")
+steps: [{{"focus": "{field_id}"}}, {{"key": "F4"}}]
 ```
 
 ## Step 3 — See what opened
-The response shows `screen.active_window` and, for a popup, \
-`screen.popup.classification`:
+`look` shows `active_window` and, for a popup, `popup.classification`:
 
 | Response | Meaning | Next |
 |----------|---------|------|
-| still `wnd[0]`, message "No input help is available" | the field has no F4 help | type the value with `sap_set_field` |
+| still `wnd[0]`, message "No input help is available" | the field has no F4 help | `set` the value yourself |
 | `list` | hit list | Step 5 |
 | `input_required` with filter fields | restriction dialog | Step 4 |
 | `date_picker` | calendar (date field) | Step 6 |
 | `time_picker` | time picker (time field) | Step 7 |
 
 ## Step 4 — Restriction dialog
-Some value helps ask for search criteria first. Find the filter fields:
+Some value helps ask for search criteria first: the filter fields are in \
+`look.fields`. Fill one or more (`*` is a wildcard, e.g. `T00*`) and press \
+Enter, and the hit list follows:
 ```
-sap_get_screen_elements(container_id="wnd[1]/usr", changeable_only=true)
+steps: [{{"set": "<filter field>", "value": "T00*"}}, {{"key": "Enter"}}]
 ```
-Fill one or more (`*` is a wildcard, e.g. `T00*`) and press Enter: the hit \
-list follows. A pre-filled "Maximum No. of Hits" is flagged by the popup \
+A pre-filled "Maximum No. of Hits" is flagged by the popup \
 notice; keeping it is fine. A dialog with tabs offers one search path per tab \
-(`sap_select_tab`).
+(`press` the tab).
 
 ## Step 5 — Hit list
-An F4 hit list is a classic list, not a grid or table control: \
-`sap_get_screen_elements` leaves its cells out. Read it as lines:
+An F4 hit list is a classic list, not a grid or table control: `look` names it \
+under `controls` and leaves its cells out. Read it as lines:
 ```
 sap_read_list(window_id="wnd[1]", with_ids=true)
 ```
@@ -116,15 +124,17 @@ number of hits, narrow the selection instead of paging.
 
 Pick a line by focusing it and pressing Enter (the popup's Apply):
 ```
-sap_set_focus("<line_id>")
-sap_send_key("Enter")
+steps: [{{"focus": "<line_id>"}}, {{"key": "Enter"}}]
 ```
+After paging, call `sap_look` first: the lines shown are others, so the \
+`screen_id` is another one.
 
 ## Step 6 — Date picker
-Cancel it and type the date in the format the field shows (e.g. `10.10.2026`):
+Cancel it and type the date in the format the field shows (e.g. `10.10.2026`), \
+in two calls:
 ```
-sap_handle_popup(action="cancel")
-sap_set_field("{field_id}", "<date>")
+steps: [{{"answer": "cancel"}}]
+steps: [{{"set": "{field_id}", "value": "<date>"}}]
 ```
 Continue copies the calendar's focused date (`focus_date`, today by default) \
 into the field.
@@ -133,27 +143,24 @@ into the field.
 Its three dropdowns show the CURRENT time (`time_picker.shown`). Either cancel \
 and type the time (`17:30:00`, or `173000`: SAP formats it on Enter):
 ```
-sap_handle_popup(action="cancel")
-sap_set_field("{field_id}", "<HH:MM:SS>")
+steps: [{{"answer": "cancel"}}]
+steps: [{{"set": "{field_id}", "value": "<HH:MM:SS>"}}]
 ```
 or set the dropdowns (two-digit keys; the IDs are in `time_picker`) and press \
 Continue in the same call:
 ```
-sap_set_batch_fields({{"<hour_id>": "08", "<minute_id>": "30", "<second_id>": "00"}}, validate=true)
+steps: [{{"set": "<hour_id>", "value": "08"}}, {{"set": "<minute_id>", "value": "30"}}, \
+{{"set": "<second_id>", "value": "00"}}, {{"key": "Enter"}}]
 ```
 
 ## Step 8 — Verify
-`active_window` is back to `wnd[0]`. Confirm the value:
-```
-sap_read_field("{field_id}")
-```
+`active_window` is back to `wnd[0]`, and `look.fields` shows the new value.
 
 ## Common pitfalls
 - **No focus first**: F4 acts on the focused field; without it, it opens the wrong help or nothing.
 - **Looking for a table in the popup**: hit lists are classic lists. Use `sap_read_list`, not `sap_read_table`.
 - **Confirming a date or time picker untouched**: it enters today or the current time, not the value you meant.
-- **F4 on a dropdown**: nothing happens. Use the combobox tools.
-- **`sap_handle_popup(action="auto")`**: only reads hit lists and pickers; it never picks a value for you.
+- **F4 on a dropdown**: nothing happens. `set` it by key or text.
 """
 
 
@@ -213,33 +220,28 @@ row with `_collapsed` is a closed group, whose records are not in the grid.
 - **Select specific columns**: Wide tables waste tokens. Only fetch what you need.
 - **Batch size**: 100 rows per call is a good default. For very wide tables, use smaller batches.
 - **GuiTableControl**: `total_rows` may report the visible capacity rather than the actual data rows. The read stops at the first all-empty row with no data below it and reports its index as `empty_rows_from`: the real data ends there.
-- **Position button**: For SM30-style table maintenance, look for a "Position..." button in the toolbar (`sap_get_toolbar_buttons`) to jump to specific entries instead of paginating.
+- **Position button**: For SM30-style table maintenance, look for a "Position..." button (`sap_look` lists the buttons) to jump to specific entries instead of paginating.
 """
 
 
 def render_spro_navigate_guide(activity_name: str) -> str:
     """Return the step-by-step guide for navigating SPRO to *activity_name*."""
     return f"""\
-Follow these steps to find and execute "{activity_name}" in SPRO:
+Follow these steps to find and execute "{activity_name}" in SPRO.
+
+{_ACT_NOTE}
 
 ## Step 1 — Open SPRO
 ```
-sap_execute_transaction("SPRO")
+steps: [{{"start": "SPRO"}}]
 ```
-Then click the "SAP Reference IMG" button. Find it with:
+Then press the button "SAP Reference IMG" from `look.buttons`:
 ```
-sap_get_toolbar_buttons()
-```
-Look for a button with tooltip containing "SAP Reference IMG" and press it:
-```
-sap_press_button("<button_id>")
+steps: [{{"press": "<button_id>"}}]
 ```
 
 ## Step 2 — Find the tree control
-```
-sap_get_screen_elements(container_id="wnd[0]", type_filter="GuiTree", max_depth=30)
-```
-Note the tree ID (typically something like `wnd[0]/usr/shell/shellcont[0]/shell`).
+It is in `look.controls` with `kind: "Tree"`. Note its `id`.
 
 ## Step 3 — Search for the activity
 ```
@@ -264,14 +266,14 @@ sap_search_tree_nodes("<tree_id>", "{activity_name}")
 ```
 
 ## Step 4 — Execute the activity
-Once you have the node key, use `sap_click_tree_link` with column `"2"`:
+Once you have the node key, click the link in column `"2"`:
 ```
-sap_click_tree_link("<tree_id>", "<node_key>", "2")
+steps: [{{"node": "<tree_id>", "node_key": "<node_key>", "do": "click", "item": "2"}}]
 ```
 
-**CRITICAL**: Do NOT use `sap_double_click_tree_node` — in SPRO it does not
-run the activity. Always use `sap_click_tree_link` on column `"2"` (the
-execute icon); column `"1"` opens the activity's documentation (hypertext).
+**CRITICAL**: Do NOT double-click the node — in SPRO that does not run the
+activity. Column `"2"` is the execute icon; column `"1"` opens the activity's
+documentation (hypertext).
 
 ## Step 5 — Handle the result
 After clicking, check for popups:
@@ -280,14 +282,12 @@ After clicking, check for popups:
 - Fill the required fields and press Execute (F8) or Enter
 - The customizing table/screen then appears on `wnd[0]`
 
-Check `active_window` in the response. If it shows `wnd[1]`:
-```
-sap_get_popup_window()
-```
+`look.active_window` says `wnd[1]` when a popup is open, and `look.popup` what
+it says.
 
 ## Common pitfalls
-- **Using `sap_read_tree` on SPRO**: SPRO has 1000+ nodes. `read_tree` is far too slow. Always use `search_tree_nodes` + `get_tree_node_children`.
-- **Double-clicking nodes**: Opens documentation, not activities. Use `click_tree_link`.
+- **Using `sap_read_tree` on SPRO**: SPRO has 1000+ nodes. `sap_read_tree` is far too slow. Always use `sap_search_tree_nodes` and `sap_get_tree_node_children`.
+- **Double-clicking nodes**: Does not run the activity. Click the link in column `"2"`.
 - **Search not finding nodes**: Nodes must be expanded/loaded first. Expand parent nodes, then search again.
 - **Forgetting the selection popup**: Most SPRO activities show a parameter popup before the actual screen. Always check for `wnd[1]` after clicking.
 """
@@ -328,6 +328,8 @@ def render_scwm_mon_transaction_guide(task: str = "") -> str:
     return f"""\
 Use this generic guide for **EWM Warehouse Monitor** (`/SCWM/MON`).
 
+{_ACT_NOTE}
+
 {task_note}## Usage mode
 - Treat this as a **read-first / navigation-first** guide.
 - Prefer display and inspection actions before opening follow-on documents.
@@ -336,36 +338,24 @@ Use this generic guide for **EWM Warehouse Monitor** (`/SCWM/MON`).
 ## Step 1 — Enter the transaction correctly
 Use the SCWM form with `/n` prefix:
 ```
-sap_execute_transaction("/n/SCWM/MON")
+steps: [{{"start": "/n/SCWM/MON"}}]
 ```
 
 ## Step 2 — Handle first-access selection screens or popups
 - On first access, the monitor may ask for warehouse number, monitor profile, or similar entry criteria.
-- If `active_window` shows a popup, read it first:
+- `look.popup` has the text of the popup, `look.fields` the fields you can fill.
+- Fill only the fields needed to enter the monitor, then confirm with Enter or Execute:
 ```
-sap_get_popup_window()
+steps: [{{"set": "<field_id>", "value": "<warehouse>"}}, {{"key": "F8"}}]
 ```
-- Discover editable fields before filling anything:
-```
-sap_get_screen_elements(container_id="wnd[1]/usr", changeable_only=true)
-```
-- Fill only the fields needed to enter the monitor, then confirm with Enter or Execute.
 
 ## Step 3 — Expect a splitter layout
 - Warehouse Monitor commonly uses a split layout.
 - The navigation tree is often in `shellcont[0]`.
 - Results often appear in another shell container or ALV area on the right.
-- If the initial element scan looks sparse, increase discovery depth:
-```
-sap_get_screen_elements(max_depth=4)
-```
 
 ## Step 4 — Discover the tree and navigate by text
-- Find the tree control instead of guessing its ID:
-```
-sap_get_screen_elements(container_id="wnd[0]", type_filter="GuiTree", max_depth=30)
-```
-- A tree reports type `GuiShell` with subtype `Tree`; the filter finds it either way.
+- The tree is in `look.controls` with `kind: "Tree"`. Do not guess its ID.
 - Search by business text first:
 ```
 sap_search_tree_nodes("<tree_id>", "<business_text>")
@@ -380,15 +370,13 @@ sap_get_tree_node_children("<tree_id>", node_key="<parent_key>", expand=true)
 - Prefer the monitor's display/navigation action rather than aggressive double-clicking.
 - When the tree row exposes a link/action column, use:
 ```
-sap_click_tree_link("<tree_id>", "<node_key>", "<column>")
+steps: [{{"node": "<tree_id>", "node_key": "<node_key>", "do": "click", "item": "<column>"}}]
 ```
 - If the tree behaves like a standard selectable tree, select the node first and then inspect the result area.
 
 ## Step 6 — Inspect the result area as ALV first
-- After selecting a monitor node, discover whether the result area is a grid or table:
-```
-sap_get_screen_elements(container_id="wnd[0]", type_filter="GuiGridView,GuiTableControl", max_depth=30)
-```
+- After selecting a monitor node, `look.controls` says whether the result area is a \
+`GridView` or a `TableControl`, with its `id`, rows and columns.
 - Start by reading the schema:
 ```
 sap_read_table("<table_id>", columns_only=true)
@@ -433,6 +421,8 @@ def render_sm30_transaction_guide(task: str = "") -> str:
 Use this guide for **table/view maintenance** (`SM30`) and **view clusters** (`SM34`). \
 Most IMG (SPRO) activities open one of these two screens, so it applies there too.
 
+{_ACT_NOTE}
+
 {task_note}## Usage mode
 - **Read first.** Open in display mode, understand the view, and only then switch to \
 maintenance if the user asked for a change.
@@ -441,23 +431,20 @@ USER's decision, never yours.
 
 ## Step 1 — Open the view
 ```
-sap_execute_transaction("SM30")     # single view
-sap_execute_transaction("SM34")     # view cluster
+steps: [{{"start": "SM30"}}]     # single view; "SM34" for a view cluster
 ```
-- Discover the initial screen instead of guessing IDs:
+- Enter the view / view cluster name, then press **Display** (not Maintain) for a first \
+look. Both IDs are in `look`:
 ```
-sap_get_screen_elements(changeable_only=true)
-sap_get_screen_elements(type_filter="GuiButton")
+steps: [{{"set": "<view field>", "value": "<view>"}}, {{"press": "<Display button>"}}]
 ```
-- Enter the view / view cluster name, then press **Display** (not Maintain) for a first look.
 - A "Determine Work Area" popup may ask for a subset (e.g. a warehouse or company \
-code). The response of the button press carries a `popup` digest; fill the fields it \
-lists and confirm.
+code): fill the fields in `look.fields` and confirm.
 
 ## Step 2 — Read the table
-- The entries are a `GuiTableControl`. Discovery lists it as ONE element:
+- The entries are a table control: `look.controls` has it with `kind: "TableControl"` \
+and its `id`:
 ```
-sap_get_screen_elements(type_filter="GuiTableControl")
 sap_read_table("<table_id>", columns_only=true)
 sap_read_table("<table_id>", max_rows=50)
 ```
@@ -471,25 +458,23 @@ not manual scrolling. For everything else page with `start_row`: pass the previo
 yet: columns are flagged `name_is_title`. Read the schema again once a row exists.
 
 ## Step 3 — View clusters: the dialog structure
-- The tree on the left is a docking container BESIDE the user area. \
-`sap_get_screen_elements` reports it as `docking_containers` (typically \
-`wnd[0]/shellcont`), the tree itself is usually `wnd[0]/shellcont/shell`:
+- The tree on the left is a docking container BESIDE the user area. `look.controls` \
+has it too, usually as `wnd[0]/shellcont/shell`:
 ```
 sap_read_tree("wnd[0]/shellcont/shell")
 ```
 - Switch to a node's view with an ITEM double-click, using the tree's column name \
 (from `column_names`, usually `Column1`):
 ```
-sap_double_click_tree_item("wnd[0]/shellcont/shell", "<node_key>", "Column1")
+steps: [{{"node": "wnd[0]/shellcont/shell", "node_key": "<node_key>", "do": "double_click", "item": "Column1"}}]
 ```
-- The tree reacts only to item double-clicks: a node double-click does NOT switch \
-the view by itself, so `sap_double_click_tree_node` sends it as an item \
-double-click (`sent_as`). Always verify: the window title changes to the node's name.
+- The tree reacts only to item double-clicks: without `item` the double-click does NOT \
+switch the view by itself. Always verify: the window title changes to the node's name.
 - A dependent node (a child in the tree) shows the entries OF the selected parent \
 entry. Select the parent row first, then open the child:
 ```
-sap_select_table_row("<parent_table_id>", 0)
-sap_double_click_tree_item("wnd[0]/shellcont/shell", "<child_key>", "Column1")
+steps: [{{"rows": "<parent_table_id>", "select": [0]}}, \
+{{"node": "wnd[0]/shellcont/shell", "node_key": "<child_key>", "do": "double_click", "item": "Column1"}}]
 ```
 - "No entries found that match the selection criteria" on a child view means that \
 parent entry simply has none.
@@ -501,26 +486,28 @@ parent entry simply has none.
 right txt/ctxt/cmb prefix per column:
 ```
 sap_read_table("<table_id>", columns_only=true)   # column_info[*].cell_id, {{row}} = visible row
-sap_set_batch_fields({{"<cell_id row 0>": "...", "<cell_id row 1>": "..."}}, validate=true)
+steps: [{{"set": "<cell_id row 0>", "value": "..."}}, {{"set": "<cell_id row 1>", "value": "..."}}, {{"key": "Enter"}}]
 ```
-- Only VISIBLE rows can be filled. When the visible rows are used up, scroll with \
-`sap_scroll_table_control` and read the schema again (row 0 is then the first visible row).
-- `validate=true` presses Enter: check `failed == 0`, `validation.performed` and \
-`message_type` (E = the row was rejected) before filling more rows. When a cell \
-failed, Enter is not pressed. Offer `sap_preview` before saving a larger batch.
+- Only VISIBLE rows can be filled, up to 20 steps a call. When the visible rows are used \
+up, scroll (`{{"scroll": "<table_id>", "to": <row>}}`): row 0 of a cell ID is then the \
+first visible row.
+- Enter lets SAP check the rows: `outcome: sap_error` with the message in `look` means \
+that one was rejected. When a cell could not be filled, the list stops and Enter is not \
+pressed. Offer `sap_preview` before saving a larger batch.
 
 ## Step 5 — Save
 - `F11` / Save asks the user for confirmation first, unless a rule for the SAP \
-system says otherwise (`rules.save` in `sap_get_session_info`).
+system says otherwise (`rules.save` in `sap_get_session_info`). Send it as the only \
+step of its call.
 - A **"Prompt for Customizing request"** popup usually follows. SAP pre-fills the \
-user's last request, which may belong to a different project. The save response shows \
-it as `popup.prefilled_inputs` with a notice. Tell the user which request is pre-filled \
+user's last request, which may belong to a different project. The answer shows \
+it in `look.popup` as `prefilled_inputs` with a notice. Tell the user which request is pre-filled \
 and ask; change the field first if it is wrong. Never confirm it blindly.
 - Success is the status message "Data was saved" (`message_type` S).
 
 ## Leaving
 - `F3` from a changed view asks whether to save. Read that popup; do not auto-confirm.
-- `sap_execute_transaction("/n")` leaves without saving: unsaved entries are lost.
+- `{{"start": "/n"}}` leaves without saving: unsaved entries are lost.
 
 ## Common pitfalls
 - Looking for the dialog-structure tree under `wnd[0]/usr` (it is under `wnd[0]/shellcont`)
