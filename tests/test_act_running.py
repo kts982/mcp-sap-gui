@@ -11,14 +11,16 @@ import pytest
 from fastmcp import Client
 
 from mcp_sap_gui import server
-from mcp_sap_gui.act import MAX_SECONDS, calls_of, run_steps
-from tests.test_act_steps import FIELD, Sap, User, act, serving
+from mcp_sap_gui.act import MAX_SECONDS, calls_of, run_steps, tables_of
+from tests.test_act_steps import FIELD, GRID, TABLE, TREE, Sap, User, act, serving
+from tests.test_look import Element, Session, controller, main_window
 
 BOX = "wnd[0]/usr/chkX"
 FILL = {"set": FIELD, "value": "1"}
 TICK = {"set": BOX, "value": True}
 ENTER = {"key": "Enter"}
-FRAME = {"window": "wnd[0]", "screen": ["MM01", "SAPLMGMM", "60"], "error": ""}
+FRAME = {"session": ["/app/con[0]/ses[0]"], "window": "wnd[0]",
+         "screen": ["MM01", "SAPLMGMM", "60"], "error": "", "named": {}}
 
 
 class Fake:
@@ -65,8 +67,19 @@ class TestInOrder:
         assert fake.asked == [True, False, True]
 
 
+def test_the_tables_the_steps_act_in():
+    cell = {"cell": GRID, "row": 1, "column": "A", "value": "1"}
+    assert tables_of(calls_of([
+        FILL, {"set": f"{TABLE}/txtT-A[0,3]", "value": "1"}, {"focus": f"{TABLE}/txtT-A[0,4]"},
+        cell, cell, {"key": "Enter"}])) == [TABLE, GRID]
+    assert tables_of(calls_of([{"node": TREE, "node_key": "1", "do": "expand"}])) == []
+    assert tables_of(calls_of([{"scroll": TABLE, "to": 3}])) == [TABLE]
+
+
 class TestStops:
     @pytest.mark.parametrize("change, words", [
+        ({"session": ["/app/con[1]/ses[0]"]}, "another SAP session is attached"),
+        ({"named": {TABLE: {"first": 10}}}, "the rows of a table moved"),
         ({"window": "wnd[1]"}, "wnd[1] is on top now"),
         ({"screen": ["SESSION_MANAGER", "SAPLSMTR", "100"]}, "SAP went to another screen"),
         ({"error": "Enter a plant"}, "SAP answered: Enter a plant"),
@@ -149,7 +162,119 @@ class Screen(Sap):
         return {"text": old.get("message"), "message_type": old.get("message_type")}
 
 
+class TestWhatHappensBetweenTwoSteps:
+    """With the real frame, on a screen that can be read."""
+
+    @staticmethod
+    def _screen(after_the_first):
+        table = Element("GuiTableControl", "tblT", *(
+            Element("GuiTextField", f"txtT-A[0,{i}]", Changeable=True, MaxLength=5)
+            for i in range(3)), RowCount=50, VisibleRowCount=3)
+        table.VerticalScrollbar = type("Bar", (), {"Position": 0})()
+        ctrl = controller(Session(main_window(table)))
+        ctrl._connection = ctrl._application = None
+        ctrl.scripting_read_only = False
+        real = ctrl.set_field
+
+        def set_field(field_id, value):
+            result = real(field_id, value)
+            after_the_first(ctrl, table)
+            return result
+        ctrl.set_field = set_field
+        return ctrl, table
+
+    async def _two(self, change):
+        ctrl, table = self._screen(change)
+        _, text, _ = await act(*(
+            {"set": f"{TABLE}/txtT-A[0,{i}]", "value": "x"} for i in (1, 2)),
+            screen_id=ctrl.look()["screen_id"], controller=ctrl)
+        return json.loads(text), [getattr(cell, "text", "") for cell in table.Children]
+
+    async def test_nothing(self):
+        found, texts = await self._two(lambda ctrl, table: None)
+        assert found["outcome"] == "done" and texts == ["", "x", "x"]
+
+    async def test_the_table_is_scrolled(self):
+        """The second cell ID is another record by then."""
+        def scroll(ctrl, table):
+            table.VerticalScrollbar.Position = 10
+        found, texts = await self._two(scroll)
+        assert (found["outcome"], found["steps"]) == ("stopped", ["ok", "not_run"])
+        assert "the rows of a table moved" in found["error"] and texts == ["", "x", ""]
+
+    async def test_another_session_is_attached(self):
+        """By a call of the same client that ran beside this one."""
+        def attach(ctrl, table):
+            ctrl._session.Id = "/app/con[1]/ses[0]"
+        found, texts = await self._two(attach)
+        assert found["steps"] == ["ok", "not_run"] and texts == ["", "x", ""]
+        assert "another SAP session is attached" in found["error"]
+
+
+ATTACH = '{"systems": {"PRD/100": {"attach": "deny"}}}'
+
+
+class Logon(Sap):
+    """The logon screen of PRD; Enter logs on to client 100."""
+
+    client = None
+    is_connected = True
+    sap_identity: dict = {}
+
+    def session_system(self):
+        return "PRD", self.client
+
+    def send_vkey(self, vkey, window=None):
+        self.client = self.leads_to
+        return {"vkey": vkey, "screen": {}}
+
+    def look(self):
+        return {"screen_id": "one", "title": "SALARIES" if self.client else "SAP"}
+
+
+class TestALogon:
+    @pytest.mark.parametrize("client, shown", [("100", False), ("200", True)])
+    async def test_to_a_client_where_the_assistant_may_not_work(self, client, shown):
+        """The next call would be refused there. Its screen came with this one."""
+        sap = Logon()
+        sap.leads_to = client
+        _, text, _ = await act(ENTER, controller=sap, rules=ATTACH)
+        found = json.loads(text)
+        assert found["steps"] == ["ok"] and ("SALARIES" in text) is shown
+        if not shown:
+            assert "may not work in a session on PRD/100" in found["look"]["error"]
+            assert "The steps ran, but the screen they led to is not shown" in text
+            assert "Nothing was done" not in text
+
+
 class TestTheResult:
+    async def test_a_new_session_a_step_in_the_middle_noticed(self):
+        """It is told once, in the result of that step, which nobody reads."""
+        sap = Sap()
+        sap.select_checkbox = lambda *a, **k: {
+            "status": "success", "screen": {"new_sessions": [{"session": "ses[1]"}],
+                                            "new_sessions_note": "tell the user"}}
+        for steps in ((TICK, FILL), (TICK, ENTER), (FILL, TICK)):
+            result, _, _ = await act(*steps, controller=sap)
+            look = result.structured_content["look"]
+            assert look["new_sessions"] == [{"session": "ses[1]"}]
+            assert look["new_sessions_note"] == "tell the user"
+
+    @pytest.mark.parametrize("steps, outcome", [
+        ((TICK,), "done"), ((FILL, TICK), "done"), ((FILL,), "done"),
+        ((ENTER,), "sap_error"), ((TICK, ENTER), "sap_error")])
+    async def test_an_old_error_message_is_not_the_answer_to_a_checkbox(self, steps, outcome):
+        class Old(Sap):
+            def look(self):
+                return {"screen_id": "one", "active_window": "wnd[0]",
+                        "message": "Fill in all fields", "message_type": "E"}
+
+            def _get_status_bar_info(self, window_id="wnd[0]"):
+                return {"text": "Fill in all fields", "message_type": "E"}
+
+        result, _, _ = await act(*steps, controller=Old())
+        assert result.structured_content["outcome"] == outcome
+
     async def test_the_next_screen_and_the_notice_of_a_new_session(self):
         result, _, _ = await act(FILL, ENTER, controller=Screen())
         assert result.structured_content == {

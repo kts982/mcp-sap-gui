@@ -11,6 +11,7 @@ import pytest
 from fastmcp import Client
 
 from mcp_sap_gui import server
+from mcp_sap_gui.act import _VERBS
 from mcp_sap_gui.audit import _KNOWN_KEYS, _WRITTEN_VALUE_KEYS, _mask_secrets
 
 PWD = "wnd[0]/usr/pwdRSYST-BCODE"
@@ -56,6 +57,22 @@ async def test_every_argument_of_a_tool_is_known():
             kinds = {s.get("type") for s in schema.get("anyOf", [schema])}
             if kinds & {"string", "integer", "number"} and not name.endswith("_id"):
                 assert name in _KNOWN_KEYS | _WRITTEN_VALUE_KEYS, f"{tool.name}: {name}"
+
+
+def test_every_key_of_a_step_is_known():
+    for verb, (_, needed, possible) in _VERBS.items():
+        for name in (verb, *needed, *possible):
+            # The rest names an element, or holds more keys.
+            if name not in ("set", "focus", "press", "menu", "cell", "rows", "columns", "toolbar",
+                            "scroll", "node", "expect"):
+                assert name in _KNOWN_KEYS | _WRITTEN_VALUE_KEYS, name
+
+
+def test_a_step_with_a_wrong_key_beside_a_password():
+    grid = {"cell": "wnd[0]/usr/shell", "row": 1, "column": "PASSWORD"}
+    assert _mask_secrets({"steps": [{"set": PWD, "val": "s3cret"}, {**grid, "do": "focus"},
+                                    {**grid, "new": "s3cret"}]}) == {"steps": [
+        {"set": PWD, "val": "***"}, {**grid, "do": "focus"}, {**grid, "new": "***"}]}
 
 
 @pytest.mark.parametrize("text, masked", [

@@ -51,7 +51,8 @@ def _is_secret_key(key: Any) -> bool:
 # (sap_set_field's value, sap_set_textedit's text, sap_modify_cell's value).
 _WRITTEN_VALUE_KEYS = frozenset({"value", "text"})
 # The other arguments of the tools that hold a text or a number, beside the
-# element IDs ("..._id"); tests/test_audit_masking.py compares. What stands
+# element IDs ("..._id"), and those of a step of sap_act;
+# tests/test_audit_masking.py compares both. What stands
 # next to a secret-looking target under a name no tool has may be what was to
 # be written there (seen: "val"). The call fails, but its line is written.
 _KNOWN_KEYS = frozenset("""
@@ -60,6 +61,7 @@ _KNOWN_KEYS = frozenset("""
     node_key note path position row save_path scroll_to search_text select_by
     session_index start_line start_row system system_description target task tcode
     transaction type_filter user workflow
+    answer button do item select start to
 """.split())
 
 

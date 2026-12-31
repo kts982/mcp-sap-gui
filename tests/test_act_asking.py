@@ -240,6 +240,21 @@ class TestAPopupAnswer:
         else:  # no Cancel button: F12, never No
             assert pressed(sap) == {} and keys(sap) == [12]
 
+    async def test_a_key_that_leaves_the_popup_open_is_not_called_done(self):
+        sap = popup()
+        result, text, _ = await act({"answer": "cancel"}, controller=sap)
+        found = json.loads(text)
+        assert keys(sap) == [12] and result.is_error
+        assert (found["outcome"], found["steps"]) == ("stopped", ["failed"])
+        assert "F12 changed nothing, the popup is still open" in found["error"]
+        assert "action=" not in text  # that is the tool's own argument
+
+        sap = popup()
+        sap._session.findById("wnd[1]").sendVKey.side_effect = lambda vkey: (
+            sap.popup.update(title="Next one"))
+        result, _, _ = await act({"answer": "cancel"}, controller=sap)
+        assert result.structured_content["outcome"] == "done"
+
     async def test_any_answer_to_a_question_nobody_can_read_asks(self):
         sap = popup(UNREAD)
         _, _, asked = await act({"answer": "No"}, controller=sap)

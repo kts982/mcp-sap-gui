@@ -33,6 +33,7 @@ one call, and stops where going on would act on a screen nobody has seen.
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping
@@ -98,9 +99,30 @@ class Call:
     #: module): the kind of control, its rows, columns, tree node.
     check: Mapping[str, Any] | None = None
 
+    @property
+    def names_element(self) -> bool:
+        """Whether the target is an element ID."""
+        return self.verb not in ("key", "start", "answer")
+
     def __str__(self) -> str:
         """The step without the value it writes, which may be a password."""
         return f"{self.verb} {self.target}{self.detail}"
+
+
+def tables_of(calls: list[Call]) -> list[str]:
+    """The grids and table controls the steps act in, by a row or by a cell's
+    own ID: ``.../tblT/txtT-A[0,3]`` is the third row shown."""
+    found: dict[str, None] = {}
+    for call in calls:
+        inside = _IN_A_TABLE.match(call.target) if call.names_element else None
+        if inside:
+            found[inside[0]] = None
+        elif call.check and call.check["kind"] != "tree":
+            found[call.target] = None
+    return list(found)
+
+
+_IN_A_TABLE = re.compile(r".*/tbl[^/]*(?=/)")
 
 
 def same_call(tool: str, arguments: Mapping[str, Any]) -> str:
@@ -152,8 +174,12 @@ def _check_text(value: Any) -> None:
 
 
 def _press(target: str, step: Mapping[str, Any]) -> dict[str, Any]:
-    if _leaf(target).startswith("tabp"):
+    leaf = _leaf(target)
+    if leaf.startswith("tabp"):
         return _call("sap_select_tab", {"tab_id": target}, reaches=True)
+    if leaf.startswith(("txt", "ctxt", "pwd", "lbl", "chk", "rad", "cmb")):
+        raise ValueError("'press' takes a button or a tab; for this element there are "
+                         "'set' and 'focus'")
     return _call("sap_press_button", {"button_id": target}, reaches=True)
 
 
@@ -416,6 +442,8 @@ def _was_not_sent(result: Mapping[str, Any]) -> bool:
 def what_changed(before: Mapping[str, Any], after: Mapping[str, Any]) -> str:
     """What is different in two frames of the screen, '' for nothing. Only
     what both frames have is compared."""
+    if before.get("session") != after.get("session"):
+        return "another SAP session is attached, or another user is logged on"
     if before.get("window") != after.get("window"):
         return f"{after.get('window')} is on top now"
     if before.get("screen") != after.get("screen"):
@@ -425,8 +453,9 @@ def what_changed(before: Mapping[str, Any], after: Mapping[str, Any]) -> str:
     if "elements" in before and "elements" in after \
             and before["elements"] != after["elements"]:
         return "SAP showed the screen with other fields"
-    if "tables" in before and "tables" in after and before["tables"] != after["tables"]:
-        return "the rows of a table moved, or it has more or fewer of them"
+    for tables in ("named", "tables"):
+        if tables in before and tables in after and before[tables] != after[tables]:
+            return "the rows of a table moved, or it has more or fewer of them"
     return ""
 
 
@@ -441,9 +470,10 @@ async def run_steps(
     the frame before the first one).
 
     *run* makes one call and returns its result. *frame* reads what must
-    stay the same from step to step: the window on top, the screen, SAP's
-    error message and, when asked for, which elements there are and which
-    of them take input.
+    stay the same from step to step: the session, the window on top, the
+    screen, SAP's error message, where the tables stand that the steps name
+    and, when asked for, which elements there are and which of them take
+    input.
 
     With *asks_apart* the user is asked before the last step, so the list
     stops before it: on MCP 2026-07-28 the whole call runs again when the
@@ -496,7 +526,8 @@ async def run_steps(
             continue
         states[index] = "failed"
         text = f"Step {call.number} ({call}): {str(error).rstrip('.')}."
-        more = {key: result[key] for key in ("error_code", "available_keys") if key in result}
+        more = {key: result[key] for key in ("error_code", "available_keys", "found")
+                if key in result}
         if sent:
             return ended("unknown", call, (
                 f"{text} It may have reached SAP all the same: read 'look' before "

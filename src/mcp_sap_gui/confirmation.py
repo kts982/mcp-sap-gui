@@ -52,7 +52,7 @@ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from .act import ACT_TOOL, Call, StepError, calls_of, same_call
 from .audit import logger as audit_logger
-from .preview import _normalize_fields, _overflow_line
+from .preview import _MASKED, _is_sensitive, _normalize_fields, _overflow_line, _text
 
 logger = logging.getLogger(__name__)
 
@@ -346,19 +346,36 @@ def build_steps_prompt(args: Mapping[str, Any], points: Iterable[str]) -> str:
     (``MAX_STEPS`` keeps the list short)."""
     points = list(points)
     calls = calls_of(args.get("steps"))
-    # The number keeps two steps on one field apart.
-    rows, _ = _normalize_fields({
-        f"{call.number}. {call}": _written(call) for call in calls})
     named = _named(points)
     count = f"these {len(calls)} steps, one after the other," if len(calls) > 1 else "this step"
     return "\n".join([
         f"{named[0].upper()}{named[1:]} {'are' if len(points) > 1 else 'is'} active.",
         f"The agent wants to do {count} via {ACT_TOOL}.",
         "",
-        *(f"  {label} = {value}" if value else f"  {label}" for label, value in rows),
+        *(f"  {_step_line(call)}" for call in calls),
         "",
         "Do you want to proceed?",
     ])
+
+
+def _step_line(call: Call) -> str:
+    """One step in the question. A long element ID loses its middle, so that
+    the row, the column and what is done there always show."""
+    ((target, value),), _ = _normalize_fields({call.target: _written(call)})
+    detail, blank = _text(call.detail), " " if call.detail.startswith(" ") else ""
+    if len(detail) > _MAX_DETAIL_CHARS:  # many single rows
+        rows = call.arguments.get("rows")
+        count = f" ({len(rows)} rows)" if isinstance(rows, list) else ""
+        detail = (detail[:_MAX_DETAIL_CHARS - 60].rpartition(",")[0] + ", ..., "
+                  + detail[-40:].partition(",")[2] + count)
+    line = f"{call.number}. {call.verb} {target}{blank}{detail}"
+    if not call.writes:
+        return line
+    return f"{line} = {_MASKED if _is_sensitive(call.detail) else value}"
+
+
+#: A step has at most this much beside its element: rows, column, menu entry.
+_MAX_DETAIL_CHARS = 600
 
 
 def _written(call: Call) -> str:

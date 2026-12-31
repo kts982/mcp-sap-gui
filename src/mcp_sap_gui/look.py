@@ -12,7 +12,7 @@ import json
 import logging
 import re
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .tables import BUTTON_OFF, CELL_CLOSED, ROW_FIXED
@@ -63,6 +63,8 @@ class _Screen:
     #: Every element with its text, the cells of tables and lists included:
     #: for the screen_id, never shown.
     contents: List[Tuple]
+    #: Every checkbox and radio button whose state no tree read gives.
+    boxes: List[str] = field(default_factory=list)
 
 
 def _one_line(text: Any, limit: int = 200) -> str:
@@ -107,6 +109,10 @@ class LookMixin:
     #: changes no element, only them. 1.5 ms per 10 cells.
     _LOOK_ID_ROWS = 5
     _LOOK_ID_COLUMNS = 6
+    #: The checkboxes and radio buttons it covers beside those under
+    #: ``choices``: in the rows of a table control or a list ("delete the
+    #: marked ones" acts on them). One COM read each.
+    _LOOK_ID_BOXES = 200
 
     #: What get_popup_window says beyond the elements the look lists itself.
     _LOOK_POPUP_KEYS = ("classification", "message_type", "texts", "list",
@@ -154,9 +160,13 @@ class LookMixin:
         sections = self._look_sections(read.nodes)
         sections["controls"] = self._look_controls(read)
         if is_popup:
-            # Its texts and display-only fields are popup.texts.
-            sections.pop("texts")
-            sections.pop("display")
+            # Most of its texts and display-only fields are popup.texts, but
+            # not a dropdown, the title of a frame or what lies deeper.
+            said = {_one_line(text) for text in result.get("popup", {}).get("texts", ())}
+            sections["texts"] = [t for t in sections["texts"] if t not in said]
+            sections["display"] = [
+                (node, entry) for node, entry in sections["display"]
+                if _one_line(entry["value"]) not in said]
 
         left_out: Dict[str, int] = {}
         for name, entries in sections.items():
@@ -235,33 +245,51 @@ class LookMixin:
             logger.debug("look: grids not scrolled back: %s", e)
         return False
 
-    def step_frame(self, elements: bool = False) -> Dict[str, Any]:
+    def _look_session(self) -> List[str]:
+        """The SAP session and who is logged on there."""
+        info = self._session.Info
+        return [str(self._session.Id), *(str(getattr(info, name, "")) for name in (
+            "SystemSessionId", "SystemName", "Client", "User"))]
+
+    def step_frame(self, elements: bool = False, tables: Iterable[str] = ()) -> Dict[str, Any]:
         """What must stay the same from one step of a list to the next: the
-        window on top, the program and screen, SAP's error message and, with
+        session, the window on top, the program and screen, SAP's error
+        message, where the *tables* stand that the steps name and, with
         *elements*, which elements the window has and which take input."""
         self._require_session()
         info = self._session.Info
         window = self._top_window_id()
         status = self._get_status_bar_info(window)
+        # A step names a cell or a row by its place: in a table control that
+        # moved, the same cell ID is another record.
+        place = {"first": lambda t: int(t.VerticalScrollbar.Position),
+                 "rows": lambda t: int(t.RowCount)}
         frame: Dict[str, Any] = {
+            "session": self._look_session(),
             "window": window,
             "screen": [str(info.Transaction), str(info.Program), str(info.ScreenNumber)],
             "error": (str(status.get("text") or "")
                       if status.get("message_type") in ("E", "A") else ""),
+            "named": {table: self._look_facts(self._normalize_element_id(table), place)
+                      for table in tables},
         }
         if elements:
             nodes = self._look_nodes(window).nodes
             frame["elements"] = sorted((node.id, node.changeable) for node in nodes)
-            # A step names a cell or a row by its place: in a table control
-            # that moved, the same cell ID is another record.
-            frame["tables"] = {node.id: self._look_facts(node.id, {
-                "first": lambda t: int(t.VerticalScrollbar.Position),
-                "rows": lambda t: int(t.RowCount),
-            } if node.type == "GuiTableControl" else {
-                "rows": lambda g: int(g.RowCount),
-            }) for node in nodes
+            frame["tables"] = {
+                node.id: self._look_facts(node.id, place) for node in nodes
                 if node.type == "GuiTableControl" or node.subtype == "GridView"}
         return frame
+
+    def missing_element(self, element_id: str) -> Optional[Dict[str, Any]]:
+        """The error (``error``, ``error_code``) for an ID that names nothing
+        on the screen, or None. Changes nothing."""
+        self._require_session()
+        try:
+            self._find_element(element_id)
+        except Exception as e:
+            return self._error_result({}, e, "Could not find the element")
+        return None
 
     _KINDS = {"grid": "an ALV grid", "table": "a table control", "tree": "a tree"}
 
@@ -350,12 +378,14 @@ class LookMixin:
                    else self._grid_row(table, row, list(expect)))
             for name, wanted in expect.items():
                 if now.get(name) is None or str(now[name]).strip() != str(wanted).strip():
+                    # What stands there goes beside the error and not into it:
+                    # the audit log keeps the error, and a cell can hold a name.
                     has = ("could not be read" if now.get(name) is None else
-                           f"is '{self._mask_field_value(name, str(now[name]))}'")
-                    return problem(
-                        f"Row {row} is not the one you mean: {name} {has}, not "
-                        f"'{self._mask_field_value(name, str(wanted))}'. Read the table "
-                        "again", "row_not_as_expected")
+                           f"is not '{self._mask_field_value(name, str(wanted))}'")
+                    found = {} if now.get(name) is None else {
+                        "found": {name: self._mask_field_value(name, str(now[name]))}}
+                    return {**problem(f"Row {row} is not the one you mean: {name} {has}. "
+                                      "Read the table again", "row_not_as_expected"), **found}
 
         for row in rows if is_table and selects else ():
             if self._row_is_fixed(table.GetAbsoluteRow(row)):
@@ -398,17 +428,20 @@ class LookMixin:
 
         Without SAP's last message and without positions. The field with the
         cursor counts, because a key acts there. Not covered: a row selected
-        in a table control and scrolled out of sight, a tree's nodes other
-        than the first shown and the selected one, and without the object
-        tree the cells of tables and lists.
+        in a table control and scrolled out of sight, the cells of a grid
+        below and to the right of the first ones shown, a tree's nodes other
+        than the first shown and the selected one, more than _LOOK_ID_BOXES
+        marks in tables and lists, and without the object tree the cells of
+        tables and lists.
         """
-        info = self._session.Info
         shown = {key: value for key, value in result.items()
                  if key not in self._LOOK_VOLATILE}
+        known = {f"{container}/{leaf}" for container, entries in result.get("choices", {}).items()
+                 for leaf in entries}
+        boxes = [box for box in read.boxes if box not in known][:self._LOOK_ID_BOXES]
         parts = [
-            str(self._session.Id), str(getattr(info, "SystemSessionId", "")),
-            str(getattr(info, "SystemName", "")), str(getattr(info, "Client", "")),
-            str(getattr(info, "User", "")), shown, read.contents,
+            *self._look_session(), shown, read.contents,
+            [self._selected(box) for box in boxes],
             [self._look_control_state(entry) for entry in result.get("controls", ())],
         ]
         text = json.dumps(parts, sort_keys=True, ensure_ascii=True, default=str)
@@ -478,12 +511,20 @@ class LookMixin:
             nodes.append(node)
             if node.type != "GuiTableControl":
                 stack.extend(reversed(raw.get("children") or []))
-        return _Screen(nodes, list_rows, self._look_contents(tree))
+        return _Screen(nodes, list_rows, *self._look_contents(tree))
 
-    def _look_contents(self, tree: Dict[str, Any]) -> List[Tuple]:
+    def _look_text(self, kind: str, element_id: str, text: str) -> str:
+        """*text* for the screen_id. A secret field gives only whether it
+        holds something."""
+        if text and kind == "GuiPasswordField":
+            return "***"
+        return self._mask_field_value(element_id, text) if text else ""
+
+    def _look_contents(self, tree: Dict[str, Any]) -> Tuple[List[Tuple], List[str]]:
         """ID, text, key and state of every element but the menus and the
-        status bar. A secret field gives only whether it holds something."""
+        status bar; and the IDs of the checkboxes and radio buttons."""
         contents: List[Tuple] = []
+        boxes: List[str] = []
         stack = [tree]
         while stack:
             raw = stack.pop()
@@ -492,15 +533,13 @@ class LookMixin:
             if kind in ("GuiMenubar", "GuiStatusbar"):
                 continue
             element_id = self._normalize_element_id(props.get("Id", ""))
-            text = str(props.get("Text", ""))
-            if text and kind == "GuiPasswordField":
-                text = "***"
-            elif text:
-                text = self._mask_field_value(element_id, text)
-            contents.append((element_id, text, props.get("Key", ""),
-                             props.get("Changeable", "")))
+            if kind in self._SELECTABLE_TYPES:
+                boxes.append(element_id)
+            contents.append((
+                element_id, self._look_text(kind, element_id, str(props.get("Text", ""))),
+                props.get("Key", ""), props.get("Changeable", "")))
             stack.extend(reversed(raw.get("children") or []))
-        return contents
+        return contents, boxes
 
     def _look_nodes_com(self, window: str) -> _Screen:
         """The same over COM, for a SAP GUI without GetObjectTree (before
@@ -524,8 +563,9 @@ class LookMixin:
                 _Node(id=b["id"], type="GuiButton", text=b["text"],
                       tooltip=b["tooltip"], changeable=b["enabled"])
                 for b in bar)
-        # The look itself has their labels and values, masked.
-        return _Screen(nodes, list_rows, [(n.id, n.type) for n in nodes])
+        return _Screen(nodes, list_rows, [
+            (n.id, self._look_text(n.type, n.id, n.text), n.key, n.changeable, n.selected)
+            for n in nodes])
 
     # ------------------------------------------------------------------
     # The sections
@@ -713,11 +753,15 @@ class LookMixin:
             return ",".join(str(row) for row in range(first, last)
                             if table.GetAbsoluteRow(row).Selected)
 
+        def columns(table):
+            return [i for i in range(int(table.Columns.Count)) if table.Columns(i).Selected]
+
         return self._look_selection(self._look_facts(table_id, {
             "rows": lambda t: int(t.RowCount),
             "visible_rows": lambda t: int(t.VisibleRowCount),
             "first_visible_row": lambda t: int(t.VerticalScrollbar.Position),
             "selected_rows": selected,
+            "selected_columns": columns,
         }))
 
     @staticmethod
@@ -726,6 +770,8 @@ class LookMixin:
         could not be read is null, because a button may act on it."""
         if found and found.setdefault("selected_rows", None) == "":
             del found["selected_rows"]
+        if not found.get("selected_columns"):
+            found.pop("selected_columns", None)
         return found
 
     def _look_grid(self, grid_id: str) -> Dict[str, Any]:
@@ -734,11 +780,16 @@ class LookMixin:
             count = min(int(grid.ColumnCount), self._LOOK_MAX_COLUMNS)
             return [str(order(i)) for i in range(count)]
 
+        def selected_columns(grid):
+            selected = grid.SelectedColumns
+            return [str(selected(i)) for i in range(int(selected.Count))]
+
         found = self._look_selection(self._look_facts(grid_id, {
             "title": lambda g: _one_line(g.Title),
             "rows": lambda g: int(g.RowCount),
             "first_visible_row": lambda g: int(g.FirstVisibleRow),
             "selected_rows": lambda g: str(g.SelectedRows),
+            "selected_columns": selected_columns,
             "column_count": lambda g: int(g.ColumnCount),
             "columns": columns,
         }))

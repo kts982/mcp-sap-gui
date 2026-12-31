@@ -378,12 +378,20 @@ class TestLimits:
         assert result["left_out"] == {"fields": 30}
         assert "sap_get_screen_elements" in result["note"]
 
-    def test_a_choice_that_is_not_shown_is_not_read(self):
+    def test_a_choice_that_is_not_shown_counts_for_the_screen_id_only(self):
         boxes = [Element("GuiCheckBox", f"chk{i}", Selected=True, Changeable=True,
                          **at(5, 40 * i)) for i in range(70)]
         result = look(main_window(*boxes))
         assert result["left_out"] == {"choices": 10}
-        assert [box.reads for box in boxes] == [1] * 60 + [0] * 10
+        assert "chk65" not in result["choices"][USR]
+        assert [box.reads for box in boxes] == [1] * 70
+
+    def test_the_marks_of_a_long_list_are_read_up_to_a_limit(self, monkeypatch):
+        monkeypatch.setattr(SAPGUIController, "_LOOK_ID_BOXES", 5)
+        boxes = [Element("GuiCheckBox", f"chk[1,{i}]", Selected=False, Changeable=True)
+                 for i in range(8)]
+        look(main_window(*boxes))
+        assert [box.reads for box in boxes] == [1] * 5 + [0] * 3
 
 
 class TestSelectedRows:
@@ -735,3 +743,126 @@ class TestTool:
         ctrl = controller(Session(main_window()))
         ctrl.get_screen_info = lambda include_popup: {"error": "Could not read"}
         assert ctrl.look() == {"error": "Could not read"}
+
+
+class TestWhatTheScreenIdMissed:
+    """Marks a button acts on: with another one the list is made for another
+    screen, and sap_act must not go on."""
+
+    @staticmethod
+    def _id(*children, **kwargs):
+        ctrl = controller(Session(main_window(*children), **kwargs))
+        return lambda: ctrl.look()["screen_id"]
+
+    def test_a_checkbox_in_a_table_control(self):
+        box = Element("GuiCheckBox", "chkT-DEL[0,0]", Selected=False, Changeable=True)
+        table = Element("GuiTableControl", "tblT", box, RowCount=1, VisibleRowCount=1,
+                        VerticalScrollbar=SimpleNamespace(Position=0))
+        table.GetAbsoluteRow = lambda row: SimpleNamespace(Selected=False)
+        now = self._id(table)
+        before = now()
+        assert now() == before
+        box._selected = True
+        assert now() != before
+
+    @pytest.mark.parametrize("kind", ["GuiCheckBox", "GuiRadioButton"])
+    def test_a_mark_in_a_list(self, kind):
+        box = Element(kind, "chk[1,3]", Selected=False, Changeable=True)
+        now = self._id(box, Element("GuiLabel", "lbl[3,3]", Text="Order 1"))
+        before = now()
+        box._selected = True
+        assert now() != before
+
+    def test_a_field_that_is_not_shown_without_the_object_tree(self):
+        fields = [Element("GuiTextField", f"txtA{i}", Changeable=True, **at(5, 40 * i))
+                  for i in range(110)]
+        now = self._id(*fields, tree=False)
+        before = now()
+        fields[105].Text = "new"
+        assert now() != before
+
+    def test_a_selected_column(self):
+        grid = Element("GuiShell", "shell", SubType="GridView", RowCount=5, ColumnCount=2,
+                       ColumnOrder=lambda i: "AB"[i], FirstVisibleRow=0, SelectedRows="",
+                       SelectedColumns=Children(), CurrentCellRow=0, CurrentCellColumn="A",
+                       GetCellValue=lambda row, column: f"{row}{column}")
+        columns = Children(SimpleNamespace(Selected=False) for _ in range(3))
+        table = Element("GuiTableControl", "tblT", RowCount=0, VisibleRowCount=1,
+                        VerticalScrollbar=SimpleNamespace(Position=0), Columns=columns)
+        ctrl = controller(Session(main_window(grid, table)))
+        first = ctrl.look()
+        assert all("selected_columns" not in entry for entry in first["controls"])
+        grid.SelectedColumns = Children(["B"])
+        second = ctrl.look()
+        assert second["controls"][0]["selected_columns"] == ["B"]
+        columns[1].Selected = True
+        third = ctrl.look()
+        assert third["controls"][1]["selected_columns"] == [1]
+        assert len({look["screen_id"] for look in (first, second, third)}) == 3
+
+
+@pytest.mark.parametrize("tree", [True, False])
+class TestAPopupShowsAllOfIt:
+    """popup.texts has the labels and the text fields near the top."""
+
+    def _look(self, tree, *children):
+        return look(main_window(), popup(*children), tree=tree)
+
+    def test_a_display_only_dropdown(self, tree):
+        result = self._look(tree, label("Order type", "KIND", **at(5, 40)), Element(
+            "GuiComboBox", "cmbKIND", Name="KIND", Key="ZA", Value="Rush", Text="Rush",
+            **at(200, 40)))
+        assert result["popup"]["texts"] == ["Order type"] and "texts" not in result
+        assert result["display"]["wnd[1]/usr"]["cmbKIND"]["key"] == "ZA"
+
+    def test_a_value_deep_in_a_tab(self, tree):
+        deep = Element("GuiTextField", "txtSTATUS", Text="Blocked", **at(200, 40))
+        page = Element("GuiScrollContainer", "ssubS:SAPLX:0100",
+                       Element("GuiSimpleContainer", "subT:SAPLX:0200", deep))
+        result = self._look(tree, Element(
+            "GuiTabStrip", "tabsT", Element("GuiTab", "tabpA", page, Text="General")))
+        assert "Blocked" in json.dumps(result)
+
+    def test_the_title_of_a_frame(self, tree):
+        assert "Delivery 1" in json.dumps(
+            self._look(tree, Element("GuiBox", "boxF", Text="Delivery 1")))
+
+    def test_what_the_popup_said_is_not_said_again(self, tree):
+        result = self._look(tree, label("Entries", **at(5, 40)),
+                            Element("GuiTextField", "txtN", Text="94", **at(200, 40)))
+        assert result["popup"]["texts"] == ["Entries", "94"]
+        assert "texts" not in result and "display" not in result
+
+
+class TestTheFrameOfAList:
+    def test_the_session_and_who_is_logged_on(self):
+        session = Session(main_window())
+        ctrl = controller(session)
+        before = ctrl.step_frame()
+        assert ctrl.step_frame() == before
+        for name in ("SystemName", "Client", "User", "SystemSessionId"):
+            was, value = getattr(session.Info, name), "other"
+            setattr(session.Info, name, value)
+            assert ctrl.step_frame()["session"] != before["session"], name
+            setattr(session.Info, name, was)
+        ctrl._session = Session(main_window())
+        ctrl._session.Id = "/app/con[1]/ses[0]"
+        assert ctrl.step_frame()["session"] != before["session"]
+
+    def test_where_the_tables_stand_that_the_steps_name(self):
+        table = Element("GuiTableControl", "tblT", RowCount=50,
+                        VerticalScrollbar=SimpleNamespace(Position=0))
+        ctrl = controller(Session(main_window(table)))
+        for name in ("wnd[0]/usr/tblT", SESSION + "wnd[0]/usr/tblT"):
+            table.VerticalScrollbar.Position = 0
+            before = ctrl.step_frame(tables=[name])
+            assert before["named"] == {name: {"first": 0, "rows": 50}}
+            table.VerticalScrollbar.Position = 10
+            assert ctrl.step_frame(tables=[name])["named"] != before["named"]
+
+
+def test_an_id_that_names_nothing():
+    ctrl = controller(Session(main_window(button("btnGO", "Go"))))
+    assert ctrl.missing_element("wnd[0]/usr/btnGO") is None
+    assert ctrl.missing_element("wnd[0]/usr/btnNO")["error_code"] == "element_not_found"
+    assert "Invalid SAP element ID" in ctrl.missing_element("usr/btnGO")["error"]

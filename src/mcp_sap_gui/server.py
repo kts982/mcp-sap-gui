@@ -43,7 +43,7 @@ from mcp_types import InputRequiredResult
 from pydantic import BaseModel, ConfigDict
 
 from . import __version__, doctor
-from .act import ACT_TOOL, Call, StepError, calls_of, run_steps
+from .act import ACT_TOOL, Call, StepError, calls_of, run_steps, tables_of
 from .arguments import ArgumentMiddleware
 from .audit import AuditMiddleware
 from .compact import CompactToolsMiddleware, compact_instructions
@@ -1374,8 +1374,11 @@ async def _refusal_of_steps(args, ctx: Context) -> dict | None:
             await _save_rule_at_gate(call.tool, call.arguments, ctx)
         except ToolError as exc:
             return refused(_step_error(call, exc), call.number)
-        if call.check:
-            problem = await _com(lambda call=call: c.target_problem(call.target, **call.check))
+        if call.names_element:
+            # An ID that is wrong in a later step stops the first one, too.
+            problem = await _com(lambda call=call: (
+                c.target_problem(call.target, **call.check) if call.check
+                else c.missing_element(call.target)))
             if problem is not None:
                 return refused(f"Step {call.number} ({call}): {problem['error']}",
                                call.number, **_code_of(problem))
@@ -1396,7 +1399,7 @@ async def _refusal_of_steps(args, ctx: Context) -> dict | None:
 
 
 def _code_of(result: Mapping) -> dict:
-    return {"error_code": result["error_code"]} if result.get("error_code") else {}
+    return {key: result[key] for key in ("error_code", "found") if result.get(key)}
 
 
 async def _asks_the_user(call: Call, c) -> bool:
@@ -1763,6 +1766,9 @@ def _attach_where(layer: str, place: str) -> str:
 # How a refusal of "attach" ends: what became of the session.
 _ATTACHED_LEFT = ("Nothing was done, and the agent is not attached to any "
                   "SAP session now; the session's window stays open.")
+_ATTACHED_BY_A_STEP = ("The steps ran, but the screen they led to is not shown, and the "
+                       "agent is not attached to any SAP session now; the session's "
+                       "window stays open.")
 _OPENED_CLOSED = "The server closes the SAP window it opened for this."
 
 
@@ -3293,13 +3299,14 @@ async def sap_act(screen_id: str, steps: list[dict],
         alone = len(calls) == 1
         asks_apart = not alone and await _asks_the_user(calls[-1], c)
         question: list[InputRequiredResult] = []
+        results: list[Mapping] = []
 
         async def run(call: Call) -> Mapping:
             # Through the server, middleware included: the step gets every
             # check of its tool and its own line in the audit log.
-            if call.check and call.number > 1:
-                # The steps before it can have moved or changed the rows. The
-                # check of the whole list has just looked at the first one.
+            if call.check:
+                # The steps before it can have moved or changed the rows, and
+                # the check of the whole list can have broken off before them.
                 problem = await _com(lambda: c.target_problem(call.target, **call.check))
                 if problem is not None:
                     return {**problem, "status": "rejected"}
@@ -3315,26 +3322,42 @@ async def sap_act(screen_id: str, steps: list[dict],
                 question.append(result.input_required)
                 return {"error": "The user is asked first", "status": "cancelled"}
             found = result.structured_content
-            if isinstance(found, Mapping):
-                return found
-            return {"error": f"{call.tool} gave no result"}
+            if not isinstance(found, Mapping):
+                return {"error": f"{call.tool} gave no result"}
+            results.append(found)
+            if found.get("action") == "no_effect":  # Enter or F12 on a popup
+                return {"error": f"{found['button_pressed'].split()[0]} changed nothing, the "
+                                 "popup is still open. Name the answer you mean by the text "
+                                 "of its button", "status": "rejected"}
+            return found
+
+        tables = tables_of(calls)
 
         async def frame(elements: bool) -> Mapping:
-            return await _com(lambda: c.step_frame(elements))
+            return await _com(lambda: c.step_frame(elements, tables))
+
+        def last_look() -> dict:
+            # A step can log on (Enter on the logon screen), to a client where
+            # the assistant may not work. The next call would be refused there;
+            # what is on that screen must not come with this one.
+            refusal = _attach_refusal_of(c)
+            if refusal is None:
+                return c.look()
+            _session_mgr.release(key, close_owned=False)
+            return {"error": refusal.replace(_ATTACHED_LEFT, _ATTACHED_BY_A_STEP)}
 
         result, last, before = await run_steps(calls, run=run, frame=frame,
                                                asks_apart=asks_apart)
         if question:  # MCP 2026-07-28: the client asks and calls again
             return question[0]
         try:
-            look = await _com(c.look)
+            look = await _com(last_look)
         except Exception as exc:  # noqa: BLE001 - what was done is still told
             look = {"error": f"The screen could not be read: {exc}"}
-    _keep_new_sessions(last, look)
-    answered = any(call.may_reach_sap for call, state in zip(calls, result["steps"])
-                   if state == "ok")
+    for one in reversed(results):  # a step in the middle can have used it up
+        _keep_new_sessions(one, look)
     if result["outcome"] == "done":
-        if _sap_answered_with_an_error(before, look, answered):
+        if _sap_answered_with_an_error(before, look, calls):
             result["outcome"] = "sap_error"
         elif last.get("status") == "menu_opened":
             result["note"] = ("A menu is open. Choose from it with the next call: "
@@ -3345,14 +3368,18 @@ async def sap_act(screen_id: str, steps: list[dict],
     return {**result, **{k: last[k] for k in _KEPT_OF_A_STEP if last.get(k)}, "look": look}
 
 
-def _sap_answered_with_an_error(before: Mapping, look: Mapping, answered: bool) -> bool:
-    """Whether the message in *look* is an error SAP gave to these steps. One
-    that stood there before a popup opened (a value help, a question) is
-    not."""
-    if not answered or look.get("message_type") not in ("E", "A"):
+def _sap_answered_with_an_error(before: Mapping, look: Mapping, calls: list[Call]) -> bool:
+    """Whether the message in *look* is an error SAP gave to *calls*, which
+    all ran. The one that stood there before is given again only to a step
+    that reaches SAP for certain (Enter on the same screen): not to one that
+    may stay on the PC (a checkbox), nor where a popup opened (a value help,
+    a question)."""
+    if look.get("message_type") not in ("E", "A"):
         return False
+    if before["error"] != look.get("message"):
+        return any(call.may_reach_sap for call in calls)
     window = look.get("window_on_top") or look.get("active_window")
-    return before["error"] != look.get("message") or before["window"] == window
+    return any(call.reaches_sap for call in calls) and before["window"] == window
 
 
 def _keep_new_sessions(result: Mapping, look: dict) -> None:

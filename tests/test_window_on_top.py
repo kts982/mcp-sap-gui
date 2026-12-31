@@ -179,6 +179,7 @@ NOT_MARKED = {
     "session_system": "reads",
     # sap_act: its steps reach the screen through the tools they stand for.
     "step_frame": "reads",
+    "missing_element": "reads",
     "target_problem": "reads",
     "same_screen": "reads",
     "look": "reads",

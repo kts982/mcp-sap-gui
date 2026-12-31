@@ -4,10 +4,12 @@ there for them, and what they say. Fakes only, no SAP GUI."""
 from __future__ import annotations
 
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
 
+from mcp_sap_gui import server
 from mcp_sap_gui.act import calls_of
 from mcp_sap_gui.confirmation import build_steps_prompt
 from tests.test_act_running import Fake
@@ -170,7 +172,9 @@ class TestExpect:
     def test_another_row(self):
         found = problem(grid()[0], self._cell(5, VBELN="VBELN-6"))
         assert found["error_code"] == "row_not_as_expected"
-        assert "VBELN is 'VBELN-5', not 'VBELN-6'" in found["error"]
+        assert "VBELN is not 'VBELN-6'" in found["error"]
+        # Beside the error, which the audit log keeps: a cell can hold a name.
+        assert found["found"] == {"VBELN": "VBELN-5"} and "VBELN-5" not in found["error"]
 
     def test_a_row_off_the_screen_is_read_there_and_the_grid_put_back(self):
         # Unscrolled it reads '0000000062', which no caller has seen.
@@ -262,13 +266,33 @@ class TestThroughTheServer:
 
     async def test_and_a_later_step_again_when_its_turn_comes(self):
         """The step before it can have moved the rows."""
-        sap = Grids(None, None, {"error": "Another row", "error_code": "row_not_as_expected"})
+        sap = Grids(None, None, None, {
+            "error": "Another row", "error_code": "row_not_as_expected",
+            "found": {"A": "z"}})
         _, text, _ = await act(CELL, {**CELL, "row": 4, "expect": {"A": "x"}}, ENTER,
                                controller=sap)
         found = json.loads(text)
         assert found["outcome"] == "stopped" and found["steps"] == ["ok", "failed", "not_run"]
         assert found["error_code"] == "row_not_as_expected"
-        assert sap.checked[-1][1]["expect"] == {"A": "x"}
+        assert sap.checked[-1][1]["expect"] == {"A": "x"} and found["found"] == {"A": "z"}
+
+    async def test_the_first_one_also_when_the_window_could_not_be_checked(self, monkeypatch):
+        """The check of the list breaks off there, and leaves it to the steps."""
+        async def unchecked(*_):
+            return server._NOT_CHECKED
+        monkeypatch.setattr(server, "_window_at_gate", unchecked)
+        sap = Grids({"error": "Another row", "error_code": "row_not_as_expected"})
+        _, text, _ = await act({**CELL, "expect": {"A": "x"}}, controller=sap)
+        assert json.loads(text)["error_code"] == "row_not_as_expected"
+        assert not sap._session.elements[GRID].method_calls
+
+    async def test_what_stands_in_the_row_is_not_in_the_audit_log(self, caplog):
+        caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
+        sap = Grids({"error": "Another row", "found": {"A": "Miller"},
+                     "error_code": "row_not_as_expected"})
+        _, text, _ = await act({**CELL, "expect": {"A": "x"}}, controller=sap)
+        assert json.loads(text)["found"] == {"A": "Miller"}
+        assert "Another row" in caplog.text and "Miller" not in caplog.text
 
     async def test_so_is_the_first_one_after_the_question(self):
         """The rows can have changed while the user was reading it."""

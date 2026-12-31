@@ -26,6 +26,7 @@ from mcp_sap_gui.confirmation import (
 from mcp_sap_gui.session_manager import SessionManager
 from mcp_sap_gui.systems import USER, parse_systems_file
 from tests.conftest import MCP_TEST_ERA
+from tests.test_look import NotFoundError
 from tests.test_window_on_top import (
     NOT_MARKED,
     UNREAD,
@@ -174,6 +175,7 @@ class TestReadingTheList:
         ([{"set": "wnd[0]/usr/chkX", "value": "X"}], 1, "true or false"),
         ([{"set": "wnd[0]/usr/chkX", "value": 1}], 1, "true or false"),
         ([{"set": "wnd[0]/usr/radR", "value": False}], 1, "another one of its group"),
+        ([{"focus": FIELD}, {"press": FIELD}], 2, "takes a button or a tab"),
         ([{"set": EDITOR, "value": 1}], 1, "has to be text"),
         ([{"cell": GRID, "row": 1, "column": "A"}], 1, "either 'value', to write it, or 'do'"),
         ([{"cell": GRID, "row": 1, "column": "A", "value": "1", "do": "click"}], 1, "either"),
@@ -248,6 +250,9 @@ class Sap(Controller):
 
     def target_problem(self, target, **check):
         """What is there is for tests/test_act_grids.py."""
+
+    def missing_element(self, element_id):
+        """Everything is there; TestTheWholeListFirst has the real check."""
 
     def same_screen(self, screen_id):
         now = self.look()
@@ -407,6 +412,35 @@ class TestTheWholeListFirst:
         assert words in found["error"]
         assert sap.sent() == []
 
+    @pytest.mark.parametrize("last, code", [
+        ({"press": "usr/btnX"}, None), ({"press": "wnd[0]/usr/btnX"}, "element_not_found"),
+        ({"set": "wnd[0]/usr/txtX", "value": "2"}, "element_not_found"),
+        ({"focus": "wnd[0]/usr/txtX"}, "element_not_found"),
+        ({"menu": "wnd[0]/mbar/menu[7]"}, "element_not_found")])
+    async def test_an_id_that_names_nothing_stops_the_ones_before_it(self, last, code):
+        """It ran them, and called the outcome unknown."""
+        class Real(Sap):
+            missing_element = Controller.missing_element
+
+        sap = Real()
+        there = sap._session.findById
+
+        def find(element_id, *args):
+            if element_id.endswith(("X", "menu[7]")):
+                raise NotFoundError()
+            return there(element_id, *args)
+
+        sap._session.findById = find
+        for floor in ([], ["all_writes"]):
+            result, text, asked = await act({"set": FIELD, "value": "1"}, last, controller=sap,
+                                            confirmation_floor=floor)
+            found = json.loads(text)
+            assert result.is_error and asked == []
+            assert (found["outcome"], found["step"]) == ("refused", 2)
+            assert found.get("error_code") == code
+            assert not sap._session.elements[FIELD].method_calls
+            assert sap._session.elements[FIELD].Text != "1"
+
     async def test_another_screen_gives_the_new_look_and_does_nothing(self):
         for settings in ({}, {"confirmation_floor": ["all_writes"]}):
             sap = Sap()
@@ -503,6 +537,38 @@ class TestTheQuestion:
         assert prompt.splitlines()[3:7] == [
             "  1. set wnd[0]/usr/chkX = False", "  2. set wnd[0]/usr/radR = selected",
             f"  3. set {EDITOR} = a Do you want to proceed?", f'  4. set {FIELD} = ""']
+
+    LONG = ("wnd[0]/usr/" + "subSUB:SAPLZZZZ:0100/" * 9 + "cntlC/shellcont/shell")
+
+    @pytest.mark.parametrize("step, shown", [
+        ({"cell": LONG, "row": 12, "column": "QUANTITY", "do": "press"}, "[12].QUANTITY press"),
+        ({"cell": LONG, "row": 7, "column": "OTHER", "do": "click"}, "[7].OTHER click"),
+        ({"cell": LONG, "row": 7, "column": "A", "value": "5"}, "[7].A = 5"),
+        ({"toolbar": LONG, "button": "&MB", "item": "ZDELETE"}, " &MB > ZDELETE"),
+        ({"node": LONG, "node_key": "  77", "do": "double_click"}, " double_click node ' 77'"),
+        ({"rows": LONG, "select": list(range(0, 80, 2))}, " select " + ",".join(
+            map(str, range(0, 80, 2)))),
+    ])
+    def test_a_long_id_hides_nothing_of_the_step(self, step, shown):
+        """The line was cut at its end: what is done there was missing."""
+        assert len(self.LONG) > 200
+        line = build_steps_prompt({"steps": [step]}, ["all_writes"]).splitlines()[3]
+        verb = next(iter(step))
+        assert line.startswith(f"  1. {verb} wnd[0]/usr/subSUB:") and line.endswith(
+            "/cntlC/shellcont/shell" + shown)
+
+    def test_a_very_long_list_of_rows_says_how_many(self):
+        line = build_steps_prompt({"steps": [
+            {"rows": GRID, "select": list(range(0, 2000, 2))}]}, ["all_writes"]).splitlines()[3]
+        assert line.startswith(f"  1. rows {GRID} select 0,2,4,") and len(line) < 800
+        assert ", ..., " in line and line.endswith(",1996,1998 (1000 rows)")
+
+    def test_a_secret_column_shows_no_value(self):
+        prompt = build_steps_prompt({"steps": [
+            {"cell": GRID, "row": 1, "column": "PASSWORD", "value": "s3cret"},
+            {"focus": PWD}]}, ["all_writes"])
+        assert prompt.splitlines()[3:5] == [
+            f"  1. cell {GRID}[1].PASSWORD = ***", f"  2. focus {PWD}"]
 
     async def test_a_no_runs_nothing(self):
         sap = Sap()
