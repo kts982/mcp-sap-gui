@@ -1,0 +1,153 @@
+"""The steps of ``sap_act``: each one is a call of an existing tool, written
+shorter.
+
+``calls_of`` turns the list a client sends into those calls and does nothing
+else: no SAP, no server, no second set of checks. The gate and the tool body
+both read the list with it, so they see the same calls, and every call then
+gets the checks of its own tool.
+
+A step is an object with one verb::
+
+    {"set": "wnd[0]/usr/ctxtMATNR", "value": "M-01"}
+    {"set": "wnd[0]/usr/chkLOCKED", "value": true}
+    {"focus": "wnd[0]/usr/ctxtMATNR"}
+    {"press": "wnd[0]/tbar[1]/btn[8]"}
+    {"key": "F8"}
+    {"menu": "wnd[0]/mbar/menu[0]/menu[1]"}
+    {"start": "MM03"}
+
+It names its element by the full ID, because every check reads the ID.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping
+
+ACT_TOOL = "sap_act"
+
+#: More is a list nobody reads in a question.
+MAX_STEPS = 20
+
+
+class StepError(ValueError):
+    """A list that cannot be read as steps; *number* is the step it is about,
+    counted from 1, or 0 for the list as a whole."""
+
+    def __init__(self, number: int, message: str) -> None:
+        super().__init__(f"Step {number}: {message}" if number else message)
+        self.number = number
+
+
+@dataclass(frozen=True)
+class Call:
+    """One step as the call it stands for."""
+
+    number: int
+    verb: str
+    #: What the verb names: an element ID, a key, a transaction code.
+    target: str
+    tool: str
+    arguments: Mapping[str, Any]
+
+    @property
+    def reaches_sap(self) -> bool:
+        """Whether SAP answers this step for certain, with a screen nobody
+        has seen. (A dropdown or a checkbox may do that too: seen when it
+        happens, not here.)"""
+        return self.verb in _REACH_SAP
+
+    def __str__(self) -> str:
+        """The step without the value it writes, which may be a password."""
+        return f"{self.verb} {self.target}"
+
+
+def same_call(tool: str, arguments: Mapping[str, Any]) -> str:
+    """A text that is equal for two calls of one tool with equal arguments."""
+    return json.dumps([tool, dict(arguments)], sort_keys=True, default=repr)
+
+
+def _leaf(element_id: str) -> str:
+    return element_id.strip().rsplit("/", 1)[-1]
+
+
+def _set(target: str, value: Any) -> tuple[str, dict[str, Any]]:
+    leaf = _leaf(target)
+    if leaf.startswith("chk"):
+        if not isinstance(value, bool):
+            raise ValueError("a checkbox takes true or false as its value")
+        return "sap_select_checkbox", {"checkbox_id": target, "selected": value}
+    if leaf.startswith("rad"):
+        if value is not True:
+            raise ValueError("a radio button takes true as its value; to clear "
+                             "it, set another one of its group")
+        return "sap_select_radio_button", {"radio_id": target}
+    if not isinstance(value, str):
+        # SAP GUI would convert a number its own way (1.5 arrives as 1,5).
+        raise ValueError("the value has to be text, as it is typed into the field")
+    if leaf.startswith("shell"):
+        return "sap_set_textedit", {"textedit_id": target, "text": value}
+    return "sap_set_field", {"field_id": target, "value": value}
+
+
+def _press(target: str) -> tuple[str, dict[str, Any]]:
+    if _leaf(target).startswith("tabp"):
+        return "sap_select_tab", {"tab_id": target}
+    return "sap_press_button", {"button_id": target}
+
+
+#: Each verb with the call it stands for, and the keys a step has beside it.
+_VERBS: dict[str, tuple[Callable[..., tuple[str, dict[str, Any]]], tuple[str, ...]]] = {
+    "set": (_set, ("value",)),
+    "focus": (lambda target: ("sap_set_focus", {"element_id": target}), ()),
+    "press": (_press, ()),
+    "key": (lambda target: ("sap_send_key", {"key": target}), ()),
+    "menu": (lambda target: ("sap_select_menu", {"menu_id": target}), ()),
+    "start": (lambda target: ("sap_execute_transaction", {"tcode": target}), ()),
+}
+_REACH_SAP = frozenset({"press", "key", "menu", "start"})
+
+
+def _call_of(number: int, step: Any) -> Call:
+    if not isinstance(step, dict):
+        raise StepError(number, "a step is an object with one of "
+                                f"{', '.join(_VERBS)}")
+    verbs = [key for key in step if key in _VERBS]
+    if len(verbs) != 1:
+        raise StepError(number, f"a step has exactly one of {', '.join(_VERBS)}"
+                                + (f", not {' and '.join(verbs)}" if verbs else ""))
+    verb = verbs[0]
+    build, others = _VERBS[verb]
+    if set(step) - {verb} != set(others):
+        keys = " and ".join(repr(key) for key in (verb, *others))
+        raise StepError(number, f"a {verb!r} step has {keys} and nothing else")
+    target = step[verb]
+    if not isinstance(target, str) or not target.strip():
+        raise StepError(number, f"{verb!r} takes a text that is not empty")
+    try:
+        tool, arguments = build(target, *(step[key] for key in others))
+    except ValueError as exc:
+        raise StepError(number, str(exc)) from exc
+    return Call(number, verb, target, tool, arguments)
+
+
+def calls_of(steps: Any) -> list[Call]:
+    """The calls *steps* stands for, in order. Raises ``StepError`` for a
+    list that has to be refused whole: nothing of it may run.
+
+    One step that reaches SAP, and only as the last one: after it the
+    assistant has not seen the screen the next step would act on.
+    """
+    if not isinstance(steps, list) or not steps:
+        raise StepError(0, "steps is a list with at least one step")
+    if len(steps) > MAX_STEPS:
+        raise StepError(0, f"{len(steps)} steps are too many: at most {MAX_STEPS} in one call")
+    calls = [_call_of(number, step) for number, step in enumerate(steps, 1)]
+    for call in calls[:-1]:
+        if call.reaches_sap:
+            raise StepError(call.number, (
+                f"{call.verb!r} is sent to SAP, which answers with a screen you "
+                "have not seen, so it can only be the last step. End the list "
+                "there and go on from the screen in the result"))
+    return calls

@@ -49,6 +49,7 @@ from fastmcp.tools import InputRequiredToolResult, ToolResult
 from mcp_types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
+from .act import ACT_TOOL, Call, StepError, calls_of, same_call
 from .audit import logger as audit_logger
 from .preview import _normalize_fields, _overflow_line
 
@@ -236,6 +237,59 @@ def point_for_call(
     return None
 
 
+async def points_for_steps(
+    ctx: Any, args: Mapping[str, Any], active_points: Iterable[str],
+) -> list[str]:
+    """The points that gate a ``sap_act``: those of its steps, each taken as
+    the call it stands for, and ``batch_fields`` for two or more ``set``.
+
+    One by one the steps would pass that point without a question, although
+    together they are what it is there for. A list that cannot be read gets
+    every active point: the precheck then refuses it here, and it never
+    goes on to the tool body unasked.
+    """
+    active = set(active_points)
+    try:
+        calls = calls_of(args.get("steps"))
+    except StepError:
+        return sorted(active - {SAVE_POINT})
+    points = set()
+    if sum(call.verb == "set" for call in calls) > 1:
+        points |= active & {"batch_fields"}
+    for call in calls:
+        # Looked up only for the tag-driven point, as for a single call.
+        tags = await _tool_tags(ctx, call.tool) if "all_writes" in active else ()
+        points.add(point_for_call(call.tool, call.arguments, active, tags))
+    return sorted(points - {None})
+
+
+class _ApprovedSteps:
+    """The steps of a ``sap_act`` the user approved as one list.
+
+    Each lets one equal call through the gate, for the points the question
+    named and no other: whatever the list did not show is asked by itself.
+    """
+
+    def __init__(self, calls: Iterable[Call], points: Iterable[str]) -> None:
+        self._calls = [same_call(call.tool, call.arguments) for call in calls]
+        self._points = set(points)
+
+    def take(self, tool_name: str, args: Mapping[str, Any],
+             points: Iterable[str]) -> bool:
+        call = same_call(tool_name, args)
+        if call not in self._calls or not set(points) <= self._points:
+            return False
+        self._calls.remove(call)
+        return True
+
+
+#: Set around the body of a ``sap_act`` whose steps the user approved. The
+#: steps run in the same task, through this middleware again.
+_APPROVED_STEPS: contextvars.ContextVar[_ApprovedSteps | None] = contextvars.ContextVar(
+    "mcp_sap_gui_approved_steps", default=None,
+)
+
+
 # ---------------------------------------------------------------------------
 # Prompt rendering
 # ---------------------------------------------------------------------------
@@ -277,6 +331,42 @@ def _prompt_fields(tool_name: str, args: Mapping[str, Any]) -> Mapping[str, Any]
 #: scrolling a dialog to find the approve button.  The full list is
 #: sap_preview's job; preview.py keeps its own (larger) cap for that.
 _MAX_PROMPT_FIELD_ROWS = 15
+
+
+def _named(points: Iterable[str]) -> str:
+    """``confirmation point 'x'``, or ``confirmation points 'x', 'y'``."""
+    names = [f"'{point}'" for point in points]
+    return f"confirmation point{'s' if len(names) > 1 else ''} {', '.join(names)}"
+
+
+def build_steps_prompt(args: Mapping[str, Any], points: Iterable[str]) -> str:
+    """Render the question for a ``sap_act``: every step, none left out
+    (``MAX_STEPS`` keeps the list short)."""
+    points = list(points)
+    calls = calls_of(args.get("steps"))
+    # The number keeps two steps on one field apart.
+    rows, _ = _normalize_fields({
+        f"{call.number}. {call.verb} {call.target}": _written(call) for call in calls})
+    named = _named(points)
+    count = f"these {len(calls)} steps, one after the other," if len(calls) > 1 else "this step"
+    return "\n".join([
+        f"{named[0].upper()}{named[1:]} {'are' if len(points) > 1 else 'is'} active.",
+        f"The agent wants to do {count} via {ACT_TOOL}.",
+        "",
+        *(f"  {label} = {value}" if value else f"  {label}" for label, value in rows),
+        "",
+        "Do you want to proceed?",
+    ])
+
+
+def _written(call: Call) -> str:
+    """What a step writes, '' for one that writes nothing."""
+    if call.verb != "set":
+        return ""
+    value = {"sap_select_checkbox": call.arguments.get("selected"),
+             "sap_select_radio_button": "selected"}.get(
+                 call.tool, call.arguments.get("value", call.arguments.get("text")))
+    return '""' if value == "" else str(value)
 
 
 def build_prompt(tool_name: str, args: Mapping[str, Any], point: str) -> str:
@@ -611,13 +701,14 @@ async def answers(ctx: Any, gate: str) -> bool:
     return gate in given and gate in (await _round_state(ctx))["asked"]
 
 
-async def _answered_point(ctx: Any) -> str | None:
-    """The confirmation point whose question this call brings the answer to."""
-    if is_modern(ctx):
+async def _answered_points(ctx: Any, tool: str) -> list[str]:
+    """The confirmation points whose question this call brings the answer to.
+    None for a call inside another one: the question was about that one."""
+    if is_modern(ctx) and _outer_tool(ctx) in (None, tool):
         for gate in getattr(ctx, "input_responses", None) or {}:
             if gate.startswith("point:") and await answers(ctx, gate):
-                return gate.removeprefix("point:")
-    return None
+                return gate.removeprefix("point:").split("+")
+    return []
 
 
 def _local_name(name: str) -> str:
@@ -981,18 +1072,24 @@ class ConfirmationMiddleware(Middleware):
         args = context.message.arguments or {}
 
         active = self._active_points(ctx)
-        tags: set[str] = set()
-        if "all_writes" in active:
-            # Only needed for the tag-driven point; skip the lookup otherwise.
-            tags = await _tool_tags(ctx, tool_name)
-
+        if tool_name == ACT_TOOL:
+            points = await points_for_steps(ctx, args, active)
+        else:
+            tags: set[str] = set()
+            if "all_writes" in active:
+                # Only needed for the tag-driven point; skip the lookup otherwise.
+                tags = await _tool_tags(ctx, tool_name)
+            point = point_for_call(tool_name, args, active, tags)
+            points = [] if point is None else [point]
         # A question that was asked counts, also when its point has been turned
         # off since: a no to this call is a no.
-        point = (point_for_call(tool_name, args, active, tags)
-                 or await _answered_point(ctx))
-        if point is None:
+        points = points or await _answered_points(ctx, tool_name)
+        if not points:
             return await call_next(context)
-        logger.debug("confirmation gate: tool=%s point=%s", tool_name, point)
+        logger.debug("confirmation gate: tool=%s points=%s", tool_name, points)
+        approved = _APPROVED_STEPS.get()
+        if approved is not None and approved.take(tool_name, args, points):
+            return await call_next(context)  # a step of the approved list
 
         # A tool the server will not run is never asked about: one the profile
         # hides, or a name no tool has. Raised here in FastMCP's own words and
@@ -1016,15 +1113,18 @@ class ConfirmationMiddleware(Middleware):
             logger.debug("confirmation gate: %s refused before asking", tool_name)
             return checked
 
+        named = _named(points)
+        steps = tool_name == ACT_TOOL
         answer = await ask_user(
             ctx,
-            points=point,
+            points=points,
             tool=tool_name,
-            message=build_prompt(tool_name, args, point),
+            message=(build_steps_prompt(args, points) if steps
+                     else build_prompt(tool_name, args, points[0])),
             # The CLI shows the answer as a checkbox: without a title it
             # reads "Value". Only a ticked box with Accept proceeds.
             response_title="Yes, run it",
-            gate=f"point:{point}",
+            gate=f"point:{'+'.join(points)}",
             can_ask=True,
             launch_points=self._launch_points(),
             remedy=REMEDY_POINT,
@@ -1035,20 +1135,28 @@ class ConfirmationMiddleware(Middleware):
         if answer.action == CANNOT_ASK:
             # Fail closed, as the save gate does; ask_user logged the reason.
             raise ToolError(
-                f"{tool_name} is gated by confirmation point '{point}', and "
+                f"{tool_name} is gated by {named}, and "
                 f"the user could not be asked. Nothing was executed.{answer.note}"
             )
         if answer.yes:
             if answer.approved_by not in APPROVERS:
                 # A yes that names no known approver runs nothing, as for a
                 # save (server._gated_save): it must not read as a person's.
-                log_confirmation_event(point, tool_name, "no_approver")
+                for point in points:
+                    log_confirmation_event(point, tool_name, "no_approver")
                 raise ToolError(
-                    f"{tool_name}: the approval at confirmation point "
-                    f"'{point}' named no approver. Nothing was executed."
+                    f"{tool_name}: the approval at {named} "
+                    "named no approver. Nothing was executed."
                 )
-            return _mark_confirmed(await call_next(context), answer.approved_by)
+            token = _APPROVED_STEPS.set(
+                _ApprovedSteps(calls_of(args.get("steps")), points)) if steps else None
+            try:
+                result = await call_next(context)
+            finally:
+                if token is not None:
+                    _APPROVED_STEPS.reset(token)
+            return _mark_confirmed(result, answer.approved_by)
         raise ToolError(
-            f"{tool_name} declined by user at confirmation point '{point}' "
+            f"{tool_name} declined by user at {named} "
             f"({answer.action}). Nothing was executed.{answer.note}"
         )

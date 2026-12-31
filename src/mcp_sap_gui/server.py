@@ -42,6 +42,7 @@ from mcp_types import InputRequiredResult
 from pydantic import BaseModel, ConfigDict
 
 from . import __version__, doctor
+from .act import ACT_TOOL, Call, StepError, calls_of
 from .arguments import ArgumentMiddleware
 from .audit import AuditMiddleware
 from .confirmation import (
@@ -1213,13 +1214,97 @@ async def _save_rule_at_gate(tool_name: str, args,
         raise ToolError(f"Error calling tool '{tool_name}': {exc}") from exc
 
 
+async def _refusal_of_steps(args, ctx: Context) -> dict | None:
+    """Why a ``sap_act`` with these arguments is refused as a whole, or None.
+
+    The whole list is checked before its first step, each step as the call
+    it stands for, with the functions that check that call at the gate: read-only
+    mode, the transaction policy and the rules per system, the window on
+    top, the save rule. Between them the screen is compared with the one
+    the caller has seen (``screen_id``). No answer of a check is new here:
+    each step's own tool makes its checks again when the step runs.
+
+    The gate and the tool body both call this, so a gated call and one
+    without a question get the same refusal.
+    """
+    get = args.get if hasattr(args, "get") else (lambda _k, _d=None: None)
+
+    def refused(error: object, number: int = 0, **more) -> dict:
+        where = {"step": number} if number else {}
+        return {"outcome": "refused", **where,
+                "error": f"{str(error).rstrip('.')}. Nothing was done.", **more}
+
+    try:
+        calls = calls_of(get("steps"))
+    except StepError as exc:
+        return refused(exc, exc.number)
+    for call in calls:
+        tool = await ctx.fastmcp.get_tool(call.tool)
+        if tool is None:
+            return refused(f"Step {call.number} ({call}): {call.tool} is not "
+                           "available on this server", call.number)
+        schema = tool.parameters or {}
+        wrong = jsonschema.exceptions.best_match(
+            jsonschema.validators.validator_for(schema)(schema).iter_errors(
+                dict(call.arguments)))
+        if wrong is not None:
+            return refused(f"Step {call.number}: {wrong.message}", call.number)
+        try:
+            await _policy_at_gate(call.tool, call.arguments, ctx)
+        except ToolError as exc:
+            return refused(_step_error(call, exc), call.number)
+
+    c = _ctrl(ctx)
+    same, now = await _com(lambda: c.same_screen(str(get("screen_id") or "")))
+    if now.get("error"):
+        return refused(f"The screen could not be read: {now['error']}")
+    if not same:
+        return refused(
+            "The screen is not the one of this screen_id any more: another "
+            "screen, other contents, or a popup. 'look' is the screen now: "
+            "work out the steps from it again",
+            error_code="screen_changed", look=now)
+
+    for call in calls:
+        try:
+            refusal = await _window_at_gate(call.tool, call.arguments, ctx)
+            if refusal is _NOT_CHECKED:
+                break  # each step checks again when it runs
+            if refusal is not None:
+                found = refusal.structured_content or {}
+                return refused(
+                    f"Step {call.number} ({call}): {found.get('error')}",
+                    call.number,
+                    **{key: value for key, value in found.items()
+                       if key in ("error_code", "available_keys")})
+            await _save_rule_at_gate(call.tool, call.arguments, ctx)
+        except ToolError as exc:
+            return refused(_step_error(call, exc), call.number)
+    return None
+
+
+def _step_error(call: Call, exc: ToolError) -> str:
+    """The error of a step's own tool, named by the step."""
+    text = str(exc).removeprefix(f"Error calling tool '{call.tool}': ")
+    return f"Step {call.number} ({call}): {text}"
+
+
 async def precheck_at_gate(tool_name: str, args,
                            ctx: Context | None = None) -> ToolResult | None:
     """The precheck as the confirmation gate runs it, in the body's order:
     read-only mode and the transaction policy raise; a call the body would
     refuse because of the window on top returns that refusal, which the
     gate returns without asking (``_refusal_at_gate``); a save the rules
-    per system refuse raises (``_save_rule_at_gate``)."""
+    per system refuse raises (``_save_rule_at_gate``). The steps of
+    ``sap_act`` get the same, one by one (``_refusal_of_steps``)."""
+    if tool_name == ACT_TOOL:
+        try:
+            refused = await _refusal_of_steps(args, ctx)
+        except Exception as exc:  # no session and the like, in the body's words
+            raise ToolError(f"Error calling tool '{tool_name}': {exc}") from exc
+        if refused is None:
+            return None
+        return ToolResult(content=refused, structured_content=refused)
     await _policy_at_gate(tool_name, args, ctx)
     refusal = await _window_at_gate(tool_name, args, ctx)
     if refusal is _NOT_CHECKED:

@@ -21,9 +21,15 @@ import mcp.types
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 
+from .act import ACT_TOOL
+
 #: Environment variable that turns strict mode on, for launches (uvx, an MCP
 #: client's server config) where adding a CLI flag is awkward.
 STRICT_ERRORS_ENV = "MCP_SAP_GUI_STRICT_ERRORS"
+
+
+#: Tools whose failed result is an MCP error without the option as well.
+_ALWAYS = frozenset({ACT_TOOL})
 
 
 def result_error(tool_name: str, structured: Any) -> str | None:
@@ -89,7 +95,7 @@ class StrictErrorMiddleware(Middleware):
         result = await call_next(context)
         if not isinstance(result, ToolResult) or result.is_error:
             return result
-        if not self._enabled():
+        if not self._enabled() and context.message.name not in _ALWAYS:
             return result
         if result_error(context.message.name, result.structured_content) is None:
             return result
