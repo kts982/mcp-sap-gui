@@ -13,6 +13,12 @@ from .models import WindowCoveredError
 
 logger = logging.getLogger(__name__)
 
+# SAP GUI takes a mark for a checkbox or a radio button that is only shown
+# without an error, and does nothing (seen live, SM37 and SCC4).
+_CHOICE_CLOSED = {
+    "error": "This checkbox or radio button does not take input. Nothing was changed.",
+    "error_code": "not_changeable"}
+
 
 class FieldsMixin:
     """Mixin for field operations on SAP GUI screens."""
@@ -298,6 +304,8 @@ class FieldsMixin:
 
         try:
             element = self._find_element(checkbox_id)
+            if getattr(element, "Changeable", None) is False:
+                return {"checkbox_id": checkbox_id, "status": "rejected", **_CHOICE_CLOSED}
             element.selected = selected
 
             return {
@@ -327,6 +335,8 @@ class FieldsMixin:
 
         try:
             element = self._find_element(radio_id)
+            if getattr(element, "Changeable", None) is False:
+                return {"radio_id": radio_id, "status": "rejected", **_CHOICE_CLOSED}
             element.Select()
 
             return {

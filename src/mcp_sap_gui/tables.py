@@ -30,6 +30,11 @@ ROW_FIXED = {
               "a table without row markers acts on the row with the cursor."),
     "error_code": "row_not_selectable"}
 
+COLUMNS_FIXED = {
+    "error": ("The columns of this table cannot be selected all at once: it takes "
+              "one column at most. Nothing was changed."),
+    "error_code": "columns_not_selectable"}
+
 # ALV cells that raised on GetCellValue: list this many, then only count.
 _MAX_UNREADABLE_CELLS = 20
 
@@ -1626,6 +1631,11 @@ class TablesMixin:
             if getattr(table, 'Type', '') != "GuiTableControl":
                 return {"table_id": table_id, "error": "Not a GuiTableControl"}
 
+            # ColSelectMode: 0 no column, 1 one, 2 several. SAP GUI takes both
+            # calls below 2 without an error and does nothing (seen live).
+            mode = getattr(table, "ColSelectMode", None)
+            if mode == 1 or (mode == 0 and select):
+                return {"table_id": table_id, "status": "rejected", **COLUMNS_FIXED}
             if select:
                 table.SelectAllColumns()
             else:

@@ -1,6 +1,7 @@
 """What SAP GUI takes without an error and without doing it: a value for a
 grid cell that takes no input, the selection of a row that has no marker, a
-press on a button that is not active, a menu entry that is not in the menu.
+press on a button that is not active, a menu entry that is not in the menu,
+a mark for a checkbox that is only shown, all columns of a table that takes one.
 Each seen live (SAP GUI 8.10). Fakes only."""
 
 from types import SimpleNamespace
@@ -39,6 +40,55 @@ class Grid:
     def ModifyCell(self, row, column, value):  # noqa: N802 - COM name
         if row in self.open_rows:  # and not a word when it is not
             self.written.append((row, column, value))
+
+
+class Choice:
+    """A checkbox or a radio button; a closed one keeps its state."""
+
+    Type = "GuiCheckBox"
+
+    def __init__(self, open_):
+        self.Changeable, self.marked = open_, False
+
+    @property
+    def selected(self):
+        return self.marked
+
+    @selected.setter
+    def selected(self, value):
+        self.marked = value if self.Changeable else self.marked
+
+    def Select(self):  # noqa: N802 - COM name
+        self.selected = True
+
+
+class TestChoices:
+    @pytest.mark.parametrize("method, element_id", [
+        ("select_checkbox", "wnd[0]/usr/chkA"), ("select_radio_button", "wnd[0]/usr/radA")])
+    def test_one_that_is_only_shown(self, method, element_id):
+        choice = Choice(open_=False)
+        result = getattr(controller(choice), method)(element_id)
+        assert (result["status"], result["error_code"]) == ("rejected", "not_changeable")
+        assert "selected" not in result and not choice.marked
+        choice = Choice(open_=True)
+        assert getattr(controller(choice), method)(element_id)["status"] == "success"
+        assert choice.marked
+
+
+class TestAllColumns:
+    @pytest.mark.parametrize("mode, select, status", [
+        (0, True, "rejected"), (1, True, "rejected"), (2, True, "all_selected"),
+        (0, False, "all_deselected"), (1, False, "rejected"), (2, False, "all_deselected")])
+    def test_only_where_the_table_takes_several(self, mode, select, status):
+        done = []
+        table = SimpleNamespace(Type="GuiTableControl", ColSelectMode=mode,
+                                SelectAllColumns=lambda: done.append(True),
+                                DeselectAllColumns=lambda: done.append(False))
+        result = controller(table).select_all_table_control_columns(TABLE, select)
+        assert result["status"] == status
+        assert done == ([] if status == "rejected" else [select])
+        assert result.get("error_code") == (
+            "columns_not_selectable" if status == "rejected" else None)
 
 
 class TestGrid:

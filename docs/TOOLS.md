@@ -70,8 +70,8 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 | `sap_set_field` | Set a field value. On a dropdown (`cmb`) the value selects the entry by its key or its text |
 | `sap_press_button` | Press a button. On the status bar (`wnd[0]/sbar`) it opens the message's long text, which shows as a list popup (`sap_read_list(window_id="wnd[1]")`) |
 | `sap_select_menu` | Select a menu item or submenu |
-| `sap_select_checkbox` | Select or clear a checkbox |
-| `sap_select_radio_button` | Select a radio button |
+| `sap_select_checkbox` | Select or clear a checkbox. One that is only shown is refused (`not_changeable`) |
+| `sap_select_radio_button` | Select a radio button. One that is only shown is refused (`not_changeable`) |
 | `sap_select_combobox_entry` | Select a combobox entry by key, visible text, or both as shown with SAP GUI's "show keys" option (`1 DD.MM.YYYY`) |
 | `sap_select_tab` | Select a tab strip tab |
 | `sap_get_combobox_entries` | List combobox entries, with the current key and text |
@@ -119,7 +119,7 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 |------|-------------|
 | `sap_scroll_table_control` | Scroll a classic table control to a row position. `position` is the row SAP actually put at the top, which can differ from the one asked for (`requested_position` and a `note` then say so); cell IDs count visible rows from there |
 | `sap_get_table_control_row_info` | Read row metadata from a classic table control |
-| `sap_select_all_table_control_columns` | Select or clear all column headers in a classic table control |
+| `sap_select_all_table_control_columns` | Select or clear all column headers in a classic table control. One that takes a single column or none refuses it (`columns_not_selectable`) |
 
 ## Popup, Toolbar, And Shell
 
