@@ -380,6 +380,8 @@ class SAPGUIControllerBase:
         # has reported yet. See _check_sessions().
         self._known_sessions: Optional[set] = None
         self._pending_new_sessions: List[Dict[str, Any]] = []
+        # Kept only so that SAP GUI does not build them anew: _sessions_of().
+        self._held_sessions: List[Any] = []
         # Read once per bind (_read_session_traits): the server's write gate
         # checks scripting_read_only on the event loop, where COM is off limits.
         self.sap_gui_version = ""
@@ -1254,7 +1256,8 @@ class SAPGUIControllerBase:
                     "No session can be attached."
                 )
 
-            session_count = connection.Children.Count
+            children = connection.Children  # once: see _sessions_of
+            session_count = children.Count
             if session_count == 0:
                 raise SAPGUIError(
                     f"Connection {connection_index} has no open sessions."
@@ -1267,7 +1270,7 @@ class SAPGUIControllerBase:
 
             self._connection = connection
             self._application = engine
-            self._session = connection.Children(session_index)
+            self._session = children(session_index)
             self._forget_sessions()
             self._owns_session = False
             self._owned_connection = None
@@ -1328,6 +1331,7 @@ class SAPGUIControllerBase:
         self._owns_session = False
         self._owned_connection = None
         self._owned_sessions = []
+        self._held_sessions = []
         self._forget_sessions()
         self.sap_gui_version = ""
         self.scripting_read_only = False
@@ -1375,15 +1379,26 @@ class SAPGUIControllerBase:
     _NEW_SESSION_WAIT_S = 2.0
     _NEW_SESSION_POLL_S = 0.1
 
-    @staticmethod
-    def _session_ids(connection) -> set:
+    def _sessions_of(self, connection) -> List[Any]:
+        """The sessions open on *connection*; a reference to each is kept.
+
+        Each access to ``connection.Children`` costs 62.5 ms for every open
+        session nobody holds a reference to (SAP GUI 8.10): with four windows
+        open, a loop over ``Children(index)`` that holds only the bound one
+        took 0.94 s, and it runs for every response that reads the screen.
+        So the collection is read once, and the sessions stay referenced
+        until the next call. A session that opens later is in the next
+        collection all the same, and one that is closed is not.
+        """
+        children = connection.Children
+        sessions = [children(index) for index in range(children.Count)]
+        self._held_sessions = sessions
+        return sessions
+
+    def _session_ids(self, connection) -> set:
         """Ids of the sessions currently open on *connection*."""
-        ids = set()
-        for index in range(connection.Children.Count):
-            session_id = getattr(connection.Children(index), "Id", None)
-            if session_id:
-                ids.add(session_id)
-        return ids
+        ids = (getattr(session, "Id", None) for session in self._sessions_of(connection))
+        return {session_id for session_id in ids if session_id}
 
     def _rebind_after_new_session(self, sessions_before: set) -> bool:
         """Bind to the session a /o command just opened on the bound connection.
@@ -1403,8 +1418,7 @@ class SAPGUIControllerBase:
         deadline = time.monotonic() + self._NEW_SESSION_WAIT_S
         while True:
             try:
-                for index in range(connection.Children.Count):
-                    session = connection.Children(index)
+                for session in self._sessions_of(connection):
                     session_id = getattr(session, "Id", None)
                     if session_id and session_id not in sessions_before:
                         if self._owns_session:
@@ -1488,8 +1502,7 @@ class SAPGUIControllerBase:
         there gets current indexes from sap_list_connections.
         """
         found = []
-        for index in range(connection.Children.Count):
-            session = connection.Children(index)
+        for session in self._sessions_of(connection):
             session_id = getattr(session, "Id", None)
             if session_id not in new_ids:
                 continue
@@ -1607,13 +1620,14 @@ class SAPGUIControllerBase:
             scripting_disabled = self._is_scripting_disabled(conn)
 
             try:
-                session_count = conn.Children.Count
+                children = conn.Children  # once: see _sessions_of
+                session_count = children.Count
             except Exception:
                 session_count = 0
 
             for j in range(session_count):
                 try:
-                    sess = conn.Children(j)
+                    sess = children(j)
                     info = sess.Info
                     entry_s: Dict[str, Any] = {
                         "index": j,
@@ -1690,7 +1704,8 @@ class SAPGUIControllerBase:
             sessions = []
             disabled = self._is_scripting_disabled(conn)
             try:
-                count = 0 if disabled else int(conn.Children.Count)
+                children = None if disabled else conn.Children  # once: see _sessions_of
+                count = 0 if disabled else int(children.Count)
             except Exception:
                 count = 0
             for i in range(count):
@@ -1698,7 +1713,7 @@ class SAPGUIControllerBase:
                     "system": "", "client": "", "logged_on": False,
                     "read_only": False}
                 try:
-                    info = conn.Children(i).Info
+                    info = children(i).Info
                     session.update(system=str(info.SystemName or ""),
                                    client=str(info.Client or ""),
                                    logged_on=bool(info.User))
