@@ -694,7 +694,7 @@ class TestToolRegistration:
             # Toolbar discovery
             "sap_get_toolbar_buttons",
             # The whole screen in one read
-            "sap_look",
+            "sap_look", "sap_act",
             # Shell content
             "sap_read_shell_content", "sap_read_list",
             # Tree

@@ -1,0 +1,237 @@
+"""How ``sap_act`` runs its steps: in order, one at a time, and it stops where
+going on would act on a screen nobody has seen."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from unittest.mock import patch
+
+import pytest
+from fastmcp import Client
+
+from mcp_sap_gui import server
+from mcp_sap_gui.act import MAX_SECONDS, calls_of, run_steps
+from tests.test_act_steps import FIELD, Sap, User, act, serving
+
+BOX = "wnd[0]/usr/chkX"
+FILL = {"set": FIELD, "value": "1"}
+TICK = {"set": BOX, "value": True}
+ENTER = {"key": "Enter"}
+FRAME = {"window": "wnd[0]", "screen": ["MM01", "SAPLMGMM", "60"], "error": ""}
+
+
+class Fake:
+    """*results* and *frames* by the number of the step they follow."""
+
+    def __init__(self, results=None, frames=None, seconds=0.0):
+        self.results, self.frames, self.seconds = results or {}, frames or {}, seconds
+        self.done, self.asked, self.now = [], [], 0.0
+
+    async def run(self, call):
+        self.done.append(call.number)
+        self.now += self.seconds
+        result = self.results.get(call.number, {"status": "success"})
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def frame(self, elements):
+        self.asked.append(elements)
+        frame = {**FRAME, **({"elements": ["a"]} if elements else {})}
+        change = self.frames.get(len(self.done), {})
+        if isinstance(change, Exception):
+            raise change
+        return {**frame, **{k: v for k, v in change.items() if k != "elements" or elements}}
+
+    async def go(self, *steps):
+        result, _, _ = await run_steps(calls_of(list(steps)), run=self.run, frame=self.frame,
+                                       clock=lambda: self.now)
+        return result
+
+
+class TestInOrder:
+    async def test_all_of_them(self):
+        fake = Fake()
+        assert await fake.go(FILL, TICK, ENTER) == {"outcome": "done", "steps": ["ok"] * 3}
+        assert fake.done == [1, 2, 3]
+
+    async def test_the_elements_are_read_only_after_a_step_that_can_change_them(self):
+        fake = Fake()
+        await fake.go(FILL, FILL, ENTER)
+        assert fake.asked == [False, False, False]
+        fake = Fake()
+        await fake.go(FILL, TICK, ENTER)
+        assert fake.asked == [True, False, True]
+
+
+class TestStops:
+    @pytest.mark.parametrize("change, words", [
+        ({"window": "wnd[1]"}, "wnd[1] is on top now"),
+        ({"screen": ["SESSION_MANAGER", "SAPLSMTR", "100"]}, "SAP went to another screen"),
+        ({"error": "Enter a plant"}, "SAP answered: Enter a plant"),
+        ({"elements": ["b"]}, "SAP showed the screen with other fields"),
+        (RuntimeError("gone"), "the screen could not be read (gone)"),
+    ])
+    async def test_when_a_step_changed_the_screen(self, change, words):
+        fake = Fake(frames={2: change})
+        result = await fake.go(FILL, TICK, FILL, ENTER)
+        assert fake.done == [1, 2]
+        assert result["outcome"] == "stopped" and result["step"] == 3
+        assert result["steps"] == ["ok", "ok", "not_run", "not_run"]
+        assert words in result["error"] and f"after step 2 (set {BOX})" in result["error"]
+
+    async def test_an_error_that_stood_there_before_is_no_reason(self):
+        old = {"error": "Enter a plant"}
+        fake = Fake(frames={0: old, 1: old, 2: {"error": ""}})
+        assert (await fake.go(FILL, FILL, ENTER))["outcome"] == "done"
+
+    async def test_after_too_long(self):
+        fake = Fake(seconds=MAX_SECONDS / 2 + 1)
+        result = await fake.go(FILL, FILL, FILL)
+        assert fake.done == [1, 2]
+        assert result["outcome"] == "stopped" and "40 seconds" in result["error"]
+
+    async def test_a_long_last_step_is_not_cut_off(self):
+        assert (await Fake(seconds=1000).go(ENTER))["outcome"] == "done"
+
+    @pytest.mark.parametrize("failure", [
+        {"error": "field is not changeable", "status": "rejected"},
+        {"error": "no element", "error_code": "element_not_found"}, RuntimeError("no element")])
+    async def test_at_a_step_that_failed(self, failure):
+        fake = Fake(results={2: failure})
+        result = await fake.go(FILL, FILL, ENTER)
+        assert fake.done == [1, 2]
+        assert result["outcome"] == "stopped" and result["step"] == 2
+        assert result["steps"] == ["ok", "failed", "not_run"]
+        assert result["error"].startswith(f"Step 2 (set {FIELD}): ")
+
+
+class TestTheLastStep:
+    @pytest.mark.parametrize("failure", [
+        {"error": "Could not send SAP key"}, RuntimeError("the server went away")])
+    async def test_a_failure_that_may_have_reached_sap_is_unknown(self, failure):
+        result = await Fake(results={2: failure}).go(FILL, ENTER)
+        assert result["outcome"] == "unknown" and result["steps"] == ["ok", "failed"]
+        assert "read 'look' before you repeat it" in result["error"]
+
+    @pytest.mark.parametrize("facts", [
+        {"error_code": "element_not_found"}, {"error_code": "window_covered"},
+        {"error_code": "popup_needs_an_answer"}, {"status": "cancelled"},
+        {"available_keys": ["Enter"]}])
+    async def test_one_that_was_refused_is_not(self, facts):
+        result = await Fake(results={1: {"error": "No.", **facts}}).go(ENTER)
+        assert result["outcome"] == "stopped"
+        assert result["error"] == "Step 1 (key Enter): No."
+        for key in ("error_code", "available_keys"):
+            assert result.get(key) == facts.get(key)
+
+
+class Screen(Sap):
+    """A screen that answers a key: with a message, or a popup."""
+
+    message = {}
+    popup_after = False
+
+    def send_vkey(self, vkey, window=None):
+        self.answered = True
+        return {"vkey": vkey, "screen": {"new_sessions": [{"session_id": "s"}],
+                                         "new_sessions_note": "tell the user"}}
+
+    def look(self):
+        after = getattr(self, "answered", False)
+        return {"screen_id": "two" if after else "one",
+                "active_window": "wnd[1]" if after and self.popup_after else "wnd[0]",
+                **(self.message if after or self.popup_after else {})}
+
+    def _get_status_bar_info(self, window_id="wnd[0]"):
+        old = self.message if self.popup_after else {}
+        return {"text": old.get("message"), "message_type": old.get("message_type")}
+
+
+class TestTheResult:
+    async def test_the_next_screen_and_the_notice_of_a_new_session(self):
+        result, _, _ = await act(FILL, ENTER, controller=Screen())
+        assert result.structured_content == {
+            "outcome": "done", "steps": ["ok", "ok"],
+            "look": {"screen_id": "two", "active_window": "wnd[0]",
+                     "new_sessions": [{"session_id": "s"}],
+                     "new_sessions_note": "tell the user"}}
+
+    async def test_a_list_that_only_fills_says_that_sap_has_not_seen_it(self):
+        result, _, _ = await act(FILL)
+        assert "SAP checks it with the next key" in result.structured_content["note"]
+
+    @pytest.mark.parametrize("kind, outcome", [
+        ("E", "sap_error"), ("A", "sap_error"), ("W", "done"), ("S", "done")])
+    async def test_an_error_message_of_sap_is_no_error_of_the_tool(self, kind, outcome):
+        screen = Screen()
+        screen.message = {"message": "Material does not exist", "message_type": kind}
+        result, _, _ = await act(ENTER, controller=screen)
+        assert result.structured_content["outcome"] == outcome
+        assert not result.is_error
+
+    async def test_an_old_message_under_a_popup_is_not_the_answer(self):
+        screen = Screen()
+        screen.message = {"message": "Old", "message_type": "E"}
+        screen.popup_after = True
+        result, _, _ = await act(ENTER, controller=screen)
+        assert result.structured_content["outcome"] == "done"
+
+    async def test_what_was_done_is_told_also_when_the_screen_is_gone(self):
+        screen = Screen()
+        with patch.object(Screen, "same_screen", lambda self, given: (True, {})), \
+                patch.object(Screen, "look", side_effect=RuntimeError("closed")):
+            result, _, _ = await act(ENTER, controller=screen)
+        assert result.structured_content["outcome"] == "done"
+        assert "closed" in result.structured_content["look"]["error"]
+
+    async def test_stopped_and_unknown_are_mcp_errors(self):
+        for failure, outcome in (({"error": "x", "status": "rejected"}, "stopped"),
+                                 ({"error": "x"}, "unknown")):
+            screen = Screen()
+            screen.send_vkey = lambda vkey, failure=failure: failure
+            result, text, _ = await act(ENTER, controller=screen)
+            assert result.is_error and json.loads(text)["outcome"] == outcome
+
+
+async def test_two_lists_sent_at_once_do_not_mix():
+    """The second waits for the first and then finds another screen."""
+    sap = Screen()
+    order = []
+
+    async def slowly(fn):
+        await asyncio.sleep(0)
+        return fn()
+
+    sap.set_field = lambda field_id, value: order.append(value) or {"status": "success"}
+    with serving(sap), patch.object(server, "_com", slowly):
+        async with Client(server.mcp, elicitation_handler=User()) as client:
+            results = await asyncio.gather(*(client.call_tool("sap_act", {
+                "screen_id": "one", "steps": [{"set": FIELD, "value": who}] * 3 + [ENTER]},
+                raise_on_error=False) for who in "ab"))
+    outcomes = [json.loads(r.content[0].text) for r in results]
+    assert sorted(o["outcome"] for o in outcomes) == ["done", "refused"]
+    assert order in (["a"] * 3, ["b"] * 3)
+    assert next(o for o in outcomes if o["outcome"] == "refused")["error_code"] == "screen_changed"
+
+
+async def test_a_cancelled_list_does_not_go_on():
+    fake = Fake()
+    started = asyncio.Event()
+    real = fake.run
+
+    async def run(call):
+        result = await real(call)
+        started.set()
+        await asyncio.sleep(0.05)
+        return result
+
+    fake.run = run
+    task = asyncio.create_task(fake.go(FILL, FILL, ENTER))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.1)
+    assert fake.done == [1]

@@ -20,7 +20,7 @@ The same key can take the question away for a test system: `allow`, in an entry 
 | Point | What asks |
 |---|---|
 | `transactions` | Starting a transaction (`sap_execute_transaction`) |
-| `batch_fields` | Filling several fields at once (`sap_set_batch_fields`) |
+| `batch_fields` | Filling several fields at once (`sap_set_batch_fields`, or `sap_act` with two or more `set` steps) |
 | `field_writes` | Each single write: a field, a table cell, a text editor, a checkbox, a radio button, a dropdown |
 | `all_writes` | Every tool that can change something, including ones that only select, scroll or navigate. Strict and noisy; a save then asks twice, once for the point and once for the save (once where a rule sends saves without the save question) |
 | `attach` | Attaching to an SAP session: you pick the session from a list of every open one (system, session number, client, user, transaction, window title), unless the assistant names a system with exactly one open session |
@@ -37,6 +37,16 @@ The server recognises a save by how it is sent, not by what it does in SAP. What
 A popup that asks about saving is recognised by its words: the word for *save* in 39 languages, as SAP translates it in SAPUI5. Only popups in English and German were seen on a real system. One that asks about saving in other words gets no question.
 
 To be asked before every action that can change something, switch on `all_writes`. The SAP user's authorizations remain the boundary for what can change at all.
+
+## "Always allow" in your client
+
+Your client asks before it runs a tool, and many offer to always allow that tool. This is the client's question, not the server's. For `sap_act` it covers more than for a single tool: with one "always allow" the assistant can fill fields, press buttons, choose menu entries and start transactions without the client asking again, and a button or a menu entry can post, release or activate something.
+
+What holds all the same: the question before a save, the transaction policy, the rules per SAP system, read-only mode, and the confirmation points you switched on. To keep more in your hands, choose one of these:
+
+- For a system where nothing should be saved: `"save": "deny"`, or `"attach": "deny"` to keep the assistant out, in [`systems.json`](SYSTEM_RULES.md).
+- Ask before every action: the confirmation point `all_writes`; or `transactions` before each start of a transaction.
+- Do not always allow `sap_act`: allow the single tools you are comfortable with instead.
 
 ## What a question looks like
 

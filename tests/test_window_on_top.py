@@ -177,6 +177,10 @@ NOT_MARKED = {
     "covered_refusal": "the check itself",
     "save_target": "reads",
     "session_system": "reads",
+    # sap_act: its steps reach the screen through the tools they stand for.
+    "step_frame": "reads",
+    "same_screen": "reads",
+    "look": "reads",
 }
 
 

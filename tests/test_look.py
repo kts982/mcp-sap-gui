@@ -580,6 +580,39 @@ class TestScreenId:
         assert ctrl.look()["screen_id"] != first
 
 
+class TestStepFrame:
+    """What a list of steps compares between two of them."""
+
+    @staticmethod
+    def _screen(**kwargs):
+        field = Element("GuiTextField", "txtX", Text="old", Changeable=True, **at(5, 40))
+        session = Session(main_window(field), **kwargs)
+        return field, session, controller(session)
+
+    @pytest.mark.parametrize("tree", [True, False])
+    def test_a_value_is_no_change_and_a_locked_field_is_one(self, tree):
+        field, _, ctrl = self._screen(tree=tree)
+        first = ctrl.step_frame(elements=True)
+        field.Text = field.props["Text"] = "new"
+        assert ctrl.step_frame(elements=True) == first
+        field.Changeable = field.props["Changeable"] = False
+        assert ctrl.step_frame(elements=True) != first
+
+    def test_window_screen_and_error(self):
+        _, session, ctrl = self._screen()
+        frame = ctrl.step_frame()
+        assert frame["window"] == "wnd[0]" and frame["error"] == "" and "elements" not in frame
+        session.Info.ScreenNumber = 200
+        assert ctrl.step_frame()["screen"] != frame["screen"]
+
+    @pytest.mark.parametrize("kind, error", [
+        ("E", "No"), ("A", "No"), ("W", ""), ("S", ""), ("I", ""), ("", "")])
+    def test_only_an_error_or_abort_message_counts(self, kind, error):
+        _, _, ctrl = self._screen()
+        ctrl._get_status_bar_info = lambda window: {"text": "No", "message_type": kind}
+        assert ctrl.step_frame()["error"] == error
+
+
 class TestWithoutTheObjectTree:
     def test_the_same_sections_come_over_com(self):
         table = Element("GuiTableControl", "tblT", Element(

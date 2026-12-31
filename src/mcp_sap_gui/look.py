@@ -189,6 +189,25 @@ class LookMixin:
                 *now["new_sessions"], *(getattr(self, "_pending_new_sessions", None) or [])]
         return same, now
 
+    def step_frame(self, elements: bool = False) -> Dict[str, Any]:
+        """What must stay the same from one step of a list to the next: the
+        window on top, the program and screen, SAP's error message and, with
+        *elements*, which elements the window has and which take input."""
+        self._require_session()
+        info = self._session.Info
+        window = self._top_window_id()
+        status = self._get_status_bar_info(window)
+        frame: Dict[str, Any] = {
+            "window": window,
+            "screen": [str(info.Transaction), str(info.Program), str(info.ScreenNumber)],
+            "error": (str(status.get("text") or "")
+                      if status.get("message_type") in ("E", "A") else ""),
+        }
+        if elements:
+            frame["elements"] = sorted(
+                (node.id, node.changeable) for node in self._look_nodes(window).nodes)
+        return frame
+
     def _look_id(self, result: Dict[str, Any], read: _Screen) -> str:
         """A hash of the session, the look, every element's text and what a
         control shows. Nothing is stored: whoever compares computes it again.

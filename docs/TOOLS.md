@@ -1,6 +1,6 @@
 # Tool Catalog
 
-`mcp-sap-gui` currently exposes **62 MCP tools**. This page is the reference for developers and for anyone who wants to know what the assistant can call; how to use the server is in [Getting started](GETTING_STARTED.md).
+`mcp-sap-gui` currently exposes **63 MCP tools**. This page is the reference for developers and for anyone who wants to know what the assistant can call; how to use the server is in [Getting started](GETTING_STARTED.md).
 
 Two practical rules:
 
@@ -26,7 +26,7 @@ A confirmation point is a category of write operations that waits for the user's
 |---|---|
 | `save` | `sap_send_key("F11")` / `sap_send_key("Save")` and `sap_press_button` on the Save toolbar button (`wnd[0]/tbar[0]/btn[11]`). On popups (`sap_handle_popup`, or `sap_press_button` on a popup button): a Save button, Yes/OK on a popup about saving, and any answer but Cancel to a popup question the server cannot read. Always on: no option and no tool turns it off. A rule per SAP system can replace the question ([`save`](SYSTEM_RULES.md#save)) |
 | `transactions` | `sap_execute_transaction` |
-| `batch_fields` | `sap_set_batch_fields` |
+| `batch_fields` | `sap_set_batch_fields`, and `sap_act` with two or more `set` steps |
 | `field_writes` | `sap_set_field`, `sap_modify_cell`, `sap_set_textedit`, `sap_select_checkbox`, `sap_select_radio_button`, `sap_select_combobox_entry`, and `sap_alv_cell_action` with `set_checkbox` |
 | `all_writes` | Every `write`-tagged tool. Deliberately strict and noisy: many write tools only select, scroll or navigate. Under `all_writes`, `sap_send_key("F11")` prompts twice — once for the category, once for the unchanged save gate |
 | `attach` | `sap_connect_existing`: the user picks the SAP session in a choice dialog listing every open session (system, session number, client, user, transaction, window title), unless the call names a system with exactly one open session. Declining attaches nothing; a client without dialogs gets an error telling the agent to ask in the chat and pass `system` |
@@ -62,6 +62,7 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 | `sap_send_key` | Send SAP keys such as `Enter`, function keys, `Back`, `Save`, `Shift+F11`, `Shift+F12`, or `Ctrl+F` / `Ctrl+G` / `Ctrl+P`; `F11` / `Save` requires explicit confirmation via elicitation-capable clients, unless a [rule per SAP system](SYSTEM_RULES.md#save) says otherwise. A key the screen does not accept is not sent: the response lists `available_keys`. The key goes to the window on top, a popup when one is open; on a popup that looks like a save prompt or whose question cannot be read, a key that would answer it is refused (`error_code: popup_needs_an_answer`), while `F12`, `F1`, `F4` and a key whose own button on the popup is Cancel or Back are sent |
 | `sap_get_screen_info` | Read current screen info including transaction, program, screen number, title, status, and active window. `message_has_long_text` / `message_as_popup` appear when set, and so do `subscreens` (the sub-screens on the window as `program:dynnr`, outer first: an RF step, a tab page or a detail area, which `program` / `screen_number` do not show) `cursor` (the ID of the field the cursor is in; a redisplay without a message, e.g. for an empty required field, moves it) and `buttons` (the pushbuttons with a text in the main window's user area as `{ID: text}`: RF menu pages differ only in these, and an F-key button can change its meaning, "F1 Logoff" or "F1 Save"; left out above 15 buttons). Every action response carries the same screen info |
 | `sap_look` | See the whole screen in one read: fields with their labels and values, checkboxes and radio buttons, tabs, enabled buttons, grids, tables and trees, and the keys the screen accepts. With a popup open it shows the popup only. See [One Read Of The Screen](#one-read-of-the-screen) |
+| `sap_act` | Do several steps on the screen in one call: fill fields, then one action, and get the next screen back. Each step is checked, asked about and logged like the single tool it stands for. See [Several Steps In One Call](#several-steps-in-one-call) |
 
 ## Fields And UI Elements
 
@@ -213,6 +214,42 @@ A label is found by its position, left of the field on the same line. A SAP GUI 
 
 What the `screen_id` does not notice: a row selected in a table control and scrolled out of sight, the nodes of a tree except the first one shown and the selected one, the cells of a grid beyond the first rows and columns shown, and on a SAP GUI before 7.70 PL3 the cells of table controls and classic lists.
 
+### Several Steps In One Call
+
+`sap_act` takes the `screen_id` of the last look and a list of up to 20 steps:
+
+```json
+{"screen_id": "957cf1c75c4f7b64", "steps": [
+  {"set": "wnd[0]/usr/ctxtMATNR", "value": "M-01"},
+  {"set": "wnd[0]/usr/chkLOCKED", "value": true},
+  {"key": "Enter"}]}
+```
+
+| Step | Stands for |
+|------|------------|
+| `set` with `value` | `sap_set_field` (text fields, dropdowns, table cells), `sap_select_checkbox` (true or false), `sap_select_radio_button` (true), `sap_set_textedit` |
+| `focus` | `sap_set_focus` |
+| `press` | `sap_press_button`, `sap_select_tab` |
+| `key`, `menu`, `start` | `sap_send_key`, `sap_select_menu`, `sap_execute_transaction` |
+
+- `press`, `key`, `menu` and `start` go to SAP, so a list has one of them at most, as its last step. The answer has the next screen (`look`, with its own `screen_id`).
+- When the screen is not the one of the `screen_id` any more, nothing is done and the answer has the screen as it is now.
+- The whole list is checked before its first step: a list with a transaction the policy blocks, or with a target below a popup, does nothing at all.
+- The rules are those of the single tools: read-only mode, transaction policy, rules per SAP system, confirmation points. A confirmation point asks once and shows every step. The audit log has a line for each step under its tool's name, and one for the list.
+- A save (`F11`, the Save button) is a call of its own: `sap_send_key`. Popup answers, grids, tables and trees have no step yet: use their tools.
+
+`outcome` says what came of it, and `steps` has `ok`, `failed` or `not_run` for each step:
+
+| `outcome` | Meaning |
+|-----------|---------|
+| `done` | Every step ran |
+| `sap_error` | Every step ran, and SAP answered with an error message. It is in `look` |
+| `stopped` | A step was refused, or the screen changed under the list. A checkbox, a radio button or a dropdown can run an action of the program at once: the steps after it are then not done |
+| `refused` | Nothing was done |
+| `unknown` | The step that goes to SAP failed, but may have reached it. Read `look` before repeating it |
+
+`stopped`, `refused` and `unknown` are MCP errors, also without `--strict-errors`.
+
 ### Popup Handling
 
 1. Check `active_window` in tool responses
@@ -239,7 +276,7 @@ A session is reported once, with the first response that carries `screen` after 
 
 ### Form Fill
 
-1. Use `sap_set_batch_fields` for multi-field input instead of repeated single-field writes
+1. Use `sap_act` to fill the fields and send Enter or press a button in one call, or `sap_set_batch_fields` for the fields alone, instead of repeated single-field writes
 2. Add `skip_readonly=true` when the screen may include display-only fields
 3. Add `validate=true` when you want SAP to process the input with Enter and return post-validation screen feedback
 

@@ -17,18 +17,25 @@ A step is an object with one verb::
     {"start": "MM03"}
 
 It names its element by the full ID, because every check reads the ID.
+
+``run_steps`` does the steps one after the other, with a function that makes
+one call, and stops where going on would act on a screen nobody has seen.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 
 ACT_TOOL = "sap_act"
 
 #: More is a list nobody reads in a question.
 MAX_STEPS = 20
+#: No further step is started after this many seconds. A step that runs is
+#: not cut off: SAP may take its time with the last one.
+MAX_SECONDS = 40.0
 
 
 class StepError(ValueError):
@@ -54,9 +61,16 @@ class Call:
     @property
     def reaches_sap(self) -> bool:
         """Whether SAP answers this step for certain, with a screen nobody
-        has seen. (A dropdown or a checkbox may do that too: seen when it
-        happens, not here.)"""
+        has seen."""
         return self.verb in _REACH_SAP
+
+    @property
+    def may_reach_sap(self) -> bool:
+        """Whether the program can have tied an action to this element: a
+        checkbox, a radio button and a dropdown can run it at once (seen: a
+        checkbox that left the program). A text field cannot."""
+        return self.reaches_sap or (
+            self.verb == "set" and _leaf(self.target).startswith(("chk", "rad", "cmb")))
 
     def __str__(self) -> str:
         """The step without the value it writes, which may be a password."""
@@ -151,3 +165,98 @@ def calls_of(steps: Any) -> list[Call]:
                 "have not seen, so it can only be the last step. End the list "
                 "there and go on from the screen in the result"))
     return calls
+
+
+# ---------------------------------------------------------------------------
+# Running them
+# ---------------------------------------------------------------------------
+
+#: What a tool's error says when nothing was sent: it was refused before.
+_NOT_SENT_CODES = frozenset({
+    "element_not_found", "window_covered", "popup_needs_an_answer", "focus_not_set"})
+_NOT_SENT_STATUS = frozenset({"rejected", "cancelled"})
+
+
+def _was_not_sent(result: Mapping[str, Any]) -> bool:
+    return (result.get("error_code") in _NOT_SENT_CODES
+            or result.get("status") in _NOT_SENT_STATUS
+            or "available_keys" in result)
+
+
+def what_changed(before: Mapping[str, Any], after: Mapping[str, Any]) -> str:
+    """What is different in two frames of the screen, '' for nothing. Only
+    what both frames have is compared."""
+    if before.get("window") != after.get("window"):
+        return f"{after.get('window')} is on top now"
+    if before.get("screen") != after.get("screen"):
+        return "SAP went to another screen"
+    if after.get("error") and before.get("error") != after["error"]:
+        return f"SAP answered: {after['error']}"
+    if "elements" in before and "elements" in after \
+            and before["elements"] != after["elements"]:
+        return "SAP showed the screen with other fields"
+    return ""
+
+
+async def run_steps(
+    calls: list[Call], *,
+    run: Callable[[Call], Awaitable[Mapping[str, Any]]],
+    frame: Callable[[bool], Awaitable[Mapping[str, Any]]],
+    clock: Callable[[], float] = time.monotonic,
+) -> tuple[dict[str, Any], Mapping[str, Any], Mapping[str, Any]]:
+    """Do *calls* in order; (what came of it, the result of the last one done,
+    the frame before the first one).
+
+    *run* makes one call and returns its result. *frame* reads what must
+    stay the same from step to step: the window on top, the screen, SAP's
+    error message and, when asked for, which elements there are and which
+    of them take input.
+
+    ``outcome`` is ``done``; ``stopped`` when a step was refused or the
+    screen is not the one the steps were made for any more; or ``unknown``
+    when a step that goes to SAP failed and may have got there. ``steps`` has
+    one word per step: ``ok``, ``failed`` or ``not_run``.
+    """
+    began = clock()
+    states = ["not_run"] * len(calls)
+    result: Mapping[str, Any] = {}
+    # The elements are read only where a step can change them.
+    before = await frame(any(call.may_reach_sap for call in calls[:-1]))
+
+    def ended(outcome: str, call: Call, error: str, **more: Any):
+        return {"outcome": outcome, "steps": states, "step": call.number,
+                "error": error, **more}, result, before
+
+    for index, call in enumerate(calls):
+        if index:
+            last = calls[index - 1]
+            try:
+                changed = what_changed(before, await frame(last.may_reach_sap))
+            except Exception as exc:  # noqa: BLE001 - said in the result
+                changed = f"the screen could not be read ({exc})"
+            if changed:
+                return ended("stopped", call, (
+                    f"Stopped before step {call.number}: after step {last.number} "
+                    f"({last}) {changed}. Work out the rest from 'look'."))
+            if clock() - began > MAX_SECONDS:
+                return ended("stopped", call, (
+                    f"Stopped before step {call.number}: the steps took more than "
+                    f"{MAX_SECONDS:.0f} seconds. The ones before it are done."))
+        try:
+            result = await run(call)
+            error = result.get("error")
+            sent = call.reaches_sap and not _was_not_sent(result)
+        except Exception as exc:  # noqa: BLE001 - said in the result
+            result, error, sent = {}, str(exc) or type(exc).__name__, call.reaches_sap
+        if not error:
+            states[index] = "ok"
+            continue
+        states[index] = "failed"
+        text = f"Step {call.number} ({call}): {str(error).rstrip('.')}."
+        more = {key: result[key] for key in ("error_code", "available_keys") if key in result}
+        if sent:
+            return ended("unknown", call, (
+                f"{text} It may have reached SAP all the same: read 'look' before "
+                "you repeat it."), **more)
+        return ended("stopped", call, text, **more)
+    return {"outcome": "done", "steps": states}, result, before

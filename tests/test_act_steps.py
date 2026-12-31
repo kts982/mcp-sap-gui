@@ -1,14 +1,10 @@
-"""The steps of ``sap_act`` before anything is sent: each one is a call of an
-existing tool, and a list is refused, asked about and logged as those calls.
-
-``sap_act`` itself is no tool of the server yet. The tests register one that
-does what the real one will: it checks the list, then runs each step through
-the server, middleware included. Fakes only: no SAP GUI, no COM.
+"""``sap_act``: each step is a call of an existing tool, and a list is
+refused, asked about, run and logged as those calls. Fakes only: no SAP GUI,
+no COM.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from contextlib import contextmanager
@@ -16,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastmcp import Client, Context
+from fastmcp import Client
 from fastmcp.client.elicitation import ElicitResult
 
 from mcp_sap_gui import server
@@ -30,7 +26,13 @@ from mcp_sap_gui.confirmation import (
 from mcp_sap_gui.session_manager import SessionManager
 from mcp_sap_gui.systems import USER, parse_systems_file
 from tests.conftest import MCP_TEST_ERA
-from tests.test_window_on_top import UNREAD, Controller, write_tools
+from tests.test_window_on_top import (
+    NOT_MARKED,
+    UNREAD,
+    Controller,
+    controller_methods_used,
+    write_tools,
+)
 
 FIELD = "wnd[0]/usr/ctxtMATNR"
 PWD = "wnd[0]/usr/pwdNEW"
@@ -101,7 +103,13 @@ class TestReadingTheList:
     def test_every_write_tool_has_a_step_or_a_reason(self):
         covered = {tool for _, tool, _ in PAIRS.values()}
         assert not covered & set(NOT_A_STEP)
-        assert covered | set(NOT_A_STEP) == {tool.name for tool in write_tools()}
+        assert covered | set(NOT_A_STEP) == {tool.name for tool in write_tools()} - {"sap_act"}
+
+    def test_the_tool_itself_only_reads(self):
+        # What acts on SAP is a call of the step's own tool.
+        used = controller_methods_used(server.sap_act)
+        assert {"look", "step_frame", "same_screen"} <= used
+        assert {NOT_MARKED.get(name) for name in used} == {"reads"}
 
     @pytest.mark.parametrize("steps, number, words", [
         (None, 0, "at least one"), ([], 0, "at least one"), ({"key": "F8"}, 0, "a list"),
@@ -159,7 +167,11 @@ class Sap(Controller):
     screen_id = "one"
 
     def same_screen(self, screen_id):
-        return screen_id == self.screen_id, {"screen_id": self.screen_id, "title": "Now"}
+        now = self.look()
+        return screen_id == now["screen_id"], now
+
+    def look(self):
+        return {"screen_id": self.screen_id, "title": "Now"}
 
     def session_system(self):
         return "DEV", "100"
@@ -167,19 +179,11 @@ class Sap(Controller):
     def sent(self):
         """What was looked up to act on, and the windows a key went to."""
         return [short for short, element in self._session.elements.items()
-                if short.count("/") or element.sendVKey.called]
+                if short.count("/") and not short.endswith("/sbar")
+                or element.sendVKey.called]
 
     def save_target(self):
         return {"system": "DEV", "client": "100", "user": "TESTUSER", "title": "T"}
-
-
-async def sap_act(screen_id: str, steps: list, ctx: Context) -> dict:
-    refused = await server._refusal_of_steps({"screen_id": screen_id, "steps": steps}, ctx)
-    if refused is not None:
-        return refused
-    results = [await ctx.fastmcp.call_tool(call.tool, dict(call.arguments))
-               for call in calls_of(steps)]
-    return {"outcome": "done", "results": [r.structured_content for r in results]}
 
 
 async def _inline(fn):
@@ -188,7 +192,7 @@ async def _inline(fn):
 
 @contextmanager
 def serving(controller, **settings):
-    """The server with *controller* as its bound session, and a ``sap_act``."""
+    """The server with *controller* as its bound session."""
     text = settings.pop("rules", None)
     if text is not None:
         settings["user_rules"] = parse_systems_file(
@@ -196,14 +200,12 @@ def serving(controller, **settings):
     original = (server._session_mgr, server.config)
     server._session_mgr = SessionManager()
     server.config = server.ServerConfig(**settings)
-    server.mcp.tool(sap_act, tags={"write"})
     try:
         with patch.multiple(server, _ctrl=MagicMock(return_value=controller), _com=_inline), \
                 patch.object(SessionManager, "get_existing",
                              lambda self, key: SimpleNamespace(controller=controller)):
             yield
     finally:
-        server.mcp.local_provider.remove_tool("sap_act")
         server._session_mgr, server.config = original
 
 
@@ -252,8 +254,8 @@ SITUATIONS = {
         rules='{"systems": {"DEV/100": {"transactions": {"allow": ["SU3"]}}}}')),
     "a blocked code": dict(only="start", settings=dict(blocked_transactions=["MM03"])),
 }
-#: The save that asks and the popup answers have a later step of their own.
-ASKED_IN_THE_BODY = {"press Save", "send F11"}
+#: A save asks in its tool's body and is a call of its own.
+SAVES = {"press Save", "send F11"}
 
 
 class TestTheSameAnswerAsTheTool:
@@ -273,6 +275,10 @@ class TestTheSameAnswerAsTheTool:
         reason = why(tool, single, text)
         ours = sap()
         listed, listed_text, listed_asked = await act(step, controller=ours, **gate)
+        if asked and name in SAVES:
+            assert listed_asked == [] and ours.sent() == []
+            assert json.loads(listed_text)["error_code"] == "save_stands_alone"
+            return
         if asked:  # it passed the gate
             assert len(listed_asked) >= 1
             return
@@ -289,7 +295,7 @@ class TestTheSameAnswerAsTheTool:
         assert json.loads(body_text) == found
 
     @pytest.mark.parametrize("point", sorted(set(SETTABLE_POINTS) - {SAVE_POINT}))
-    @pytest.mark.parametrize("name", [n for n in PAIRS if n not in ASKED_IN_THE_BODY])
+    @pytest.mark.parametrize("name", [n for n in PAIRS if n not in SAVES])
     async def test_asked_about_at_the_same_points(self, name, point):
         step, tool, arguments = PAIRS[name]
         _, _, single = await call(tool, arguments, confirmation_floor=[point])
@@ -378,7 +384,7 @@ class TestTheQuestion:
             result, _, asked = await act(
                 *steps, confirmation_floor=["all_writes", "batch_fields", "field_writes"])
         assert result.structured_content["outcome"] == "done"
-        assert len(result.structured_content["results"]) == 5
+        assert result.structured_content["steps"] == ["ok"] * 5
         assert asked == [
             "Confirmation points 'all_writes', 'batch_fields', 'field_writes' are active.\n"
             "The agent wants to do these 5 steps, one after the other, via sap_act.\n\n"
@@ -422,20 +428,14 @@ class TestTheQuestion:
     async def test_the_yes_covers_only_the_steps_that_were_shown(self):
         """A body that ran something else than the list would be asked again,
         or refused where a call inside a call cannot ask."""
-        real = calls_of
-        sap = Sap()
-        user = User()
-        with serving(sap, confirmation_floor=["field_writes"]):
-            async with Client(server.mcp, elicitation_handler=user) as client:
-                other = [{"set": FIELD, "value": "other"}]
-                with patch(f"{__name__}.calls_of", lambda steps: real(other)):
-                    result = await client.call_tool("sap_act", {
-                        "screen_id": "one", "steps": [{"set": FIELD, "value": "shown"}]},
-                        raise_on_error=False)
+        sap, user = Sap(), User()
+        with running(lambda calls: calls_of([{"set": FIELD, "value": "other"}])):
+            result, _, asked = await act({"set": FIELD, "value": "shown"}, controller=sap,
+                                         user=user, confirmation_floor=["field_writes"])
         if MCP_TEST_ERA == "legacy":
-            assert len(user.asked) == 2 and "other" in user.asked[1]
+            assert len(asked) == 2 and "other" in asked[1]
         else:
-            assert len(user.asked) == 1 and result.is_error
+            assert len(asked) == 1 and result.is_error
             assert sap.sent() == []
 
     def test_a_yes_counts_for_the_points_the_question_named(self):
@@ -446,16 +446,15 @@ class TestTheQuestion:
         assert approved.take(*call, ["all_writes"])
 
     async def test_a_yes_covers_a_step_once(self):
-        real = calls_of
-        user = User()
-        step = [{"set": FIELD, "value": "1"}]
-        with serving(Sap(), confirmation_floor=["field_writes"]):
-            async with Client(server.mcp, elicitation_handler=user) as client:
-                with patch(f"{__name__}.calls_of", lambda steps: real(step) * 2):
-                    result = await client.call_tool(
-                        "sap_act", {"screen_id": "one", "steps": step}, raise_on_error=False)
-        assert len(user.asked) == 2 if MCP_TEST_ERA == "legacy" else result.is_error
+        with running(lambda calls: calls * 2):
+            result, _, asked = await act({"set": FIELD, "value": "1"},
+                                         confirmation_floor=["field_writes"])
+        assert len(asked) == 2 if MCP_TEST_ERA == "legacy" else result.is_error
 
 
-def test_sap_act_is_no_tool_of_the_server_yet():
-    assert "sap_act" not in {tool.name for tool in asyncio.run(server.mcp.list_tools())}
+@contextmanager
+def running(other):
+    """The body runs *other* calls than those of the list."""
+    real = server.run_steps
+    with patch.object(server, "run_steps", lambda calls, **how: real(other(calls), **how)):
+        yield

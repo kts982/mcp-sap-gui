@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import time
+import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -42,7 +43,7 @@ from mcp_types import InputRequiredResult
 from pydantic import BaseModel, ConfigDict
 
 from . import __version__, doctor
-from .act import ACT_TOOL, Call, StepError, calls_of
+from .act import ACT_TOOL, Call, StepError, calls_of, run_steps
 from .arguments import ArgumentMiddleware
 from .audit import AuditMiddleware
 from .confirmation import (
@@ -505,8 +506,9 @@ when the user named the system. SAP Business Client sessions work too \
 ## Screen Discovery
 
 `sap_look` shows the window on top in one read: fields, buttons, tabs, grids, \
-trees, keys. `sap_get_screen_elements` filters a large screen (`type_filter`) \
-and lists menus; `sap_read_field` reads one field. A tree docked beside the \
+trees, keys. With its `screen_id`, `sap_act` fills fields and does one action \
+in one call. `sap_get_screen_elements` filters a large screen (`type_filter`) \
+and lists menus. A tree docked beside the \
 screen (SM34 view clusters, IMG activities) is under `wnd[0]/shellcont`, not \
 `wnd[0]/usr`.
 
@@ -1280,7 +1282,19 @@ async def _refusal_of_steps(args, ctx: Context) -> dict | None:
             await _save_rule_at_gate(call.tool, call.arguments, ctx)
         except ToolError as exc:
             return refused(_step_error(call, exc), call.number)
+        if _saves(call):
+            return refused(
+                f"Step {call.number} ({call}): a save is a call of its own. End "
+                f"the list before it and call {call.tool} for the save",
+                call.number, error_code="save_stands_alone")
     return None
+
+
+def _saves(call: Call) -> bool:
+    """Whether the step is F11 or the Save button, which ask the user."""
+    if call.tool == "sap_send_key":
+        return call.arguments["key"] in _SAVE_KEYS
+    return call.tool == "sap_press_button" and is_save_button(call.arguments["button_id"])
 
 
 def _step_error(call: Call, exc: ToolError) -> str:
@@ -3064,8 +3078,9 @@ async def sap_look(ctx: Context) -> dict:
     under "wnd[0]/usr" is wnd[0]/usr/ctxtMATNR. Pass the full ID to the
     other tools.
 
-    screen_id names this screen with these contents: a later look gives the
-    same one only when nothing of it changed (SAP's message does not count).
+    screen_id names this screen with these contents, for sap_act: a later
+    look gives the same one only when nothing of it changed (SAP's message
+    does not count).
 
     controls has one entry per grid, table, tree, list or text editor, with
     selected_rows when rows are selected (buttons act on those), by
@@ -3080,6 +3095,107 @@ async def sap_look(ctx: Context) -> dict:
     is possible, not harmless: a button can post or save."""
     c = _ctrl(ctx)
     return await _com(c.look)
+
+
+#: One ``sap_act`` at a time per client: a model can send two calls in one
+#: turn, and the second must not run between the steps of the first. It
+#: waits, finds another screen_id and is refused.
+_act_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+#: What the result of the last step says and a look cannot.
+_KEPT_OF_A_STEP = ("note", "new_session_bound", "confirmed_by_user",
+                   "confirmed_by_launch", NOT_ASKED_KEY)
+
+
+@mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
+async def sap_act(screen_id: str, steps: list[dict], ctx: Context) -> dict:
+    """Do several steps on the current SAP screen in one call: fill fields,
+    then one action. Returns the next screen, as sap_look shows it.
+
+    screen_id: from the last sap_look or sap_act. When the screen is not the
+    same any more, nothing is done and the answer has the new look.
+
+    steps, up to 20, in order; each has one verb and a full element ID:
+      {"set": "wnd[0]/usr/ctxtMATNR", "value": "M-01"}
+      {"set": "wnd[0]/usr/chkLOCKED", "value": true}
+      {"focus": "wnd[0]/usr/ctxtMATNR"}
+      {"press": "wnd[0]/tbar[1]/btn[8]"}
+      {"key": "F8"}
+      {"menu": "wnd[0]/mbar/menu[0]/menu[1]"}
+      {"start": "MM03"}
+    set writes text fields, dropdowns (key or text), table cells and text
+    editors; a checkbox takes true or false, a radio button true. press is
+    for buttons and tabs, key as in sap_send_key, start for a transaction.
+    press, key, menu and start go to SAP: only one, as the last step.
+
+    The list is checked as a whole first. Every step obeys the rules and
+    confirmation points of its own tool. A save (F11, the Save button) is a
+    call of its own: sap_send_key.
+
+    outcome: done; sap_error (all steps ran, SAP answered with an error
+    message); stopped (a step was refused, or the screen changed under the
+    list: a checkbox or dropdown can do that); refused (nothing was done);
+    unknown (it may have reached SAP: read look before you repeat it).
+    steps has ok, failed or not_run for each."""
+    key = _session_key(ctx)
+    lock = _act_locks.get(key)
+    if lock is None:
+        lock = _act_locks[key] = asyncio.Lock()
+    async with lock:
+        refused = await _refusal_of_steps({"screen_id": screen_id, "steps": steps}, ctx)
+        if refused is not None:
+            return refused
+        c = _ctrl(ctx)
+        calls = calls_of(steps)
+
+        async def run(call: Call) -> Mapping:
+            # Through the server, middleware included: the step gets every
+            # check of its tool and its own line in the audit log.
+            result = await ctx.fastmcp.call_tool(call.tool, dict(call.arguments))
+            found = result.structured_content
+            if isinstance(found, Mapping):
+                return found
+            return {"error": f"{call.tool} gave no result"}
+
+        async def frame(elements: bool) -> Mapping:
+            return await _com(lambda: c.step_frame(elements))
+
+        result, last, before = await run_steps(calls, run=run, frame=frame)
+        try:
+            look = await _com(c.look)
+        except Exception as exc:  # noqa: BLE001 - what was done is still told
+            look = {"error": f"The screen could not be read: {exc}"}
+    _keep_new_sessions(last, look)
+    answered = any(call.may_reach_sap for call, state in zip(calls, result["steps"])
+                   if state == "ok")
+    if result["outcome"] == "done":
+        if _sap_answered_with_an_error(before, look, answered):
+            result["outcome"] = "sap_error"
+        elif not calls[-1].may_reach_sap:
+            result["note"] = ("Filled in on the screen. SAP checks it with the "
+                              "next key or button.")
+    return {**result, **{k: last[k] for k in _KEPT_OF_A_STEP if last.get(k)}, "look": look}
+
+
+def _sap_answered_with_an_error(before: Mapping, look: Mapping, answered: bool) -> bool:
+    """Whether the message in *look* is an error SAP gave to these steps. One
+    that stood there before a popup opened (a value help, a question) is
+    not."""
+    if not answered or look.get("message_type") not in ("E", "A"):
+        return False
+    window = look.get("window_on_top") or look.get("active_window")
+    return before["error"] != look.get("message") or before["window"] == window
+
+
+def _keep_new_sessions(result: Mapping, look: dict) -> None:
+    """The notice of a new SAP session is given once: when the step's own
+    result used it up, it goes into *look*, which is what the caller reads."""
+    screen = result.get("screen")
+    for found in (result, screen if isinstance(screen, Mapping) else {}):
+        if found.get("new_sessions"):
+            look["new_sessions"] = [*found["new_sessions"], *look.get("new_sessions", ())]
+            if found.get("new_sessions_note"):
+                look["new_sessions_note"] = found["new_sessions_note"]
 
 
 # ===========================================================================
