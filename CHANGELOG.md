@@ -33,6 +33,10 @@ Every release and what changed for someone running the server. The [GitHub relea
 - **The Code tab of the Claude desktop app shows the confirmation questions.** Tested on 20.10192.1; the app does it since 19.39161.1 (17 December 2026). A server you added to Claude Code can then save there after your yes. The Chat tab still does not support the questions. ([Clients](docs/CLIENTS.md#claude-desktop-app))
 - **Codex no longer needs a longer tool timeout for the confirmation questions, and its desktop app shows them too.** Tested with Codex CLI 0.180.0, where an answer after more than two and a half minutes counted, and with the desktop app 26.1218.14179.0. An older Codex (seen with 0.165.0) still gives up after 60 seconds by default. ([Clients](docs/CLIENTS.md#codex-cli))
 
+### Dependencies
+
+- `fastmcp` 4.2.11 → 4.2.12 and `mcp` 2.3.0 → 2.4.1 in the lock file, for a source checkout, and `prefab-ui` 0.20.2 → 0.22.0 for the `apps` extra, which FastMCP 4.2.12 asks for. Until now that extra kept FastMCP at 4.2.11; an installation without it takes the newest version in the accepted range `>=4.1.3,<4.3`, so it may have 4.2.12 already. The security fixes in FastMCP 4.2.12 are in parts this server does not use (saved OAuth logins, FastAPI dependencies). Nothing changes in what the server does: the tests pass on both protocol versions, and the `sap_preview` card looks the same as before. With `--code-mode`, a script can now also read the server's guide for assistants; SAP is reached through the tools only, as before.
+
 ## 0.7.1 — 2026-12-24
 
 A save asks, unless you named the SAP system as one where it need not: `systems.json` takes `"save": "allow"` in an entry with system and client. Without such an entry nothing changes.

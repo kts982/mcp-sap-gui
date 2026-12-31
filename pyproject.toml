@@ -53,7 +53,7 @@ code-mode = [
 apps = [
     "fastmcp[apps]>=4.1.3,<4.3",
     # prefab-ui docs warn of frequent breaking changes - pin exact (like monty in code-mode)
-    "prefab-ui==0.20.2",
+    "prefab-ui==0.22.0",
 ]
 
 [project.urls]
