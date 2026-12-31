@@ -3067,7 +3067,8 @@ async def sap_look(ctx: Context) -> dict:
     screen_id names this screen with these contents: a later look gives the
     same one only when nothing of it changed (SAP's message does not count).
 
-    controls has one entry per grid, table, tree, list or text editor, by
+    controls has one entry per grid, table, tree, list or text editor, with
+    selected_rows when rows are selected (buttons act on those), by
     kind. Read what it holds with sap_read_table (GridView, TableControl),
     sap_get_tree_node_children (Tree), sap_read_list (List),
     sap_read_textedit (TextEdit) or sap_read_shell_content (others).

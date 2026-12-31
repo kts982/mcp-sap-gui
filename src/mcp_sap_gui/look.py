@@ -194,10 +194,10 @@ class LookMixin:
         control shows. Nothing is stored: whoever compares computes it again.
 
         Without SAP's last message and without positions. The field with the
-        cursor counts, because a key acts there. Not covered: the rows
-        selected in a table control (2 ms per row), a tree's nodes other than
-        the first shown and the selected one, and without the object tree the
-        cells of tables and lists.
+        cursor counts, because a key acts there. Not covered: a row selected
+        in a table control and scrolled out of sight, a tree's nodes other
+        than the first shown and the selected one, and without the object
+        tree the cells of tables and lists.
         """
         info = self._session.Info
         shown = {key: value for key, value in result.items()
@@ -498,11 +498,28 @@ class LookMixin:
         return found
 
     def _look_table(self, table_id: str) -> Dict[str, Any]:
-        return self._look_facts(table_id, {
+        def selected(table):
+            # Of the rows shown, by their number in the table as the other
+            # tools take it. About 1 ms per row.
+            first = int(table.VerticalScrollbar.Position)
+            last = min(first + int(table.VisibleRowCount), int(table.RowCount))
+            return ",".join(str(row) for row in range(first, last)
+                            if table.GetAbsoluteRow(row).Selected)
+
+        return self._look_selection(self._look_facts(table_id, {
             "rows": lambda t: int(t.RowCount),
             "visible_rows": lambda t: int(t.VisibleRowCount),
             "first_visible_row": lambda t: int(t.VerticalScrollbar.Position),
-        })
+            "selected_rows": selected,
+        }))
+
+    @staticmethod
+    def _look_selection(found: Dict[str, Any]) -> Dict[str, Any]:
+        """No ``selected_rows`` means that none is selected: a selection that
+        could not be read is null, because a button may act on it."""
+        if found and found.setdefault("selected_rows", None) == "":
+            del found["selected_rows"]
+        return found
 
     def _look_grid(self, grid_id: str) -> Dict[str, Any]:
         def columns(grid):
@@ -510,17 +527,16 @@ class LookMixin:
             count = min(int(grid.ColumnCount), self._LOOK_MAX_COLUMNS)
             return [str(order(i)) for i in range(count)]
 
-        found = self._look_facts(grid_id, {
+        found = self._look_selection(self._look_facts(grid_id, {
             "title": lambda g: _one_line(g.Title),
             "rows": lambda g: int(g.RowCount),
             "first_visible_row": lambda g: int(g.FirstVisibleRow),
             "selected_rows": lambda g: str(g.SelectedRows),
             "column_count": lambda g: int(g.ColumnCount),
             "columns": columns,
-        })
-        for key in ("title", "selected_rows"):
-            if not found.get(key):
-                found.pop(key, None)
+        }))
+        if not found.get("title"):
+            found.pop("title", None)
         if found.get("column_count") == len(found.get("columns", ())):
             found.pop("column_count")  # all of them are listed
         return found

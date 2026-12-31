@@ -273,7 +273,8 @@ class TestChoicesTabsButtons:
 class TestControls:
     def test_a_grid_has_its_rows_and_columns(self):
         grid = Element("GuiShell", "shell", SubType="GridView", Title="Stock",
-                       RowCount=94, ColumnCount=2, ColumnOrder=Children(["MATNR", "WERKS"]))
+                       RowCount=94, ColumnCount=2, ColumnOrder=Children(["MATNR", "WERKS"]),
+                       SelectedRows="")
         result = look(main_window(Element("GuiCustomControl", "cntlG", grid)))
         assert result["controls"] == [{
             "id": f"{USR}/cntlG/shell", "kind": "GridView", "title": "Stock",
@@ -301,6 +302,7 @@ class TestControls:
             "GuiTableControl", "tblT",
             Element("GuiTextField", "txtT-A[0,0]", Text="cell", Changeable=True),
             RowCount=50, VisibleRowCount=10, VerticalScrollbar=SimpleNamespace(Position=20))
+        table.GetAbsoluteRow = lambda row: SimpleNamespace(Selected=False)
         result = look(main_window(table))
         assert result["controls"] == [{
             "id": f"{USR}/tblT", "kind": "TableControl",
@@ -382,6 +384,57 @@ class TestLimits:
         result = look(main_window(*boxes))
         assert result["left_out"] == {"choices": 10}
         assert [box.reads for box in boxes] == [1] * 60 + [0] * 10
+
+
+class TestSelectedRows:
+    """Which rows a button of the table would act on."""
+
+    @staticmethod
+    def _table(selected, position=20, rows=50, visible=10, **props):
+        asked = []
+
+        def row(number):
+            asked.append(number)
+            if number >= rows:
+                raise RuntimeError("no such row")
+            return SimpleNamespace(Selected=number in selected)
+
+        table = Element("GuiTableControl", "tblT", RowCount=rows, VisibleRowCount=visible,
+                        VerticalScrollbar=SimpleNamespace(Position=position), **props)
+        table.GetAbsoluteRow = row
+        return table, asked
+
+    def test_a_table_control_gives_them_by_their_number_in_the_table(self):
+        table, asked = self._table({3, 21, 24})
+        control, = look(main_window(table))["controls"]
+        assert control["selected_rows"] == "21,24"  # 3 is out of sight
+        assert asked == list(range(20, 30))
+
+    def test_the_lines_below_the_last_row_are_not_asked_for(self):
+        table, asked = self._table({1}, position=0, rows=3)
+        assert look(main_window(table))["controls"][0]["selected_rows"] == "1"
+        assert asked == [0, 1, 2]
+
+    def test_none_selected_is_no_key(self):
+        table, _ = self._table(set())
+        grid = Element("GuiShell", "shell", SubType="GridView", RowCount=5, SelectedRows="")
+        for control in look(main_window(table, grid))["controls"]:
+            assert "selected_rows" not in control
+
+    def test_a_selection_that_cannot_be_read_is_not_called_none(self):
+        table, _ = self._table({1})
+        table.GetAbsoluteRow = None
+        grid = Element("GuiShell", "shell", SubType="GridView", RowCount=5)
+        for control in look(main_window(table, grid))["controls"]:
+            assert control["selected_rows"] is None
+
+    def test_a_selected_row_changes_the_screen_id(self):
+        selected = set()
+        table, _ = self._table(selected)
+        ctrl = controller(Session(main_window(table)))
+        first = ctrl.look()["screen_id"]
+        selected.add(22)
+        assert ctrl.look()["screen_id"] != first
 
 
 class TestScreenId:

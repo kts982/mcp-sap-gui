@@ -203,7 +203,7 @@ and the pending-values table (requires the optional `apps` extra; see
 | `tabs` | The tabs of a tab strip; the open one has `selected` |
 | `buttons` | Enabled buttons with their text or tooltip. The standard toolbar of the main window is left out except for its page buttons: `keys` says the same |
 | `texts` | Labels that name none of the elements above, and frame titles |
-| `controls` | Grids, table controls, trees, classic lists, editors: `id`, `kind` and, for a grid or table, `rows`, `first_visible_row`, and of a grid `columns` and `selected_rows`; for a tree `selected_node`. Read their content with the table, tree, list and shell tools |
+| `controls` | Grids, table controls, trees, classic lists, editors: `id`, `kind` and, for a grid or table, `rows`, `first_visible_row`, `selected_rows` when there are any (of a table control: among the rows shown; `null` when it could not be read), and of a grid `columns`; for a tree `selected_node`. Read their content with the table, tree, list and shell tools. A checkbox in a cell: `sap_read_table` gives true or false in a table control, `sap_get_cell_info` gives `checked` in a grid |
 | `popup` | With a popup open: its texts, classification and warnings, as in `sap_get_popup_window` |
 | `keys` | The keys `sap_send_key` can send that the screen accepts |
 
@@ -211,7 +211,7 @@ and the pending-values table (requires the optional `apps` extra; see
 
 A label is found by its position, left of the field on the same line. A SAP GUI before 7.70 PL3 gives no positions: there a label is found by its name only, and some fields have none. Up to 100 fields, 80 buttons and 60 choices are shown; `left_out` counts the rest. `window_on_top` appears when the window on top is not the active one; the sections then show the one on top.
 
-What the `screen_id` does not notice: rows selected in a table control, the nodes of a tree except the first one shown and the selected one, the cells of a grid beyond the first rows and columns shown, and on a SAP GUI before 7.70 PL3 the cells of table controls and classic lists.
+What the `screen_id` does not notice: a row selected in a table control and scrolled out of sight, the nodes of a tree except the first one shown and the selected one, the cells of a grid beyond the first rows and columns shown, and on a SAP GUI before 7.70 PL3 the cells of table controls and classic lists.
 
 ### Popup Handling
 
