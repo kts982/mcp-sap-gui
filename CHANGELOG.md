@@ -8,7 +8,7 @@ A release of fixes. A wrong path in `sap_find_tree_node_by_path` no longer ends 
 
 **If a rules file says `"save": "deny"`:** after the update the assistant is refused more on that system than before. See the first entry under Changed.
 
-**If a script or an application of your own calls the server:** a failed SAP call is now an MCP error (`isError: true`). A client library that raises on such an error raises where it returned a result before. `--no-strict-errors` or `MCP_SAP_GUI_STRICT_ERRORS=0` brings the old way back. In a chat client there is nothing to do.
+**If a script or an application of your own calls the server:** a failed SAP call is now an MCP error (`isError: true`). A client library that raises on such an error raises where it returned a result before. `--no-strict-errors` or `MCP_SAP_GUI_STRICT_ERRORS=0` brings the old way back. `sap_read_list` with `with_ids=true` gives its lines in another form (see Changed). In a chat client there is nothing to do.
 
 ### Added
 
@@ -36,6 +36,8 @@ A release of fixes. A wrong path in `sap_find_tree_node_by_path` no longer ends 
 - **`"save": "deny"` also refuses what looks like a save or a post.** Until now it covered F11, the Save button and popup answers that may save; a save through a menu or a Post button went through. On a system with that rule the server now reads the text, the icon or the function code of what is about to be pressed and refuses a save, a post, an *Activate* or a *Release*: buttons and their keys, menu entries, the toolbar and menus of a grid, and a *Yes* to a question about posting, activating, releasing or deleting. The command field takes only the start of a transaction there, and `SM35` and `SHDB`, which replay recordings, do not start. Save Layout, Save as Variant and Save to PC file still work. On every other system nothing changes. It goes by words and has gaps, which the page names: [What `deny` refuses](docs/SYSTEM_RULES.md#what-deny-refuses).
 - **A failed SAP call is an MCP error by default.** Until now it came back as a normal result with an `error` key, unless the server ran with `--strict-errors`, so a client that looks only at the error flag took a refused write for done. The content of the result is the same. `--no-strict-errors` or `MCP_SAP_GUI_STRICT_ERRORS=0` turns it off; `--strict-errors` in an existing configuration is still accepted. With `--code-mode` a failed call now ends the script, unless the script catches it; the documentation of `--strict-errors` said that it does not. ([Configuration](docs/CONFIGURATION.md#strict-errors))
 - **The guides use `sap_look` and `sap_act`.** The guides for value help, table export, SPRO, table maintenance and the Warehouse Monitor name the steps to send in one call instead of a tool per action.
+- **`sap_read_list` puts the ID of a line beside its text.** With `with_ids=true` each entry of `lines` is `{"id", "text"}`; the separate `line_ids` is gone. In a comparison on a trial system an assistant that picked a line of a value help had to count the lines, and in 4 of 12 runs it first took a neighbouring one. A script of your own that reads `line_ids` needs the new form.
+- **`sap_connect_existing` takes the system and the indexes together.** With several sessions open on the named system it refused the call even when the indexes named one of them. Now it attaches that one; indexes that name no session on the system are refused, and the error says so. Where the `attach` confirmation point is on, the user is still asked.
 
 ## 0.7.2 — 2027-01-02
 

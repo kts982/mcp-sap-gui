@@ -175,6 +175,50 @@ def test_system_with_several_sessions_lists_them_without_the_point(attach):
     assert controller.attached == []
 
 
+def test_system_and_the_indexes_of_a_session_on_it_attach_that_one(attach, caplog):
+    controller = attach([_connections(DEV_1, DEV_2)])
+    caplog.set_level(logging.INFO, logger="mcp_sap_gui.audit")
+
+    result = _run(server.sap_connect_existing(FakeCtx(), system="DEV", session_index=1))
+
+    assert controller.attached == [(0, 1)]
+    assert result["chosen_by"] == "index"
+    assert _attach_events(caplog)[-1]["chosen_by"] == "index"
+
+
+def test_system_and_the_first_session_named_by_its_indexes(attach):
+    controller = attach([_connections(DEV_1, DEV_2)])
+
+    _run(server.sap_connect_existing(FakeCtx(), system="DEV/100", connection_index=0,
+                                     session_index=0))
+
+    assert controller.attached == [(0, 0)]
+
+
+@pytest.mark.parametrize("index", [(0, 2), (1, 0)])
+def test_indexes_of_no_session_on_the_named_system_attach_nothing(attach, index):
+    controller = attach([_connections(DEV_1, DEV_2), _connections(QAS_1, index=1)])
+
+    with pytest.raises(ValueError, match="2 sessions are open on DEV") as exc:
+        _run(server.sap_connect_existing(FakeCtx(), system="DEV", connection_index=index[0],
+                                         session_index=index[1]))
+
+    assert (f"connection_index={index[0]}, session_index={index[1]} is not a session on DEV"
+            in str(exc.value))
+    assert "connection_index=0, session_index=1" in str(exc.value)
+    assert controller.attached == []
+
+
+def test_the_indexes_do_not_answer_for_the_user_where_the_point_asks(attach):
+    controller = attach([_connections(DEV_1, DEV_2)], point=True)
+    ctx = FakeCtx(pick=0)
+
+    _run(server.sap_connect_existing(ctx, system="DEV", session_index=1))
+
+    assert len(ctx.prompts) == 1
+    assert controller.attached == [(0, 0)]
+
+
 def test_system_with_no_session_lists_what_is_open(attach):
     controller = attach([_connections(DEV_1)])
 

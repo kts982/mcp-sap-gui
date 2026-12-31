@@ -185,7 +185,7 @@ class DiscoveryMixin:
                     f"Classic list: its lines are not in texts. Read them "
                     f"with sap_read_list(window_id='{popup_id}'). In an F4 "
                     f"hit list, pick a line: read with with_ids=true, "
-                    f"sap_set_focus that line's ID, then Enter."
+                    f"sap_set_focus the id beside its text, then Enter."
                 ),
             }
         if found.calendars:
@@ -1310,8 +1310,10 @@ class DiscoveryMixin:
             max_lines: Maximum number of lines to return
             scroll_to: Vertical scrollbar position to move to first; -1 reads
                 the page that is currently shown
-            with_ids: Also return, per line, the ID of its first label (to set
-                the focus on a line before F2 / double-click)
+            with_ids: Give each line as ``{"id", "text"}``, with the ID of
+                its first label (to set the focus on a line before F2 /
+                double-click). ID and text stand together because an assistant
+                that had to count the lines picked the one beside it
 
         Returns:
             Dict with the lines of the visible page, colours of the lines that
@@ -1358,9 +1360,8 @@ class DiscoveryMixin:
 
             first_row = min(rows)
             last_row = min(max(rows), first_row + max(max_lines, 1) - 1)
-            lines: List[str] = []
+            lines: List[Any] = []
             colors: Dict[str, List[str]] = {}
-            ids: Dict[str, str] = {}
             for row in range(first_row, last_row + 1):
                 line = ""
                 row_colors: List[str] = []
@@ -1369,11 +1370,16 @@ class DiscoveryMixin:
                     line = line.ljust(col) + text
                     if color and color not in row_colors:
                         row_colors.append(color)
-                lines.append(line.rstrip())
+                text = line.rstrip()
+                if not with_ids:
+                    lines.append(text)
+                elif cells:
+                    lines.append({"id": self._normalize_element_id(cells[0][3]),
+                                  "text": text})
+                else:
+                    lines.append({"text": text})  # an empty line has no label
                 if row_colors:
                     colors[str(row)] = row_colors
-                if with_ids and cells:
-                    ids[str(row)] = self._normalize_element_id(cells[0][3])
 
             result: Dict[str, Any] = {
                 "window": window_id,
@@ -1383,8 +1389,6 @@ class DiscoveryMixin:
             }
             if colors:
                 result["colors"] = colors
-            if with_ids:
-                result["line_ids"] = ids
             if max(rows) > last_row:
                 result["truncated"] = True
             scroll = self._list_scroll_state(usr)

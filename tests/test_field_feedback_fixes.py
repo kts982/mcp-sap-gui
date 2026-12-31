@@ -1275,10 +1275,10 @@ class TestPopupAndListFromObjectTree:
 
         page = controller.read_list(with_ids=True)
 
-        assert page["lines"] == ["Table:", "", " [x]001"]
+        assert page["lines"] == [{"id": "wnd[0]/usr/lbl[0,0]", "text": "Table:"},
+                                 {"text": ""},
+                                 {"id": "wnd[0]/usr/chk[1,2]", "text": " [x]001"}]
         assert page["colors"] == {"0": ["heading"], "2": ["key"]}
-        assert page["line_ids"] == {"0": "wnd[0]/usr/lbl[0,0]",
-                                    "2": "wnd[0]/usr/chk[1,2]"}
 
     def test_list_tree_is_one_call(self):
         prefix = "/app/con[0]/ses[0]/wnd[0]/usr"
@@ -1742,12 +1742,20 @@ class TestReadList:
         assert result["lines"] == ["l0", "l1"]
         assert result["truncated"] is True
 
-    def test_with_ids_gives_a_focusable_label_per_line(self):
-        controller, _ = self._controller([self._label(4, 2, "x")])
+    def test_with_ids_puts_the_label_beside_the_text_of_its_line(self):
+        # A list apart, {"12": id, "13": id}, made the assistant count the
+        # lines, and it picked the one above (seen live in an F4 hit list).
+        controller, _ = self._controller([
+            self._label(1, 12, "JL"), self._label(5, 12, "Japan Airlines"),
+            self._label(1, 13, "LH"), self._label(5, 13, "Lufthansa")])
 
         result = controller.read_list(with_ids=True)
 
-        assert result["line_ids"] == {"2": "wnd[0]/usr/lbl[4,2]"}
+        assert result["lines"] == [
+            {"id": "wnd[0]/usr/lbl[1,12]", "text": " JL  Japan Airlines"},
+            {"id": "wnd[0]/usr/lbl[1,13]", "text": " LH  Lufthansa"}]
+        assert "line_ids" not in result
+        assert controller.read_list()["lines"] == [" JL  Japan Airlines", " LH  Lufthansa"]
 
     def test_a_screen_without_labels_is_not_a_list(self):
         field = MagicMock(Id="/app/con[0]/ses[0]/wnd[0]/usr/ctxtP_DEVID")

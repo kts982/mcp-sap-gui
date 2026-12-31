@@ -681,7 +681,7 @@ these cells out and reports the list under `lists` instead:
 colour of a line (`negative` = red / error, `positive`, `total`, `heading`)
 - Page through a long list with `scroll_to` (see `scroll` in the response)
 - F4 hit lists in a popup are the same kind of list: `window_id="wnd[1]"`
-- To act on a line, read with `with_ids=true`, `sap_set_focus` that label, then F2 \
+- To act on a line, read with `with_ids=true`, `sap_set_focus` the `id` beside its text, then F2 \
 (Enter to apply a line of an F4 hit list)
 
 ## Web Dynpro Screens
@@ -2914,21 +2914,22 @@ async def _pick_session(ctx: Context, candidates: list[dict],
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_connect_existing(
     ctx: Context,
-    connection_index: int = 0,
-    session_index: int = 0,
+    connection_index: int | None = None,
+    session_index: int | None = None,
     system: str | None = None,
 ) -> dict | InputRequiredResult:
     """Connect to an already open SAP session. Use this when SAP is already logged in.
 
-    This is the most common starting point. connection_index=0 and session_index=0
-    connect to the first open session. Also attaches to SAP Business Client /
-    embedded SAP GUI sessions. Indexes come from sap_list_connections; a
-    connection with scripting_disabled=true cannot be attached.
+    This is the most common starting point. Without arguments it attaches to
+    the first open session (connection_index=0, session_index=0). Also
+    attaches to SAP Business Client / embedded SAP GUI sessions. Indexes come
+    from sap_list_connections; a connection with scripting_disabled=true
+    cannot be attached.
 
     system: pass it only when the user named the SAP system, as 'DEV' or
-    'DEV/100' (system/client). One open session on it is attached; several,
-    or none, return an error that lists what is open. The indexes are then
-    ignored.
+    'DEV/100' (system/client). One open session on it is attached, whatever
+    the indexes say. With several, the indexes pick one of them; without
+    indexes, or when none is open, an error lists what is open.
 
     With the 'attach' confirmation point on, the user picks the session in a
     dialog unless `system` names exactly one open session. The response
@@ -2939,6 +2940,8 @@ async def sap_connect_existing(
     # session is left meanwhile or the point is off.
     answered = await answers(ctx, "attach")
     attach_point = answered or ATTACH_POINT in active_confirmation_points(ctx)
+    index_given = not (connection_index is None and session_index is None)
+    connection_index, session_index = connection_index or 0, session_index or 0
 
     if system is None and not attach_point:
         def attach_by_index():
@@ -2991,12 +2994,20 @@ async def sap_connect_existing(
             if isinstance(pick, Ask):
                 return pick.result
         else:
-            raise ValueError(
-                f"{len(matches)} sessions are open on {system}: "
-                f"{_candidate_summary(matches)}. Ask the user which one, then "
-                "call sap_connect_existing with its connection_index and "
-                "session_index (without system)."
-            )
+            pick = next((s for s in matches if index_given
+                         and s["connection_index"] == connection_index
+                         and s["index"] == session_index), None)
+            if pick is None:
+                wrong = (f"connection_index={connection_index}, session_index="
+                         f"{session_index} is not a session on {system}. "
+                         if index_given else "")
+                raise ValueError(
+                    f"{wrong}{len(matches)} sessions are open on {system}: "
+                    f"{_candidate_summary(matches)}. Ask the user which one, then "
+                    "call sap_connect_existing with its connection_index and "
+                    "session_index."
+                )
+            chosen_by = "index"
     else:
         if not candidates:
             raise ValueError(
@@ -4162,8 +4173,9 @@ async def sap_read_list(
       (red, errors), 'positive' (green), 'total', 'heading'
     - scroll: present when the list is longer than the page; pass
       scroll_to=position+page_size to read the next page
-    - with_ids=true adds the ID of each line's first label, to set the focus
-      on a line (sap_set_focus) before F2 / double-click
+    - with_ids=true gives each line as {"id", "text"}: to act on a line, set
+      the focus on the id beside its text (sap_set_focus) before F2 /
+      double-click, or Enter in an F4 hit list
     - is_list=false means this screen has no list: use sap_read_table"""
     c = _ctrl(ctx)
     return await _com(
@@ -4337,7 +4349,7 @@ async def sap_get_tree_node_children(tree_id: str, ctx: Context, node_key: str =
 _LIST_DISCOVERY_NOTE = (
     "Classic ABAP list: every word is its own cell, so the cells are left "
     "out. Read it with sap_read_list (window_id = the window in 'container'; "
-    "with_ids=true gives each line's first cell). Any cell's ID is "
+    "with_ids=true gives each line with its first cell's id). Any cell's ID is "
     "<container>/lbl[col,row] (chk[..] for a checkbox, txt[..] for an input "
     "field): row = first_row + line index, col = character offset in the "
     "line. expand_tables=true lists every cell."

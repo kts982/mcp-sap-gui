@@ -117,14 +117,15 @@ under `controls` and leaves its cells out. Read it as lines:
 ```
 sap_read_list(window_id="wnd[1]", with_ids=true)
 ```
-- The first line is the column heading; `line_ids` maps each line to a label ID.
+- The first line is the column heading. Each line has its `id` beside its `text`: \
+take the `id` from the line whose text you want, do not count lines.
 - A longer list has `scroll` in the response: pass `scroll_to` for the next page.
 - The title often shows the count ("57 Hits"). When it equals the maximum \
 number of hits, narrow the selection instead of paging.
 
 Pick a line by focusing it and pressing Enter (the popup's Apply):
 ```
-steps: [{{"focus": "<line_id>"}}, {{"key": "Enter"}}]
+steps: [{{"focus": "<id of the line>"}}, {{"key": "Enter"}}]
 ```
 After paging, call `sap_look` first: the lines shown are others, so the \
 `screen_id` is another one.
