@@ -303,6 +303,17 @@ class TestBuildPreviewCard:
             "data:image/png;base64,"
         )
 
+    def test_card_shows_double_braces_and_does_not_compute_them(self):
+        """Prefab shows 42 for "{{ 7 * 6 }}": not what would be written."""
+        braces = "{{ 7 * 6 }} {{{"
+        payload = json.dumps(
+            build_preview_card(
+                screen={**SCREEN, "title": braces, "message": braces, "error": braces},
+                session={"user": braces}, note=braces, pending_fields={braces: braces},
+            ).to_json(), ensure_ascii=False)
+        assert "{{" not in payload
+        assert payload.replace("\u2060", "").count(braces) >= 7
+
     def test_card_without_image_or_fields(self):
         payload = json.dumps(
             build_preview_card(screen=SCREEN, session=SESSION).to_json(), default=str

@@ -111,6 +111,13 @@ def _clip(value: str) -> str:
     return value[: _MAX_VALUE_CHARS - 3] + "..."
 
 
+def _literal(value: str) -> str:
+    """*value* for the card, shown as it is: Prefab computes ``{{ ... }}`` in
+    any text and shows the result, and has no way to escape it. An invisible
+    word joiner between the braces makes them plain text."""
+    return re.sub(r"\{(?=\{)", "{\u2060", value)
+
+
 def _get(mapping: Mapping[str, Any] | None, key: str) -> str:
     if not isinstance(mapping, Mapping):
         return ""
@@ -274,7 +281,7 @@ def build_preview_card(
 
     SAP-derived strings are routed only through Text/TableCell/Heading/Badge;
     Markdown/Code/Svg/Embed are raw-HTML-capable by design and must never
-    carry screen content.
+    carry screen content. Each of them passes ``_literal`` first.
     """
     from prefab_ui.app import PrefabApp
     from prefab_ui.components import (
@@ -299,11 +306,12 @@ def build_preview_card(
 
     rows, overflow = _normalize_fields(pending_fields)
     badge_label, badge_variant = _badge(rows)
-    heading = _heading(screen)
-    error = _screen_error(screen)
-    context = _context_line(screen, session)
-    status = _status_line(screen)
-    note_text = _clip(_text(note))
+    rows = [(_literal(name), _literal(value)) for name, value in rows]
+    heading = _literal(_heading(screen))
+    error = _literal(_screen_error(screen))
+    context = _literal(_context_line(screen, session))
+    status = _literal(_status_line(screen))
+    note_text = _literal(_clip(_text(note)))
     muted = "text-xs text-muted-foreground"
 
     with PrefabApp() as app:
