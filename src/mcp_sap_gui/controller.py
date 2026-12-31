@@ -104,9 +104,9 @@ _ELEMENT_ID_RE = re.compile(
 # The callers of GuiSession.GetObjectTree, as named in
 # MCP_SAP_GUI_DISABLE_OBJECT_TREE: table control cells (sap_read_table),
 # popup windows (sap_get_popup_window and the popup digest of every action
-# response), classic list screens (sap_read_list), sap_get_screen_elements
-# and the sub-screen IDs in the screen info of every action response.
-OBJECT_TREE_SITES = ("table", "popup", "list", "elements", "subscreens")
+# response), classic list screens (sap_read_list), sap_get_screen_elements,
+# the sub-screen IDs in the screen info of every action response, and sap_look.
+OBJECT_TREE_SITES = ("table", "popup", "list", "elements", "subscreens", "look")
 OBJECT_TREE_DISABLE_ENV = "MCP_SAP_GUI_DISABLE_OBJECT_TREE"
 OBJECT_TREE_TRACE_ENV = "MCP_SAP_GUI_TRACE_FILE"
 _ALL_SITES_VALUES = frozenset({"1", "true", "yes", "on", "all"})

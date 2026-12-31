@@ -478,8 +478,7 @@ SAP GUI automation server. Controls SAP GUI for Windows via COM scripting.
 ## Rules (read first)
 
 - **Never guess element IDs.** Discover them on every new screen \
-(`sap_get_screen_elements`, `sap_get_toolbar_buttons`): IDs differ between \
-systems and customizations.
+(`sap_look`): IDs differ between systems and customizations.
 - **Check `screen.active_window` after every action.** `wnd[1]` or higher is a \
 popup: read it with `sap_get_popup_window` before you go on; a window below \
 it cannot be acted on (`window_covered`). `screen.new_sessions` means another \
@@ -504,11 +503,11 @@ when the user named the system. SAP Business Client sessions work too \
 
 ## Screen Discovery
 
-`sap_get_screen_elements` with `type_filter` (e.g. "GuiTextField,GuiCTextField") \
-and `changeable_only=true` keeps the output small; `sap_read_field` reads one \
-field. A tree docked beside the screen (SM34 view clusters, IMG activities) is \
-not under `wnd[0]/usr`: discovery lists it under `docking_containers` \
-(e.g. `wnd[0]/shellcont`).
+`sap_look` shows the window on top in one read: fields, buttons, tabs, grids, \
+trees, keys. `sap_get_screen_elements` filters a large screen (`type_filter`) \
+and lists menus; `sap_read_field` reads one field. A tree docked beside the \
+screen (SM34 view clusters, IMG activities) is under `wnd[0]/shellcont`, not \
+`wnd[0]/usr`.
 
 ## Popup Handling
 
@@ -2964,6 +2963,34 @@ async def sap_get_screen_info(ctx: Context) -> dict:
     (RF menu pages differ only in these; left out above 15 buttons)."""
     c = _ctrl(ctx)
     return await _com(c.get_screen_info)
+
+
+@mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
+async def sap_look(ctx: Context) -> dict:
+    """See the whole current SAP screen in one read: its fields with labels
+    and values, buttons, tabs, grids and trees, and the keys it accepts.
+
+    Start here on a screen you do not know. It covers the window on top:
+    with a popup open, the popup and nothing below it.
+
+    fields (inputs), display (display-only values), choices (checkboxes,
+    radio buttons), tabs and buttons are grouped by container. An element's
+    ID is the group's key, "/" and the entry's key: the entry "ctxtMATNR"
+    under "wnd[0]/usr" is wnd[0]/usr/ctxtMATNR. Pass the full ID to the
+    other tools.
+
+    controls has one entry per grid, table, tree, list or text editor, by
+    kind. Read what it holds with sap_read_table (GridView, TableControl),
+    sap_get_tree_node_children (Tree), sap_read_list (List),
+    sap_read_textedit (TextEdit) or sap_read_shell_content (others).
+
+    keys are the keys sap_send_key can send here (F11 saves). The standard
+    toolbar is not listed again as buttons. Empty sections, empty values,
+    disabled buttons and the menu bar are left out; sap_get_screen_elements
+    with container_id='wnd[0]/mbar' lists the menus. An enabled button or key
+    is possible, not harmless: a button can post or save."""
+    c = _ctrl(ctx)
+    return await _com(c.look)
 
 
 # ===========================================================================

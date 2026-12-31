@@ -1,0 +1,424 @@
+"""One read of the whole screen: what is on it and what can be done there.
+
+``LookMixin.look`` puts together what otherwise takes three reads (screen
+info, elements, toolbar buttons). It looks at the window on top only: with a
+popup open nothing below it can be acted on.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _Node:
+    """One element as the look needs it, from the object tree or from COM."""
+
+    id: str
+    type: str
+    name: str = ""
+    text: str = ""
+    changeable: bool = False
+    key: str = ""
+    value: str = ""
+    subtype: str = ""
+    tooltip: str = ""
+    required: bool = False
+    # Radio buttons and checkboxes, where the read already had it.
+    selected: Optional[bool] = None
+    # Position inside the container; None where it could not be read.
+    left: Optional[int] = None
+    top: Optional[int] = None
+    height: int = 0
+
+    @property
+    def container(self) -> str:
+        return self.id.rpartition("/")[0]
+
+    @property
+    def leaf(self) -> str:
+        return self.id.rpartition("/")[2]
+
+
+def _one_line(text: Any, limit: int = 200) -> str:
+    """*text* on one line, runs of blanks as one ("Back   (F3)")."""
+    return " ".join(str(text or "").split())[:limit]
+
+
+def _number(value: Any) -> Optional[int]:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+class LookMixin:
+    """The screen in one read (``sap_look``)."""
+
+    _LOOK_PROPS = ["Id", "Type", "Name", "Text", "Changeable", "Key", "Value",
+                   "SubType", "Tooltip", "Required", "Left", "Top", "Height"]
+
+    _LOOK_INPUTS = ("GuiTextField", "GuiCTextField", "GuiPasswordField",
+                    "GuiComboBox")
+    #: Shells that hold other elements or show nothing to act on.
+    _LOOK_SKIPPED_SHELLS = ("", "Splitter", "Picture")
+
+    #: The most entries of a section. A screen with more is a job for
+    #: sap_get_screen_elements with a filter; ``left_out`` counts the rest.
+    _LOOK_LIMITS = {"fields": 100, "display": 60, "choices": 60, "tabs": 40,
+                    "buttons": 80, "texts": 40, "controls": 20}
+    _LOOK_MAX_COLUMNS = 40
+
+    #: The main window's standard toolbar repeats the keys (Enter, F3, F11,
+    #: ...) on every screen. Only its page buttons have no key in ``keys``.
+    _LOOK_PAGE_BUTTON_RE = re.compile(r"wnd\[0\]/tbar\[0\]/btn\[8[0-3]\]$")
+
+    #: What get_popup_window says beyond the elements the look lists itself.
+    _LOOK_POPUP_KEYS = ("classification", "message_type", "texts", "list",
+                        "calendar", "time_picker", "prefilled_inputs",
+                        "notice", "question_readable", "question_note",
+                        "recommended_action", "safe_auto_action")
+
+    def look(self) -> Dict[str, Any]:
+        """The window on top: its screen, what it shows and what it takes.
+
+        The sections ``fields``, ``display``, ``choices``, ``tabs`` and
+        ``buttons`` are grouped by container: an element's ID is the group's
+        key, a slash and the entry's key. Empty sections are left out, and
+        so are an entry's empty label and value.
+
+        Returns:
+            The keys of get_screen_info, and the sections
+        """
+        self._require_session()
+
+        screen = self.get_screen_info(include_popup=False)
+        if "active_window" not in screen:
+            return screen  # its own error
+        # Listed under buttons, with their containers.
+        screen.pop("buttons", None)
+        result: Dict[str, Any] = {
+            key: value for key, value in screen.items()
+            if value or not key.startswith("message")}
+        # An action goes to the window on top, whichever has the focus.
+        window = self._top_window_id()
+        if window != screen["active_window"]:
+            result["window_on_top"] = window
+
+        is_popup = window != "wnd[0]"
+        if is_popup:
+            popup = self.get_popup_window()
+            if popup.get("popup_exists"):
+                result["popup"] = {key: popup[key] for key in self._LOOK_POPUP_KEYS
+                                   if key in popup}
+
+        nodes, list_rows = self._look_nodes(window)
+        sections = self._look_sections(nodes)
+        sections["controls"] = self._look_controls(nodes, list_rows)
+        if is_popup:
+            # Its texts and display-only fields are popup.texts.
+            sections.pop("texts")
+            sections.pop("display")
+
+        left_out: Dict[str, int] = {}
+        for name, entries in sections.items():
+            limit = self._LOOK_LIMITS[name]
+            if len(entries) > limit:
+                left_out[name] = len(entries) - limit
+                entries = entries[:limit]
+            if not entries:
+                continue
+            if name in ("texts", "controls"):
+                result[name] = entries
+                continue
+            grouped: Dict[str, Dict[str, Any]] = {}
+            for node, entry in entries:
+                grouped.setdefault(node.container, {})[node.leaf] = entry
+            result[name] = grouped
+
+        result["keys"] = self._look_keys(window)
+        if left_out:
+            result["left_out"] = left_out
+            result["note"] = (
+                "This screen has more than is shown (left_out counts it). "
+                "sap_get_screen_elements lists it, with container_id and "
+                "type_filter to keep it small."
+            )
+        return result
+
+    # ------------------------------------------------------------------
+    # Reading the elements
+    # ------------------------------------------------------------------
+
+    def _look_nodes(self, window: str) -> Tuple[List[_Node], Dict[str, List[int]]]:
+        """The window's elements in screen order, without menus, status bar
+        and the cells of table controls and classic lists; and the row
+        numbers of the list cells per container."""
+        tree = self._object_tree(window, self._LOOK_PROPS, site="look")
+        if tree is None:
+            return self._look_nodes_com(window)
+        nodes: List[_Node] = []
+        list_rows: Dict[str, List[int]] = {}
+        stack = [tree]
+        while stack:
+            raw = stack.pop()
+            props = raw.get("properties") or {}
+            node = _Node(
+                id=self._normalize_element_id(props.get("Id", "")),
+                type=props.get("Type", ""),
+                name=props.get("Name", ""),
+                text=props.get("Text", ""),
+                changeable=props.get("Changeable") == "true",
+                key=props.get("Key", ""),
+                value=props.get("Value", ""),
+                subtype=props.get("SubType", ""),
+                tooltip=props.get("Tooltip", ""),
+                required=props.get("Required") == "true",
+                left=_number(props.get("Left")),
+                top=_number(props.get("Top")),
+                height=_number(props.get("Height")) or 0,
+            )
+            if (node.type in ("GuiMenubar", "GuiStatusbar", "GuiTitlebar")
+                    or self._tally_list_cell(node.id, list_rows)):
+                continue
+            nodes.append(node)
+            if node.type != "GuiTableControl":
+                stack.extend(reversed(raw.get("children") or []))
+        return nodes, list_rows
+
+    def _look_nodes_com(self, window: str) -> Tuple[List[_Node], Dict[str, List[int]]]:
+        """The same over COM, for a SAP GUI without GetObjectTree (before
+        7.70 PL3): no positions and no tooltips but the toolbars'."""
+        nodes: List[_Node] = []
+        list_rows: Dict[str, List[int]] = {}
+        for root in (f"{window}/usr", *self.get_docking_containers(window)):
+            try:
+                found = self._enumerate_elements(
+                    self._session.findById(root), 30, list_rows=list_rows)
+            except Exception as e:
+                logger.debug("look: %s not readable: %s", root, e)
+                continue
+            nodes.extend(
+                _Node(id=el.id, type=el.type, name=el.name, text=el.text,
+                      changeable=bool(el.changeable), key=el.key or "",
+                      subtype=el.subtype or "", selected=el.selected)
+                for el in found)
+        for bar in self.get_toolbar_buttons(window)["toolbars"].values():
+            nodes.extend(
+                _Node(id=b["id"], type="GuiButton", text=b["text"],
+                      tooltip=b["tooltip"], changeable=b["enabled"])
+                for b in bar)
+        return nodes, list_rows
+
+    # ------------------------------------------------------------------
+    # The sections
+    # ------------------------------------------------------------------
+
+    def _look_sections(self, nodes: List[_Node]) -> Dict[str, List[Any]]:
+        """Fields, display-only fields, choices, tabs, buttons and texts:
+        (node, entry) pairs, the texts as plain lines."""
+        lines: Dict[str, List[_Node]] = {}
+        for node in nodes:
+            lines.setdefault(node.container, []).append(node)
+
+        used: set = set()  # texts shown as the label of something
+        fields, display, choices, tabs, buttons = [], [], [], [], []
+        for node in nodes:
+            if node.type in self._LOOK_INPUTS:
+                label = self._look_label(node, lines[node.container])
+                if label is not None and (node.changeable or node.text.strip()):
+                    used.add(id(label))
+                entry = self._look_field(node, label)
+                if node.changeable:
+                    fields.append((node, entry))
+                elif entry.get("value"):
+                    display.append((node, entry))
+            elif node.type in self._SELECTABLE_TYPES:
+                text = _one_line(node.text)
+                if not text:
+                    label = self._look_label(node, lines[node.container])
+                    if label is not None:
+                        used.add(id(label))
+                        text = _one_line(label.text)
+                entry = {"label": text} if text else {}
+                selected = node.selected
+                if selected is None and len(choices) < self._LOOK_LIMITS["choices"]:
+                    # One COM read each: not for those that are not shown.
+                    selected = self._selected(node.id)
+                if selected is not None:
+                    entry["selected"] = selected
+                if not node.changeable:
+                    entry["changeable"] = False
+                choices.append((node, entry))
+            elif node.type == "GuiTab":
+                tabs.append((node, {"label": _one_line(node.text)}))
+            elif node.type == "GuiButton":
+                if self._look_shows_button(node):
+                    buttons.append((node, self._look_button_label(node)))
+        self._look_mark_active_tabs(tabs)
+        return {
+            "fields": fields,
+            "display": [(n, e) for n, e in display if id(n) not in used],
+            "choices": choices, "tabs": tabs, "buttons": buttons,
+            "texts": [_one_line(n.text) for n in nodes
+                      if n.type in ("GuiLabel", "GuiBox") and id(n) not in used
+                      and n.text.strip()],
+        }
+
+    def _look_field(self, node: _Node, label: Optional[_Node]) -> Dict[str, Any]:
+        entry: Dict[str, Any] = {}
+        if label is not None:
+            entry["label"] = _one_line(label.text)
+        if node.type == "GuiComboBox":
+            # Text is padded and may carry the key; Value is the entry's text.
+            text, key = _one_line(node.value or node.text), node.key.strip()
+            if key:
+                entry["key"] = key
+        else:
+            text = node.text.rstrip()
+        if text and node.type == "GuiPasswordField":
+            text = "***"
+        if text:
+            entry["value"] = self._mask_field_value(node.id, text)
+        if node.required:
+            entry["required"] = True
+        return entry
+
+    @staticmethod
+    def _look_label(node: _Node, siblings: Iterable[_Node]) -> Optional[_Node]:
+        """The text that names *node*: the next label to its left on the
+        same line; for an input field without one, the next display-only
+        text field (a selection screen writes its names into such fields).
+
+        From the positions in the object tree, which cost nothing. SAP's own
+        LeftLabel takes about 5 ms per field; for input fields both name the
+        same text (compared on SAP GUI 8.10, selection screens, SU3, SM37).
+        Without positions, the label with the field's own name.
+        """
+        siblings = [s for s in siblings if s is not node and s.text.strip()
+                    and s.type in ("GuiLabel", "GuiTextField")]
+        if node.left is None or node.top is None:
+            return next((s for s in siblings if s.type == "GuiLabel"
+                         and s.name and s.name == node.name), None)
+        line = sorted(
+            (s for s in siblings
+             if s.left is not None and s.top is not None and s.left < node.left
+             and abs(s.top - node.top) * 2 < max(node.height, 1)),
+            key=lambda s: -s.left)
+        for s in line:
+            if s.type == "GuiLabel":
+                return s
+        if node.changeable:
+            return next((s for s in line if not s.changeable), None)
+        return None
+
+    def _look_shows_button(self, node: _Node) -> bool:
+        """Enabled, and not one the main window has on every screen."""
+        if not node.changeable:
+            return False
+        if node.id.startswith("wnd[0]/tbar[0]/"):
+            return bool(self._LOOK_PAGE_BUTTON_RE.search(node.id))
+        return True
+
+    @staticmethod
+    def _look_button_label(node: _Node) -> str:
+        """Text, and the tooltip where it says more (it carries the key)."""
+        text, tooltip = _one_line(node.text), _one_line(node.tooltip)
+        if not text or text.lower() in tooltip.lower():
+            return tooltip or text
+        return text
+
+    def _look_mark_active_tabs(self, tabs: List[Any]) -> None:
+        """Say which tab of each strip is open (over COM, once per strip)."""
+        active: Dict[str, str] = {}
+        for node, entry in tabs:
+            strip = node.container
+            if strip not in active:
+                try:
+                    selected = self._session.findById(strip).SelectedTab.Id
+                    active[strip] = self._normalize_element_id(selected)
+                except Exception as e:
+                    logger.debug("look: open tab of %s not readable: %s", strip, e)
+                    active[strip] = ""
+            if node.id == active[strip]:
+                entry["selected"] = True
+
+    # ------------------------------------------------------------------
+    # Controls and keys
+    # ------------------------------------------------------------------
+
+    def _look_controls(self, nodes: List[_Node],
+                       list_rows: Dict[str, List[int]]) -> List[Dict[str, Any]]:
+        """Grids, table controls, trees, editors: one entry each. What they
+        hold is for the tool that reads them."""
+        controls: List[Dict[str, Any]] = []
+        for node in nodes:
+            if node.type == "GuiTableControl":
+                controls.append({"id": node.id, "kind": "TableControl",
+                                 **self._look_table(node.id)})
+            elif (node.type == "GuiShell"
+                    and node.subtype not in self._LOOK_SKIPPED_SHELLS):
+                entry: Dict[str, Any] = {"id": node.id, "kind": node.subtype}
+                if node.subtype == "GridView":
+                    entry.update(self._look_grid(node.id))
+                controls.append(entry)
+        controls.extend(
+            {"id": container, "kind": "List", "visible_rows": len(set(rows))}
+            for container, rows in list_rows.items())
+        return controls
+
+    def _look_facts(self, element_id: str, facts: Dict[str, Any]) -> Dict[str, Any]:
+        """What the readers in *facts* give for the element; one that fails
+        is left out."""
+        found: Dict[str, Any] = {}
+        try:
+            element = self._session.findById(element_id)
+        except Exception as e:
+            logger.debug("look: %s not readable: %s", element_id, e)
+            return found
+        for key, read in facts.items():
+            try:
+                found[key] = read(element)
+            except Exception as e:
+                logger.debug("look: %s of %s not readable: %s", key, element_id, e)
+        return found
+
+    def _look_table(self, table_id: str) -> Dict[str, Any]:
+        return self._look_facts(table_id, {
+            "rows": lambda t: int(t.RowCount),
+            "visible_rows": lambda t: int(t.VisibleRowCount),
+            "first_visible_row": lambda t: int(t.VerticalScrollbar.Position),
+        })
+
+    def _look_grid(self, grid_id: str) -> Dict[str, Any]:
+        def columns(grid):
+            order = grid.ColumnOrder
+            count = min(int(grid.ColumnCount), self._LOOK_MAX_COLUMNS)
+            return [str(order(i)) for i in range(count)]
+
+        found = self._look_facts(grid_id, {
+            "title": lambda g: _one_line(g.Title),
+            "rows": lambda g: int(g.RowCount),
+            "column_count": lambda g: int(g.ColumnCount),
+            "columns": columns,
+        })
+        if not found.get("title"):
+            found.pop("title", None)
+        if found.get("column_count") == len(found.get("columns", ())):
+            found.pop("column_count")  # all of them are listed
+        return found
+
+    def _look_keys(self, window: str) -> List[str]:
+        """The keys sap_send_key can send that this screen accepts."""
+        try:
+            target = self._find_window(window)
+        except Exception as e:
+            logger.debug("look: keys of %s not readable: %s", window, e)
+            return []
+        return [self._vkey_name(key) for key in self._SENDABLE_VKEYS
+                if self._vkey_allowed(target, key)]

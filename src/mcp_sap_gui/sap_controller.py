@@ -20,6 +20,7 @@ Reference:
 from .controller import SAPGUIControllerBase
 from .discovery import DiscoveryMixin
 from .fields import FieldsMixin
+from .look import LookMixin
 from .models import (  # noqa: F401
     _TOOLBAR_BUTTON_TYPES,
     SAPGUIError,
@@ -39,6 +40,7 @@ class SAPGUIController(
     TablesMixin,
     TreesMixin,
     DiscoveryMixin,
+    LookMixin,
     SAPGUIControllerBase,
 ):
     """
@@ -54,6 +56,7 @@ class SAPGUIController(
     - TablesMixin: ALV grid + TableControl reading, selection, cell ops
     - TreesMixin: tree reading, expand/collapse, node interaction
     - DiscoveryMixin: popups, toolbars, shell, screen elements, screenshots
+    - LookMixin: the whole screen in one read
 
     Example usage:
         controller = SAPGUIController()

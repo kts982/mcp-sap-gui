@@ -1,0 +1,428 @@
+"""sap_look: the whole screen in one read.
+
+The fake screen answers both ways SAP GUI does: GetObjectTree (JSON, every
+value a string) and element by element over COM.
+"""
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from fastmcp import Client
+
+from mcp_sap_gui import server
+from mcp_sap_gui.sap_controller import SAPGUIController
+
+SESSION = "/app/con[0]/ses[0]/"
+USR = "wnd[0]/usr"
+
+
+class NotFoundError(Exception):
+    """SAP GUI's "control could not be found by id" (619)."""
+
+    def __init__(self):
+        super().__init__(-2147352567, "Exception occurred.",
+                         (619, "saplogon", "not found", "", 0, 0), None)
+        self.hresult = -2147352567
+
+
+class Children(list):
+    @property
+    def Count(self):  # noqa: N802 - COM name
+        return len(self)
+
+    def __call__(self, index):
+        return self[index]
+
+
+class Element:
+    """One element: *path* below its parent, COM properties as keywords."""
+
+    def __init__(self, type_, path, *children, **props):
+        self.Type, self.path = type_, path
+        self.Children = Children(children)
+        self.reads = 0
+        self._selected = props.pop("Selected", None)
+        self.props = {"Text": "", "Name": "", "Changeable": False, **props}
+        for name, value in self.props.items():
+            setattr(self, name, value)
+
+    @property
+    def Selected(self):  # noqa: N802 - COM name
+        self.reads += 1
+        if self._selected is None:
+            raise AttributeError("Selected")
+        return self._selected
+
+    def IsVKeyAllowed(self, vkey):  # noqa: N802 - COM name
+        return vkey in self.props.get("keys", ())
+
+    def place(self, parent_id):
+        self.Id = f"{parent_id}{self.path}"
+        for child in self.Children:
+            child.place(f"{self.Id}/")
+
+    def walk(self):
+        yield self
+        for child in self.Children:
+            yield from child.walk()
+
+    def node(self, props):
+        def text(name):
+            value = {"Id": self.Id, "Type": self.Type, **self.props}.get(name, "")
+            return str(value).lower() if isinstance(value, bool) else str(value)
+        return {"properties": {name: text(name) for name in props},
+                "children": [child.node(props) for child in self.Children]}
+
+
+class Session:
+    def __init__(self, *windows, active=None, tree=True):
+        self.windows = windows
+        for window in windows:
+            window.place(SESSION)
+        self.ActiveWindow = active or windows[-1]
+        self.Info = SimpleNamespace(Transaction="MM03", Program="SAPLTEST",
+                                    ScreenNumber=100)
+        self.tree, self.asked = tree, []
+
+    def findById(self, element_id, *_):  # noqa: N802 - COM name
+        for window in self.windows:
+            for element in window.walk():
+                if element.Id in (element_id, SESSION + element_id):
+                    return element
+        raise NotFoundError()
+
+    def GetObjectTree(self, root_id, props):  # noqa: N802 - COM name
+        if not self.tree:
+            raise AttributeError("GetObjectTree")
+        self.asked.append(list(props))
+        return json.dumps({"children": [self.findById(root_id).node(props)]})
+
+
+def at(left, top, **props):
+    return {"Left": left, "Top": top, "Height": 30, **props}
+
+
+def label(text, name="", **props):
+    return Element("GuiLabel", f"lbl{name or text}", Text=text, Name=name, **props)
+
+
+def button(path, text="", tooltip="", enabled=True):
+    return Element("GuiButton", path, Text=text, Tooltip=tooltip, Changeable=enabled)
+
+
+def main_window(*children, toolbar=(), system=(), extra=(), **props):
+    return Element(
+        "GuiMainWindow", "wnd[0]",
+        Element("GuiMenubar", "mbar", Element("GuiMenu", "menu[0]", Text="Material")),
+        Element("GuiToolbar", "tbar[0]",
+                Element("GuiOkCodeField", "okcd", Changeable=True), *system),
+        Element("GuiTitlebar", "titl", Text="Display Material"),
+        *extra,
+        Element("GuiToolbar", "tbar[1]", *toolbar),
+        Element("GuiUserArea", "usr", *children),
+        **{"Text": "Display Material", "keys": (0, 3, 12), **props})
+
+
+def popup(*children, buttons=()):
+    return Element(
+        "GuiModalWindow", "wnd[1]",
+        Element("GuiToolbar", "tbar[0]", *buttons),
+        Element("GuiUserArea", "usr", *children),
+        Text="Information", keys=(0, 12))
+
+
+def controller(session):
+    # No __init__: it imports pywin32, which these tests do not need.
+    ctrl = SAPGUIController.__new__(SAPGUIController)
+    ctrl._session = session
+    ctrl._take_new_sessions = lambda: []
+    return ctrl
+
+
+def look(*windows, **kwargs):
+    session = Session(*windows, **kwargs)
+    return controller(session).look()
+
+
+class TestFields:
+    def test_an_input_has_the_label_left_of_it_and_its_value(self):
+        result = look(main_window(
+            label("Material", "RMMG1-MATNR", **at(5, 40)),
+            Element("GuiCTextField", "ctxtRMMG1-MATNR", Name="RMMG1-MATNR",
+                    Text="M-01", Changeable=True, Required=True, **at(200, 40))))
+        assert result["fields"] == {USR: {"ctxtRMMG1-MATNR": {
+            "label": "Material", "value": "M-01", "required": True}}}
+        assert "texts" not in result  # the label is said once
+
+    def test_the_label_is_the_nearest_one_on_the_same_line(self):
+        result = look(main_window(
+            label("Date", **at(5, 40)), label("From", **at(100, 40)),
+            label("Above", **at(150, 5)),
+            Element("GuiCTextField", "ctxtLOW", Changeable=True, **at(200, 42)),
+            label("To", **at(300, 40)),
+            Element("GuiCTextField", "ctxtHIGH", Changeable=True, **at(400, 40))))
+        assert result["fields"][USR] == {
+            "ctxtLOW": {"label": "From"}, "ctxtHIGH": {"label": "To"}}
+        assert result["texts"] == ["Date", "Above"]
+
+    def test_a_selection_screen_names_its_fields_in_display_only_text(self):
+        result = look(main_window(
+            Element("GuiTextField", "txtTEXT", Text="Plant", **at(5, 40)),
+            Element("GuiCTextField", "ctxtLOW", Changeable=True, **at(200, 40))))
+        assert result["fields"][USR] == {"ctxtLOW": {"label": "Plant"}}
+        assert "display" not in result
+
+    def test_a_display_only_value_is_shown_and_never_names_a_display_field(self):
+        result = look(main_window(
+            label("Status", **at(5, 40)),
+            Element("GuiTextField", "txtCODE", Text="A", **at(100, 40)),
+            Element("GuiTextField", "txtTEXT", Text="Active", **at(150, 40)),
+            Element("GuiTextField", "txtEMPTY", Text="  ", **at(300, 40)),
+            Element("GuiTextField", "txtFROM", Text="1", **at(5, 80)),
+            Element("GuiTextField", "txtOF", Text="14", **at(100, 80))))
+        assert result["display"][USR] == {
+            "txtCODE": {"label": "Status", "value": "A"},
+            "txtTEXT": {"label": "Status", "value": "Active"},
+            "txtFROM": {"value": "1"}, "txtOF": {"value": "14"}}
+
+    def test_a_label_in_another_container_does_not_count(self):
+        result = look(main_window(
+            label("Outside", **at(5, 40)),
+            Element("GuiSimpleContainer", "subS",
+                    Element("GuiTextField", "txtX", Changeable=True, **at(200, 40)))))
+        assert result["fields"] == {f"{USR}/subS": {"txtX": {}}}
+
+    @pytest.mark.parametrize("type_, path", [
+        ("GuiPasswordField", "pwdANY"), ("GuiPasswordField", "txtANY"),
+        ("GuiTextField", "txtNEW_PASSWORD")])
+    @pytest.mark.parametrize("tree", [True, False])
+    def test_a_password_is_masked(self, type_, path, tree):
+        result = look(main_window(
+            Element(type_, path, Text="secret", Changeable=True, **at(5, 40))), tree=tree)
+        assert result["fields"][USR][path] == {"value": "***"}
+        assert "secret" not in json.dumps(result)
+
+    def test_a_dropdown_has_key_and_text(self):
+        result = look(main_window(Element(
+            "GuiComboBox", "cmbLANGU", Text="EN English" + " " * 200, Key="EN",
+            Value="English", Changeable=True, **at(5, 40))))
+        assert result["fields"][USR]["cmbLANGU"] == {"key": "EN", "value": "English"}
+
+    def test_a_long_value_is_whole(self):
+        result = look(main_window(Element(
+            "GuiTextField", "txtX", Text="x" * 255, Changeable=True, **at(5, 40))))
+        assert result["fields"][USR]["txtX"]["value"] == "x" * 255
+
+
+class TestChoicesTabsButtons:
+    def test_a_choice_says_whether_it_is_selected(self):
+        result = look(main_window(
+            Element("GuiRadioButton", "radA", Text="All", Selected=True,
+                    Changeable=True, **at(5, 40)),
+            Element("GuiCheckBox", "chkB", Selected=False, **at(5, 80)),
+            label("Locked", **at(1, 80))))
+        assert result["choices"][USR] == {
+            "radA": {"label": "All", "selected": True},
+            "chkB": {"label": "Locked", "selected": False, "changeable": False}}
+
+    def test_selected_is_never_asked_for_in_the_object_tree(self):
+        # It ends SAP Logon on SAP GUI 8.00 (issue #22).
+        session = Session(main_window(
+            Element("GuiCheckBox", "chkB", Selected=True, Changeable=True, **at(5, 80))))
+        result = controller(session).look()
+        assert result["choices"][USR]["chkB"]["selected"] is True
+        assert session.asked and all("Selected" not in props for props in session.asked)
+
+    def test_the_open_tab_is_marked(self):
+        open_tab = Element("GuiTab", "tabpB", Text="Sales", Changeable=True)
+        strip = Element("GuiTabStrip", "tabsT",
+                        Element("GuiTab", "tabpA", Text="Basic", Changeable=True), open_tab)
+        strip.SelectedTab = open_tab
+        result = look(main_window(strip))
+        assert result["tabs"] == {f"{USR}/tabsT": {
+            "tabpA": {"label": "Basic"}, "tabpB": {"label": "Sales", "selected": True}}}
+
+    def test_buttons_are_the_enabled_ones_with_text_and_key(self):
+        result = look(main_window(
+            button("btnGO", "Go"),
+            toolbar=[button("tbar", enabled=False),
+                     button("btn[8]", "", "Execute   (F8)"),
+                     button("btn[5]", "Create", "Create (F5)"),
+                     button("btn[6]", "Log", "Display protocol (F6)")],
+            system=[button("btn[11]", "", "Save (Ctrl+S)"),
+                    button("btn[82]", "", "Next Page (Page down)")]))
+        assert result["buttons"] == {
+            "wnd[0]/tbar[0]": {"btn[82]": "Next Page (Page down)"},
+            "wnd[0]/tbar[1]": {"btn[8]": "Execute (F8)", "btn[5]": "Create (F5)",
+                               "btn[6]": "Log"},
+            USR: {"btnGO": "Go"}}
+
+    def test_the_keys_are_those_the_screen_takes(self):
+        assert look(main_window())["keys"] == ["Enter", "F3", "F12"]
+
+    def test_menus_and_the_command_field_are_left_out(self):
+        text = json.dumps(look(main_window()))
+        assert "mbar" not in text and "okcd" not in text
+
+
+class TestControls:
+    def test_a_grid_has_its_rows_and_columns(self):
+        grid = Element("GuiShell", "shell", SubType="GridView", Title="Stock",
+                       RowCount=94, ColumnCount=2, ColumnOrder=Children(["MATNR", "WERKS"]))
+        result = look(main_window(Element("GuiCustomControl", "cntlG", grid)))
+        assert result["controls"] == [{
+            "id": f"{USR}/cntlG/shell", "kind": "GridView", "title": "Stock",
+            "rows": 94, "columns": ["MATNR", "WERKS"]}]
+
+    def test_a_grid_with_many_columns_says_how_many(self):
+        names = Children([f"C{i}" for i in range(60)])
+        grid = Element("GuiShell", "shell", SubType="GridView", RowCount=1,
+                       ColumnCount=60, ColumnOrder=names)
+        entry = look(main_window(grid))["controls"][0]
+        assert entry["column_count"] == 60
+        assert entry["columns"] == names[:40]
+
+    def test_a_table_control_is_one_entry_without_its_cells(self):
+        table = Element(
+            "GuiTableControl", "tblT",
+            Element("GuiTextField", "txtT-A[0,0]", Text="cell", Changeable=True),
+            RowCount=50, VisibleRowCount=10, VerticalScrollbar=SimpleNamespace(Position=20))
+        result = look(main_window(table))
+        assert result["controls"] == [{
+            "id": f"{USR}/tblT", "kind": "TableControl",
+            "rows": 50, "visible_rows": 10, "first_visible_row": 20}]
+        assert "fields" not in result
+
+    @pytest.mark.parametrize("tree", [True, False])
+    def test_a_classic_list_is_one_entry_without_its_words(self, tree):
+        result = look(main_window(
+            label("User", **at(1, 1)), *[
+                Element("GuiLabel", f"lbl[{col},{row}]", Text="word")
+                for row in range(3) for col in (0, 10)]), tree=tree)
+        assert result["controls"] == [{"id": USR, "kind": "List", "visible_rows": 3}]
+        assert result["texts"] == ["User"]
+
+    def test_a_docked_tree_is_found_beside_the_user_area(self):
+        docked = Element("GuiContainerShell", "shellcont", Element(
+            "GuiShell", "shell", SubType="Splitter"), Element(
+            "GuiShell", "shell[1]", SubType="Tree"))
+        result = look(main_window(extra=[docked]))
+        assert result["controls"] == [{"id": "wnd[0]/shellcont/shell[1]", "kind": "Tree"}]
+
+    def test_a_control_that_cannot_be_read_is_still_listed(self):
+        result = look(main_window(Element("GuiShell", "shell", SubType="GridView")))
+        assert result["controls"] == [{"id": f"{USR}/shell", "kind": "GridView"}]
+
+
+class TestWindows:
+    BACK = (label("Material", **at(5, 40)),
+            Element("GuiTextField", "txtBEHIND", Changeable=True, **at(200, 40)))
+
+    def test_with_a_popup_only_the_popup_is_shown(self):
+        result = look(main_window(*self.BACK), popup(
+            label("Number of entries", **at(5, 5)),
+            Element("GuiTextField", "txtN", Text="94", **at(200, 5)),
+            label("as selected", **at(5, 45)),
+            buttons=[button("btn[0]", "", "Close (Enter)")]))
+        assert result["active_window"] == "wnd[1]"
+        assert result["popup"]["texts"] == ["Number of entries", "94", "as selected"]
+        assert "buttons" not in result["popup"]
+        assert result["buttons"] == {"wnd[1]/tbar[0]": {"btn[0]": "Close (Enter)"}}
+        assert result["keys"] == ["Enter", "F12"]
+        assert "texts" not in result and "display" not in result
+        assert "txtBEHIND" not in json.dumps(result)
+
+    def test_the_inputs_of_a_popup_are_fields(self):
+        result = look(main_window(), popup(
+            label("Request", **at(5, 5)),
+            Element("GuiCTextField", "ctxtREQ", Text="REQ1", Changeable=True, **at(200, 5))))
+        assert result["fields"] == {
+            "wnd[1]/usr": {"ctxtREQ": {"label": "Request", "value": "REQ1"}}}
+        assert result["popup"]["prefilled_inputs"]
+        assert result["popup"]["notice"]
+
+    def test_the_window_on_top_counts_and_not_the_one_with_the_focus(self):
+        main = main_window(*self.BACK)
+        result = look(main, popup(label("Hint", **at(5, 5))), active=main)
+        assert result["window_on_top"] == "wnd[1]"
+        assert result["popup"]["texts"] == ["Hint"]
+        assert "fields" not in result
+
+    def test_no_message_means_no_message_keys(self):
+        result = look(main_window())
+        assert not [key for key in result if key.startswith("message")]
+
+
+class TestLimits:
+    def test_more_than_the_limit_is_counted(self):
+        result = look(main_window(*[
+            Element("GuiTextField", f"txtF{i}", Changeable=True, **at(5, 40 * i))
+            for i in range(130)]))
+        assert len(result["fields"][USR]) == 100
+        assert result["left_out"] == {"fields": 30}
+        assert "sap_get_screen_elements" in result["note"]
+
+    def test_a_choice_that_is_not_shown_is_not_read(self):
+        boxes = [Element("GuiCheckBox", f"chk{i}", Selected=True, Changeable=True,
+                         **at(5, 40 * i)) for i in range(70)]
+        result = look(main_window(*boxes))
+        assert result["left_out"] == {"choices": 10}
+        assert [box.reads for box in boxes] == [1] * 60 + [0] * 10
+
+
+class TestWithoutTheObjectTree:
+    def test_the_same_sections_come_over_com(self):
+        table = Element("GuiTableControl", "tblT", Element(
+            "GuiTextField", "txtT-A[0,0]", Text="cell", Changeable=True),
+            RowCount=5, VisibleRowCount=5, VerticalScrollbar=SimpleNamespace(Position=0))
+        box = Element("GuiCheckBox", "chkB", Text="Locked", Selected=True, Changeable=True)
+        result = look(main_window(
+            label("Material", "MATNR"),
+            Element("GuiCTextField", "ctxtMATNR", Name="MATNR", Text="M-01", Changeable=True),
+            Element("GuiComboBox", "cmbL", Key="EN", Value="English", Text="English  ",
+                    Changeable=True),
+            box, table,
+            toolbar=[button("btn[8]", "", "Execute (F8)")]), tree=False)
+        assert result["fields"][USR] == {
+            "ctxtMATNR": {"label": "Material", "value": "M-01"},
+            "cmbL": {"key": "EN", "value": "English"}}
+        assert result["choices"][USR] == {"chkB": {"label": "Locked", "selected": True}}
+        assert box.reads == 1
+        assert [c["kind"] for c in result["controls"]] == ["TableControl"]
+        assert result["buttons"] == {"wnd[0]/tbar[1]": {"btn[8]": "Execute (F8)"}}
+
+    def test_the_site_look_switches_it_off(self, monkeypatch):
+        monkeypatch.setenv("MCP_SAP_GUI_DISABLE_OBJECT_TREE", "look,subscreens,popup")
+        session = Session(main_window(label("Material")))
+        assert controller(session).look()["texts"] == ["Material"]
+        assert session.asked == []
+
+
+class TestTool:
+    def test_it_is_a_read_tool(self):
+        tool = asyncio.run(server.mcp.get_tool("sap_look"))
+        assert tool.annotations.read_only_hint is True
+        assert "read" in tool.tags and "write" not in tool.tags
+
+    def test_a_client_gets_the_look(self):
+        ctrl = controller(Session(main_window(label("Material"))))
+
+        async def com(fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+        async def call():
+            async with Client(server.mcp) as client:
+                return await client.call_tool("sap_look", {})
+
+        with patch.object(server, "_ctrl", return_value=ctrl), \
+                patch.object(server, "_com", side_effect=com):
+            result = asyncio.run(call())
+        assert result.structured_content["texts"] == ["Material"]
+
+    def test_the_error_of_the_screen_read_is_passed_on(self):
+        ctrl = controller(Session(main_window()))
+        ctrl.get_screen_info = lambda include_popup: {"error": "Could not read"}
+        assert ctrl.look() == {"error": "Could not read"}

@@ -48,8 +48,8 @@ Two environment variables, set in the MCP client's server definition
 (`"env": {...}`), help when a SAP GUI build fails on the one-call read:
 
 - `MCP_SAP_GUI_DISABLE_OBJECT_TREE` turns `GetObjectTree` off. Use `all`, or
-  a comma list of the call sites `table`, `popup`, `list`, `elements` and
-  `subscreens`. A disabled site reads element by element, as on a release
+  a comma list of the call sites `table`, `popup`, `list`, `elements`,
+  `subscreens` and `look`. A disabled site reads element by element, as on a release
   before 7.70 PL3; with `subscreens` off, the screen info has neither
   `subscreens` nor `buttons`. An unknown site name stops the server at
   start-up.

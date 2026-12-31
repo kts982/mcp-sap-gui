@@ -1,6 +1,6 @@
 # Tool Catalog
 
-`mcp-sap-gui` currently exposes **61 MCP tools**. This page is the reference for developers and for anyone who wants to know what the assistant can call; how to use the server is in [Getting started](GETTING_STARTED.md).
+`mcp-sap-gui` currently exposes **62 MCP tools**. This page is the reference for developers and for anyone who wants to know what the assistant can call; how to use the server is in [Getting started](GETTING_STARTED.md).
 
 Two practical rules:
 
@@ -61,6 +61,7 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 | `sap_execute_transaction` | Execute a transaction code such as `MM03`, `VA01`, or `/SCWM/MON` subject to the active [transaction policy](SECURITY_GUIDE.md#transaction-policy). A bare `/n` leaves the current transaction; on the start screen of a SAP Business Client session it is not sent, because it would close the tab, and the result says so in `note` |
 | `sap_send_key` | Send SAP keys such as `Enter`, function keys, `Back`, `Save`, `Shift+F11`, `Shift+F12`, or `Ctrl+F` / `Ctrl+G` / `Ctrl+P`; `F11` / `Save` requires explicit confirmation via elicitation-capable clients, unless a [rule per SAP system](SYSTEM_RULES.md#save) says otherwise. A key the screen does not accept is not sent: the response lists `available_keys`. The key goes to the window on top, a popup when one is open; on a popup that looks like a save prompt or whose question cannot be read, a key that would answer it is refused (`error_code: popup_needs_an_answer`), while `F12`, `F1`, `F4` and a key whose own button on the popup is Cancel or Back are sent |
 | `sap_get_screen_info` | Read current screen info including transaction, program, screen number, title, status, and active window. `message_has_long_text` / `message_as_popup` appear when set, and so do `subscreens` (the sub-screens on the window as `program:dynnr`, outer first: an RF step, a tab page or a detail area, which `program` / `screen_number` do not show) `cursor` (the ID of the field the cursor is in; a redisplay without a message, e.g. for an empty required field, moves it) and `buttons` (the pushbuttons with a text in the main window's user area as `{ID: text}`: RF menu pages differ only in these, and an F-key button can change its meaning, "F1 Logoff" or "F1 Save"; left out above 15 buttons). Every action response carries the same screen info |
+| `sap_look` | See the whole screen in one read: fields with their labels and values, checkboxes and radio buttons, tabs, enabled buttons, grids, tables and trees, and the keys the screen accepts. With a popup open it shows the popup only. See [One Read Of The Screen](#one-read-of-the-screen) |
 
 ## Fields And UI Elements
 
@@ -185,9 +186,29 @@ and the pending-values table (requires the optional `apps` extra; see
 
 ### New Or Unfamiliar Screen
 
-1. `sap_get_screen_info`
-2. `sap_get_screen_elements`
-3. Then read or set fields based on discovered IDs
+1. `sap_look`
+2. Then read or set fields with the IDs it gives
+3. `sap_get_screen_elements` for what it leaves out: the menus (`container_id="wnd[0]/mbar"`), or the rest of a very large screen (`left_out`)
+
+### One Read Of The Screen
+
+`sap_look` returns the keys of `sap_get_screen_info` and these sections. An empty section is left out.
+
+| Section | What it holds |
+|---------|---------------|
+| `fields` | Input fields and dropdowns: `label`, `value`, `key` (dropdowns), `required`. The value of a password field is `***` |
+| `display` | Display-only fields that hold a value |
+| `choices` | Checkboxes and radio buttons, with `selected` |
+| `tabs` | The tabs of a tab strip; the open one has `selected` |
+| `buttons` | Enabled buttons with their text or tooltip. The standard toolbar of the main window is left out except for its page buttons: `keys` says the same |
+| `texts` | Labels that name none of the elements above, and frame titles |
+| `controls` | Grids, table controls, trees, classic lists, editors: `id`, `kind` and, for a grid or table, `rows` and `columns` or `first_visible_row`. Read their content with the table, tree, list and shell tools |
+| `popup` | With a popup open: its texts, classification and warnings, as in `sap_get_popup_window` |
+| `keys` | The keys `sap_send_key` can send that the screen accepts |
+
+`fields`, `display`, `choices`, `tabs` and `buttons` are grouped by container, so that a long container ID is said once. The ID of an element is the group, `/` and the name: `"wnd[0]/usr": {"ctxtMATNR": ...}` is `wnd[0]/usr/ctxtMATNR`.
+
+A label is found by its position, left of the field on the same line. A SAP GUI before 7.70 PL3 gives no positions: there a label is found by its name only, and some fields have none. Up to 100 fields, 80 buttons and 60 choices are shown; `left_out` counts the rest. `window_on_top` appears when the window on top is not the active one; the sections then show the one on top.
 
 ### Popup Handling
 
