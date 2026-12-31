@@ -480,6 +480,20 @@ class TestScreenId:
         assert now["message"] == "Saved" and now["new_sessions"]
         assert now["screen_id"] == first
 
+    def test_the_comparison_keeps_the_notice_of_a_new_session(self):
+        # It is given once: a comparison nobody reads must not use it up.
+        _, _, ctrl = self._screen()
+        first = ctrl.look()["screen_id"]
+        entry = {"session_id": "/app/con[0]/ses[1]"}
+        ctrl._check_sessions = lambda: None
+        del ctrl._take_new_sessions  # the fake reports none
+        ctrl._known_sessions = {entry["session_id"]}
+        ctrl._pending_new_sessions = [entry]
+        for _ in range(2):
+            assert ctrl.same_screen(first)[0]
+        assert ctrl.look()["new_sessions"] == [entry]
+        assert "new_sessions" not in ctrl.look()
+
     def test_a_moved_element_does_not_count(self):
         parts, _, ctrl = self._screen()
         first = ctrl.look()["screen_id"]

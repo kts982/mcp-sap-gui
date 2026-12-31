@@ -182,7 +182,12 @@ class LookMixin:
         """Whether the screen is still the one *screen_id* names, and the
         look at it now (which then replaces the one the caller has)."""
         now = self.look()
-        return bool(screen_id) and now.get("screen_id") == screen_id, now
+        same = bool(screen_id) and now.get("screen_id") == screen_id
+        if same and now.get("new_sessions"):
+            # A session is reported once, and nobody reads this look.
+            self._pending_new_sessions = [
+                *now["new_sessions"], *(getattr(self, "_pending_new_sessions", None) or [])]
+        return same, now
 
     def _look_id(self, result: Dict[str, Any], read: _Screen) -> str:
         """A hash of the session, the look, every element's text and what a
