@@ -36,9 +36,10 @@ import json
 import logging
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 import mcp.types
 from fastmcp.exceptions import McpError, NotFoundError, ToolError
@@ -497,7 +498,13 @@ def fast_yes_note(elapsed_ms: float, remedy: str = "") -> str:
 def script_note(tool: str, outer: str) -> str:
     """The sentence for a tool that a code-mode script called on MCP
     2026-07-28. The client is not at fault and can show questions: the remedy
-    is the direct call, so no client remedy and no docs section follow."""
+    is the direct call, so no client remedy and no docs section follow. A
+    step of a list is in the same place (``only_step``)."""
+    if outer == ACT_TOOL:
+        return (
+            f" {tool} asks the user first, which one step of several cannot do "
+            f"on MCP 2026-07-28: send it as the only step of {ACT_TOOL}."
+        )
     return (
         f" {tool} was called from a script ({outer}). On MCP 2026-07-28 a "
         f"script cannot ask the user: call {tool} directly."
@@ -575,6 +582,10 @@ CANNOT_ASK = "cannot_ask"
 NO_QUESTION_CLIENT = "client"
 NO_QUESTION_SCRIPT = "script"
 NO_QUESTION_PROTOCOL = "protocol"
+
+
+class NothingSentError(ValueError):
+    """A refusal before anything was sent to SAP."""
 
 
 class _NoQuestionError(Exception):
@@ -684,6 +695,26 @@ def _outer_tool(ctx: Any) -> str | None:
 #: Names the question about a save within a call, for ask_user's *gate*.
 SAVE_GATE = "save"
 
+#: The tool of the step that is the whole list of a ``sap_act``. It may ask
+#: about a save on MCP 2026-07-28: ``sap_act`` returns its question, and
+#: nothing ran before it that would run twice when the call comes back.
+#: SAVE_GATE only: the confirmation points of a step were asked about with
+#: the list, under the same gate name, so a second question there would be
+#: answered by the first one's yes, whatever it is about.
+_ONLY_STEP: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "mcp_sap_gui_only_step", default=None,
+)
+
+
+@contextmanager
+def only_step(tool: str | None) -> Iterator[None]:
+    """Around the call of a step: *tool* when it is the only one, else None."""
+    token = _ONLY_STEP.set(tool)
+    try:
+        yield
+    finally:
+        _ONLY_STEP.reset(token)
+
 
 async def answers(ctx: Any, gate: str) -> bool:
     """Whether this call brings the answer to *gate*, a question an earlier
@@ -748,7 +779,8 @@ async def _modern_answer(
         raise _NoQuestionError(NO_QUESTION_CLIENT,
                           "the client did not declare elicitation support")
     outer = _outer_tool(ctx)
-    if outer is not None and outer != tool:
+    if outer is not None and outer != tool and not (
+            outer == ACT_TOOL and _ONLY_STEP.get() == tool and gate == SAVE_GATE):
         raise _NoQuestionError(NO_QUESTION_SCRIPT, f"called from a script ({outer})",
                           script_note(tool, outer))
     if not can_ask:

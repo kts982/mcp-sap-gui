@@ -37,7 +37,7 @@ from fastmcp.apps import UI_EXTENSION_ID
 from fastmcp.exceptions import ToolError
 from fastmcp.server.lifespan import lifespan
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
-from fastmcp.tools import ToolResult
+from fastmcp.tools import InputRequiredToolResult, ToolResult
 from mcp.types import CallToolRequestParams, ImageContent, TextContent
 from mcp_types import InputRequiredResult
 from pydantic import BaseModel, ConfigDict
@@ -64,6 +64,7 @@ from .confirmation import (
     SETTABLE_POINTS,
     Ask,
     ConfirmationMiddleware,
+    NothingSentError,
     _local_name,
     answers,
     ask_user,
@@ -75,6 +76,7 @@ from .confirmation import (
     is_save_button,
     log_attach_event,
     log_confirmation_event,
+    only_step,
     points_with_provenance,
 )
 from .controller import (
@@ -1133,6 +1135,36 @@ async def _window_at_gate(tool_name: str, args, ctx: Context | None):
         return _NOT_CHECKED
 
 
+#: The tools whose call can be a save the server recognises.
+_MAY_SAVE = ("sap_send_key", "sap_press_button", "sap_handle_popup")
+
+
+def _saves_on(c, tool_name: str, arguments: Mapping) -> tuple | None:
+    """On the COM thread: (the system, whether a popup answer) when the call
+    is a save the server recognises, else None. Reads what the bodies of
+    these tools read: the save target for F11 and the Save button, the popup
+    plan for a popup answer that may save."""
+    if tool_name == "sap_send_key":
+        key = arguments.get("key")
+        if not isinstance(key, str) or key not in _SAVE_KEYS:
+            return None
+    elif tool_name == "sap_press_button":
+        button_id = arguments.get("button_id")
+        if not isinstance(button_id, str):
+            return None
+        if not is_save_button(button_id):
+            if c.plan_popup_button(button_id) is None:
+                return None
+            return c.session_system(), True
+    elif tool_name == "sap_handle_popup":
+        plan = c.plan_popup_action(arguments.get("action", "read"),
+                                   arguments.get("button_text", ""))
+        return (c.session_system(), True) if plan.get("save_risk") else None
+    else:
+        return None
+    return _system_of_target(c.save_target()), False
+
+
 async def _gate_tool(tool_name: str, arguments: dict, ctx: Context):
     """The tool *tool_name*, when the gate may work out the body's refusal
     of *arguments*; else None. Arguments the tool would reject get its
@@ -1167,40 +1199,12 @@ async def _save_rule_at_gate(tool_name: str, args,
         return
     c = managed.controller
     arguments = dict(args) if isinstance(args, Mapping) else {}
-
-    def save_target():
-        return _system_of_target(c.save_target()), False
-
-    if tool_name == "sap_send_key":
-        key = arguments.get("key")
-        if not isinstance(key, str) or key not in _SAVE_KEYS:
-            return
-        read = save_target
-    elif tool_name == "sap_press_button":
-        button_id = arguments.get("button_id")
-        if not isinstance(button_id, str):
-            return
-        if is_save_button(button_id):
-            read = save_target
-        else:
-            def read():
-                if c.plan_popup_button(button_id) is None:
-                    return None
-                return c.session_system(), True
-    elif tool_name == "sap_handle_popup":
-        action = arguments.get("action", "read")
-        button_text = arguments.get("button_text", "")
-
-        def read():
-            if not c.plan_popup_action(action, button_text).get("save_risk"):
-                return None
-            return c.session_system(), True
-    else:
+    if tool_name not in _MAY_SAVE:
         return
     try:
         if await _gate_tool(tool_name, arguments, ctx) is None:
             return
-        found = await _com(read)
+        found = await _com(lambda: _saves_on(c, tool_name, arguments))
     except Exception:  # noqa: BLE001 - asked, and the body checks again
         logger.debug("Save rule not checked at the gate", exc_info=True)
         return
@@ -1260,7 +1264,11 @@ async def _refusal_of_steps(args, ctx: Context) -> dict | None:
     same, now = await _com(lambda: c.same_screen(str(get("screen_id") or "")))
     if now.get("error"):
         return refused(f"The screen could not be read: {now['error']}")
-    if not same:
+    if not same and not await answers(ctx, SAVE_GATE):
+        # The answer to a save question does not come back to this check:
+        # the screen was compared before it was asked, and the save itself
+        # is sent only to the screen or popup the question named. A person
+        # who clicks into a field to look before saying yes is no change.
         return refused(
             "The screen is not the one of this screen_id any more: another "
             "screen, other contents, or a popup. 'look' is the screen now: "
@@ -1282,19 +1290,34 @@ async def _refusal_of_steps(args, ctx: Context) -> dict | None:
             await _save_rule_at_gate(call.tool, call.arguments, ctx)
         except ToolError as exc:
             return refused(_step_error(call, exc), call.number)
-        if _saves(call):
-            return refused(
-                f"Step {call.number} ({call}): a save is a call of its own. End "
-                f"the list before it and call {call.tool} for the save",
-                call.number, error_code="save_stands_alone")
+        if call.tool == "sap_handle_popup":
+            try:
+                plan = await _com(lambda call=call: c.plan_popup_action(**call.arguments))
+            except Exception:  # noqa: BLE001 - checked again when it runs
+                logger.debug("Popup answer not checked before the list", exc_info=True)
+                break
+            found = plan["popup"]
+            if not found.get("popup_exists"):
+                return refused(f"Step {call.number} ({call}): no popup is open",
+                               call.number, error_code="no_popup")
+            if plan["done"]:  # nothing to press: no such button, F12 not active
+                return refused(f"Step {call.number} ({call}): {found.get('error')}",
+                               call.number, error_code=found.get("error_code"))
     return None
 
 
-def _saves(call: Call) -> bool:
-    """Whether the step is F11 or the Save button, which ask the user."""
-    if call.tool == "sap_send_key":
-        return call.arguments["key"] in _SAVE_KEYS
-    return call.tool == "sap_press_button" and is_save_button(call.arguments["button_id"])
+async def _asks_the_user(call: Call, c) -> bool:
+    """Whether the step's own tool asks the user before it sends it: a save
+    the server recognises, where no rule of the user says it need not. When
+    that cannot be worked out, yes."""
+    if call.tool not in _MAY_SAVE:
+        return False
+    try:
+        found = await _com(lambda: _saves_on(c, call.tool, call.arguments))
+        return found is not None and not _needs_no_question(_save_rule(found[0]))
+    except Exception:  # noqa: BLE001 - the step's own tool says what is wrong
+        logger.debug("Not known whether the step asks", exc_info=True)
+        return True
 
 
 def _step_error(call: Call, exc: ToolError) -> str:
@@ -1715,7 +1738,7 @@ def _attach_refusal_of(c) -> Optional[str]:
     return _attach_refusal(c.session_system())
 
 
-def _save_denied(rule: _SaveRule, tool: str, *, popup: bool = False) -> ValueError:
+def _save_denied(rule: _SaveRule, tool: str, *, popup: bool = False) -> NothingSentError:
     """The refusal of a save on a system whose rule says deny.
 
     It is a refusal by rule, not a person's no, so it is an error like a
@@ -1741,7 +1764,7 @@ def _save_denied(rule: _SaveRule, tool: str, *, popup: bool = False) -> ValueErr
                + _NOT_FROM_INSIDE
                + " The entries are on the screen: leave every save on "
                f"{rule.system} to the user, who can press Save in SAP GUI.")
-    return ValueError(f"{start} ({_set_by(rule)}){end}")
+    return NothingSentError(f"{start} ({_set_by(rule)}){end}")
 
 
 def _person_only(rule: _SaveRule) -> str:
@@ -2356,7 +2379,7 @@ async def _confirm_save(ctx: Context, what: str, target: object = None, *,
         return declined
     action, note = declined
     if action == CANNOT_ASK:
-        raise ValueError(
+        raise NothingSentError(
             "Save not sent: the user could not be asked. Nothing was sent to "
             f"SAP.{note}"
         )
@@ -2546,7 +2569,7 @@ async def _confirm_popup_save(ctx: Context, plan: dict,
         return declined
     action, note = declined
     if action == CANNOT_ASK:
-        raise ValueError(
+        raise NothingSentError(
             "Popup button not pressed: the user could not be asked. Nothing "
             f"was pressed.{note}"
         )
@@ -3108,7 +3131,8 @@ _KEPT_OF_A_STEP = ("note", "new_session_bound", "confirmed_by_user",
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
-async def sap_act(screen_id: str, steps: list[dict], ctx: Context) -> dict:
+async def sap_act(screen_id: str, steps: list[dict],
+                  ctx: Context) -> dict | InputRequiredResult:
     """Do several steps on the current SAP screen in one call: fill fields,
     then one action. Returns the next screen, as sap_look shows it.
 
@@ -3123,14 +3147,17 @@ async def sap_act(screen_id: str, steps: list[dict], ctx: Context) -> dict:
       {"key": "F8"}
       {"menu": "wnd[0]/mbar/menu[0]/menu[1]"}
       {"start": "MM03"}
+      {"answer": "cancel"}
     set writes text fields, dropdowns (key or text), table cells and text
     editors; a checkbox takes true or false, a radio button true. press is
-    for buttons and tabs, key as in sap_send_key, start for a transaction.
-    press, key, menu and start go to SAP: only one, as the last step.
+    for buttons and tabs, key as in sap_send_key, start for a transaction,
+    answer for a popup: "confirm", "cancel" (never No) or a button's text.
+    press, key, menu, start and answer go to SAP: only one, as the last step.
 
     The list is checked as a whole first. Every step obeys the rules and
-    confirmation points of its own tool. A save (F11, the Save button) is a
-    call of its own: sap_send_key.
+    confirmation points of its own tool. A save (F11, the Save button, a
+    popup answer that may save) asks the user first: send it as the only
+    step. After others the list stops before it (asks_the_user).
 
     outcome: done; sap_error (all steps ran, SAP answered with an error
     message); stopped (a step was refused, or the screen changed under the
@@ -3147,11 +3174,24 @@ async def sap_act(screen_id: str, steps: list[dict], ctx: Context) -> dict:
             return refused
         c = _ctrl(ctx)
         calls = calls_of(steps)
+        alone = len(calls) == 1
+        asks_apart = not alone and await _asks_the_user(calls[-1], c)
+        question: list[InputRequiredResult] = []
 
         async def run(call: Call) -> Mapping:
             # Through the server, middleware included: the step gets every
             # check of its tool and its own line in the audit log.
-            result = await ctx.fastmcp.call_tool(call.tool, dict(call.arguments))
+            try:
+                with only_step(call.tool if alone else None):
+                    result = await ctx.fastmcp.call_tool(call.tool, dict(call.arguments))
+            except ToolError as exc:
+                text = str(exc).removeprefix(f"Error calling tool '{call.tool}': ")
+                if isinstance(exc.__cause__, NothingSentError):
+                    return {"error": text, "status": "rejected"}
+                raise ToolError(text) from exc
+            if isinstance(result, InputRequiredToolResult):
+                question.append(result.input_required)
+                return {"error": "The user is asked first", "status": "cancelled"}
             found = result.structured_content
             if isinstance(found, Mapping):
                 return found
@@ -3160,7 +3200,10 @@ async def sap_act(screen_id: str, steps: list[dict], ctx: Context) -> dict:
         async def frame(elements: bool) -> Mapping:
             return await _com(lambda: c.step_frame(elements))
 
-        result, last, before = await run_steps(calls, run=run, frame=frame)
+        result, last, before = await run_steps(calls, run=run, frame=frame,
+                                               asks_apart=asks_apart)
+        if question:  # MCP 2026-07-28: the client asks and calls again
+            return question[0]
         try:
             look = await _com(c.look)
         except Exception as exc:  # noqa: BLE001 - what was done is still told

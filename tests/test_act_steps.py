@@ -71,13 +71,16 @@ PAIRS = {
     "choose a menu entry": ({"menu": "wnd[0]/mbar/menu[0]/menu[1]"},
                             "sap_select_menu", {"menu_id": "wnd[0]/mbar/menu[0]/menu[1]"}),
     "start": ({"start": "MM03"}, "sap_execute_transaction", {"tcode": "MM03"}),
+    "confirm a popup": ({"answer": "confirm"}, "sap_handle_popup", {"action": "confirm"}),
+    "cancel a popup": ({"answer": "cancel"}, "sap_handle_popup", {"action": "cancel"}),
+    "press a popup button": ({"answer": "Yes"}, "sap_handle_popup",
+                             {"action": "press", "button_text": "Yes"}),
 }
 
 # Write tools no step stands for yet, and why.
 NOT_A_STEP = {
     "sap_set_batch_fields": "several set steps",
     "sap_select_combobox_entry": "set: sap_set_field takes a dropdown, too",
-    "sap_handle_popup": "answer: later",
     **dict.fromkeys((
         "sap_alv_cell_action", "sap_double_click_cell", "sap_modify_cell",
         "sap_press_alv_toolbar_button", "sap_press_column_header",
@@ -109,7 +112,9 @@ class TestReadingTheList:
         # What acts on SAP is a call of the step's own tool.
         used = controller_methods_used(server.sap_act)
         assert {"look", "step_frame", "same_screen"} <= used
-        assert {NOT_MARKED.get(name) for name in used} == {"reads"}
+        # plan_popup_action (NOT_MARKED: "popup on top") presses nothing.
+        assert {name: NOT_MARKED.get(name) for name in used - {"plan_popup_action"}} \
+            == dict.fromkeys(used - {"plan_popup_action"}, "reads")
 
     @pytest.mark.parametrize("steps, number, words", [
         (None, 0, "at least one"), ([], 0, "at least one"), ({"key": "F8"}, 0, "a list"),
@@ -254,8 +259,10 @@ SITUATIONS = {
         rules='{"systems": {"DEV/100": {"transactions": {"allow": ["SU3"]}}}}')),
     "a blocked code": dict(only="start", settings=dict(blocked_transactions=["MM03"])),
 }
-#: A save asks in its tool's body and is a call of its own.
+#: A save asks in its tool's body, too.
 SAVES = {"press Save", "send F11"}
+#: A list with an answer and no popup is refused; the tool says so in its result.
+ANSWERS = {name for name, (step, _, _) in PAIRS.items() if "answer" in step}
 
 
 class TestTheSameAnswerAsTheTool:
@@ -275,12 +282,14 @@ class TestTheSameAnswerAsTheTool:
         reason = why(tool, single, text)
         ours = sap()
         listed, listed_text, listed_asked = await act(step, controller=ours, **gate)
-        if asked and name in SAVES:
-            assert listed_asked == [] and ours.sent() == []
-            assert json.loads(listed_text)["error_code"] == "save_stands_alone"
+        if asked and name in ANSWERS and ours.popup is None:
+            assert listed_asked == []
+            assert json.loads(listed_text)["error_code"] == "no_popup"
             return
         if asked:  # it passed the gate
-            assert len(listed_asked) >= 1
+            assert len(listed_asked) == len(asked)
+            # The point's question names the step, the save's is the same.
+            assert listed_asked[1:] == asked[1:]
             return
         assert reason, (name, situation)
         assert listed_asked == []
@@ -295,7 +304,7 @@ class TestTheSameAnswerAsTheTool:
         assert json.loads(body_text) == found
 
     @pytest.mark.parametrize("point", sorted(set(SETTABLE_POINTS) - {SAVE_POINT}))
-    @pytest.mark.parametrize("name", [n for n in PAIRS if n not in SAVES])
+    @pytest.mark.parametrize("name", [n for n in PAIRS if n not in SAVES | ANSWERS])
     async def test_asked_about_at_the_same_points(self, name, point):
         step, tool, arguments = PAIRS[name]
         _, _, single = await call(tool, arguments, confirmation_floor=[point])

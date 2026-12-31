@@ -15,6 +15,7 @@ A step is an object with one verb::
     {"key": "F8"}
     {"menu": "wnd[0]/mbar/menu[0]/menu[1]"}
     {"start": "MM03"}
+    {"answer": "cancel"}
 
 It names its element by the full ID, because every check reads the ID.
 
@@ -111,6 +112,13 @@ def _press(target: str) -> tuple[str, dict[str, Any]]:
     return "sap_press_button", {"button_id": target}
 
 
+def _answer(target: str) -> tuple[str, dict[str, Any]]:
+    """``confirm`` and ``cancel`` as in sap_handle_popup, else a button's text."""
+    if target in ("confirm", "cancel"):
+        return "sap_handle_popup", {"action": target}
+    return "sap_handle_popup", {"action": "press", "button_text": target}
+
+
 #: Each verb with the call it stands for, and the keys a step has beside it.
 _VERBS: dict[str, tuple[Callable[..., tuple[str, dict[str, Any]]], tuple[str, ...]]] = {
     "set": (_set, ("value",)),
@@ -119,8 +127,9 @@ _VERBS: dict[str, tuple[Callable[..., tuple[str, dict[str, Any]]], tuple[str, ..
     "key": (lambda target: ("sap_send_key", {"key": target}), ()),
     "menu": (lambda target: ("sap_select_menu", {"menu_id": target}), ()),
     "start": (lambda target: ("sap_execute_transaction", {"tcode": target}), ()),
+    "answer": (_answer, ()),
 }
-_REACH_SAP = frozenset({"press", "key", "menu", "start"})
+_REACH_SAP = frozenset({"press", "key", "menu", "start", "answer"})
 
 
 def _call_of(number: int, step: Any) -> Call:
@@ -173,7 +182,8 @@ def calls_of(steps: Any) -> list[Call]:
 
 #: What a tool's error says when nothing was sent: it was refused before.
 _NOT_SENT_CODES = frozenset({
-    "element_not_found", "window_covered", "popup_needs_an_answer", "focus_not_set"})
+    "element_not_found", "window_covered", "popup_needs_an_answer", "focus_not_set",
+    "no_such_button", "popup_changed", "no_popup"})
 _NOT_SENT_STATUS = frozenset({"rejected", "cancelled"})
 
 
@@ -202,6 +212,7 @@ async def run_steps(
     calls: list[Call], *,
     run: Callable[[Call], Awaitable[Mapping[str, Any]]],
     frame: Callable[[bool], Awaitable[Mapping[str, Any]]],
+    asks_apart: bool = False,
     clock: Callable[[], float] = time.monotonic,
 ) -> tuple[dict[str, Any], Mapping[str, Any], Mapping[str, Any]]:
     """Do *calls* in order; (what came of it, the result of the last one done,
@@ -211,6 +222,10 @@ async def run_steps(
     stay the same from step to step: the window on top, the screen, SAP's
     error message and, when asked for, which elements there are and which
     of them take input.
+
+    With *asks_apart* the user is asked before the last step, so the list
+    stops before it: on MCP 2026-07-28 the whole call runs again when the
+    answer arrives, and the steps before the question would run twice.
 
     ``outcome`` is ``done``; ``stopped`` when a step was refused or the
     screen is not the one the steps were made for any more; or ``unknown``
@@ -242,6 +257,12 @@ async def run_steps(
                 return ended("stopped", call, (
                     f"Stopped before step {call.number}: the steps took more than "
                     f"{MAX_SECONDS:.0f} seconds. The ones before it are done."))
+            if asks_apart and call is calls[-1]:
+                return ended("stopped", call, (
+                    f"Stopped before step {call.number} ({call}): the user is asked "
+                    "before it, so it is a call of its own. The steps before it are "
+                    "done. Send it as the only step, with the screen_id in 'look'."),
+                    error_code="asks_the_user")
         try:
             result = await run(call)
             error = result.get("error")

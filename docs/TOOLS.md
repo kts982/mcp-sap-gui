@@ -128,7 +128,7 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 | Tool | Description |
 |------|-------------|
 | `sap_get_popup_window` | Read popup title, text, buttons, and classification so the agent can tell confirmation from information, warning, error or input-required dialogs. A popup whose body is a classic list (an F4 hit list, a note, a message's long text) is classified `list`: its lines are not in `texts`, read them with `sap_read_list`. The F4 calendar is `date_picker`, the F4 time picker `time_picker` (with its dropdown IDs and the time shown); none is ever auto-handled. SAP's message popup is only auto-confirmed when its icon shows an information message, so a warning in any logon language is not. Radio buttons and checkboxes in `interactive_elements` carry `selected`. Changeable inputs that already hold a value, and changeable radio buttons and checkboxes that are selected, are listed as `prefilled_inputs` with a notice: confirming accepts them as they are. SAP's confirmation popup draws its question in an HTML viewer: with the Internet Explorer browser control its text is in `texts`; with Edge (the default) the popup says `question_readable: false`, and `sap_screenshot` shows the question |
-| `sap_handle_popup` | Read and act on popups in one call, including `confirm`, `cancel`, `press`, and safe `auto` handling with post-action verification. `cancel` presses a Cancel button or F12, never No (on a save prompt No drops the changes). When the Enter or F12 fallback leaves the popup as it was, the result is `action: "no_effect"`. After an action the result keeps the popup's title, texts and entered values and drops its now-dead element IDs |
+| `sap_handle_popup` | Read and act on popups in one call, including `confirm`, `cancel`, `press`, and safe `auto` handling with post-action verification. `cancel` presses a Cancel button or F12, never No (on a save prompt No drops the changes). `press` takes the button whose text is exactly `button_text`, else the only one that contains it; where several do, nothing is pressed (`error_code: no_such_button`). When the Enter or F12 fallback leaves the popup as it was, the result is `action: "no_effect"`. After an action the result keeps the popup's title, texts and entered values and drops its now-dead element IDs |
 | `sap_get_toolbar_buttons` | List standard SAP toolbar buttons |
 | `sap_read_shell_content` | Read content from shell-based controls such as HTML viewers (page text only with the Internet Explorer browser control; the Edge control, e.g. the F1 Performance Assistant, is reported as not readable) |
 | `sap_read_list` | Read a classic ABAP list (`WRITE` output, F4 hit lists) as lines of text, with list colours and paging. One page is ~500 label elements to discovery; this returns the lines |
@@ -231,12 +231,14 @@ What the `screen_id` does not notice: a row selected in a table control and scro
 | `focus` | `sap_set_focus` |
 | `press` | `sap_press_button`, `sap_select_tab` |
 | `key`, `menu`, `start` | `sap_send_key`, `sap_select_menu`, `sap_execute_transaction` |
+| `answer` | `sap_handle_popup`: `"confirm"`, `"cancel"` (never No), or the text of a button |
 
-- `press`, `key`, `menu` and `start` go to SAP, so a list has one of them at most, as its last step. The answer has the next screen (`look`, with its own `screen_id`).
+- `press`, `key`, `menu`, `start` and `answer` go to SAP, so a list has one of them at most, as its last step. The answer has the next screen (`look`, with its own `screen_id`).
 - When the screen is not the one of the `screen_id` any more, nothing is done and the answer has the screen as it is now.
-- The whole list is checked before its first step: a list with a transaction the policy blocks, or with a target below a popup, does nothing at all.
+- The whole list is checked before its first step: a list with a transaction the policy blocks, a target below a popup, or an answer the popup does not have, does nothing at all.
 - The rules are those of the single tools: read-only mode, transaction policy, rules per SAP system, confirmation points. A confirmation point asks once and shows every step. The audit log has a line for each step under its tool's name, and one for the list.
-- A save (`F11`, the Save button) is a call of its own: `sap_send_key`. Popup answers, grids, tables and trees have no step yet: use their tools.
+- A save (`F11`, the Save button, a popup answer that may save) asks the user as its own tool does, so it is sent as the only step. After other steps the list stops before it, with `error_code: asks_the_user`: the fields are filled, and the save is the next call. Where a [rule per SAP system](SYSTEM_RULES.md#save) sends saves without a question, it can end a list.
+- Grids, tables and trees have no step yet: use their tools.
 
 `outcome` says what came of it, and `steps` has `ok`, `failed` or `not_run` for each step:
 
@@ -244,7 +246,7 @@ What the `screen_id` does not notice: a row selected in a table control and scro
 |-----------|---------|
 | `done` | Every step ran |
 | `sap_error` | Every step ran, and SAP answered with an error message. It is in `look` |
-| `stopped` | A step was refused, or the screen changed under the list. A checkbox, a radio button or a dropdown can run an action of the program at once: the steps after it are then not done |
+| `stopped` | A step was refused, the user said no to it or has to be asked before it, or the screen changed under the list. A checkbox, a radio button or a dropdown can run an action of the program at once: the steps after it are then not done |
 | `refused` | Nothing was done |
 | `unknown` | The step that goes to SAP failed, but may have reached it. Read `look` before repeating it |
 
