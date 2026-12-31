@@ -50,6 +50,23 @@ def _is_secret_key(key: Any) -> bool:
 # Arguments that carry what is written into the target another argument names
 # (sap_set_field's value, sap_set_textedit's text, sap_modify_cell's value).
 _WRITTEN_VALUE_KEYS = frozenset({"value", "text"})
+# The other arguments of the tools that hold a text or a number, beside the
+# element IDs ("..._id"); tests/test_audit_masking.py compares. What stands
+# next to a secret-looking target under a name no tool has may be what was to
+# be written there (seen: "val"). The call fails, but its line is written.
+_KNOWN_KEYS = frozenset("""
+    action button_text caption client column columns connection_index item_name
+    key key_or_value language max_depth max_lines max_nodes max_results max_rows
+    node_key note path position row save_path scroll_to search_text select_by
+    session_index start_row system system_description target task tcode
+    transaction type_filter user workflow
+""".split())
+
+
+def _is_misplaced(key: Any, value: Any) -> bool:
+    return (isinstance(value, (str, int, float)) and not isinstance(value, bool)
+            and key not in _KNOWN_KEYS and not str(key).endswith("_id")
+            and "wnd[" not in str(value))
 
 
 def _mask_secrets(args: dict[str, Any]) -> dict[str, Any]:
@@ -60,8 +77,9 @@ def _mask_secrets(args: dict[str, Any]) -> dict[str, Any]:
     - When another argument names a secret-looking target (sap_set_field's
       ``field_id`` "wnd[0]/usr/pwdRSYST-BCODE", sap_modify_cell's ``column``
       "PASSWORD"), the value written into it (``value`` / ``text``) is
-      masked. The target itself stays visible: the audit shows which field
-      was written, not what.
+      masked, and so is what stands there under a name that no tool has. The
+      target itself stays visible: the audit shows which field was written,
+      not what.
     - The same holds at every level below: in a field map
       (``sap_set_batch_fields``, ``sap_preview.pending_fields``) and in a
       list of objects that each name a target and a value.
@@ -81,7 +99,8 @@ def _mask_object(args: Mapping[Any, Any], secret_target: bool = False) -> dict[A
     )
     return {
         key: "***" if (_is_secret_key(key)
-                       or secret_target and key in _WRITTEN_VALUE_KEYS)
+                       or secret_target and (key in _WRITTEN_VALUE_KEYS
+                                             or _is_misplaced(key, value)))
         else _mask_below(value, secret_target, written=key in _WRITTEN_VALUE_KEYS)
         for key, value in args.items()
     }

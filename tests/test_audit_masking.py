@@ -11,7 +11,7 @@ import pytest
 from fastmcp import Client
 
 from mcp_sap_gui import server
-from mcp_sap_gui.audit import _mask_secrets
+from mcp_sap_gui.audit import _KNOWN_KEYS, _WRITTEN_VALUE_KEYS, _mask_secrets
 
 PWD = "wnd[0]/usr/pwdRSYST-BCODE"
 FIELD = "wnd[0]/usr/ctxtMATNR"
@@ -30,6 +30,15 @@ FIELD = "wnd[0]/usr/ctxtMATNR"
     # The target is named above the value.
     ({"field_id": PWD, "more": [{"value": "s3cret"}]},
      {"field_id": PWD, "more": [{"value": "***"}]}),
+    # The value under a name the tool does not have, a number too; what says
+    # where stays.
+    ({"field_id": PWD, "val": "Password1"}, {"field_id": PWD, "val": "***"}),
+    ({"field_id": PWD, "new": 12345}, {"field_id": PWD, "new": "***"}),
+    ({"grid_id": "wnd[0]/usr/shell", "row": 3, "column": "PASSWORD", "vlaue": "s3cret"},
+     {"grid_id": "wnd[0]/usr/shell", "row": 3, "column": "PASSWORD", "vlaue": "***"}),
+    ({"field_id": FIELD, "val": "M-01"}, {"field_id": FIELD, "val": "M-01"}),
+    ({"search_text": "Password rules", "tree_id": "wnd[0]/shellcont/shell", "max_results": 5},
+     {"search_text": "Password rules", "tree_id": "wnd[0]/shellcont/shell", "max_results": 5}),
     # Lists of plain values stay.
     ({"table_id": "wnd[0]/usr/tblT", "rows": [1, 2]},
      {"table_id": "wnd[0]/usr/tblT", "rows": [1, 2]}),
@@ -38,6 +47,15 @@ def test_masked_at_every_level(args, masked):
     before = json.dumps(args)
     assert _mask_secrets(args) == masked
     assert json.dumps(args) == before  # a copy: the call keeps its values
+
+
+async def test_every_argument_of_a_tool_is_known():
+    """Else its value would be masked beside a target that looks secret."""
+    for tool in await server.mcp.list_tools():
+        for name, schema in (tool.parameters.get("properties") or {}).items():
+            kinds = {s.get("type") for s in schema.get("anyOf", [schema])}
+            if kinds & {"string", "integer", "number"} and not name.endswith("_id"):
+                assert name in _KNOWN_KEYS | _WRITTEN_VALUE_KEYS, f"{tool.name}: {name}"
 
 
 @pytest.mark.parametrize("text, masked", [
