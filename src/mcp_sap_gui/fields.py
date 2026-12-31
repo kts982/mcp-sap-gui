@@ -358,6 +358,15 @@ class FieldsMixin:
                 "Could not change checkbox",
             )
 
+    def _require_kind(self, element_id: str, prefix: str, kind: str) -> None:
+        """SAP GUI starts the last part of an ID with the element's type. A
+        menu entry has a Select() too, and it runs the entry: it goes through
+        select_menu, where it is checked and logged as what it is."""
+        name = self._normalize_element_id(element_id).rsplit("/", 1)[-1]
+        if not name.startswith(prefix):
+            raise ValueError(f"{element_id!r} is no {kind}: its ID does not end in "
+                             f"'{prefix}...'. Nothing was selected.")
+
     @acts_on("radio_id")
     def select_radio_button(self, radio_id: str) -> Dict[str, Any]:
         """
@@ -372,6 +381,7 @@ class FieldsMixin:
         self._require_session()
 
         try:
+            self._require_kind(radio_id, "rad", "radio button")
             element = self._find_element(radio_id)
             if getattr(element, "Changeable", None) is False:
                 return {"radio_id": radio_id, "status": "rejected", **_CHOICE_CLOSED}
@@ -443,6 +453,7 @@ class FieldsMixin:
         self._require_session()
 
         try:
+            self._require_kind(tab_id, "tabp", "tab")
             tab = self._find_element(tab_id)
             tab.Select()
 

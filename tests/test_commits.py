@@ -41,6 +41,8 @@ Activate|Activate all|Activate...|Release|Release all
 Sichern|Sichern...|Sichern ...|Sichern als...|Änderungen sichern|Speichern|Zwischenspeichern
 Sichern ohne Prüfen|Flug buchen|Fehler nachbuchen|Buchen|Aktivieren|Alle aktivieren|Freigeben
 Enregistrer|Guardar|Salvar|Salvare|Opslaan|Comptabiliser|Contabilizar|Lançar|Contabilizzare|Boeken
+Sauvegarder|Gravar|Grabar|Uložit|Zapisz|Сохранить|保存|Kaydet|Tallenna|Spara
+Post now|Post and Close|Post in Background|Post/Print|Post-Print|Print/Post|Buchen/Drucken
 """
 PASSED = """
 Save Layout...|Save Layout|Save as Variant...|Save List Variant|Save to PC file...
@@ -55,6 +57,8 @@ Release line area protection|Cancel Release|Display Releases|Layout sichern...
 Als Variante sichern|Anzeigevariante sichern|Datei lokal sichern|Trace sichern|Nicht sichern
 Ohne Sichern beenden|Suchen|Weitersuchen|Suchen und Ersetzen|Absuchen|Deaktivieren|Execute
 Delete|Transport|Confirm|Back|Continue|Display|Check|Goods Issue|
+Post-Registration|Create Post-Enhancement|Start Post-Installation Actions|Pre/Post Processing
+Enregistrement suivant|Ne pas enregistrer|Não gravar|Guardar variante|Salvage|Allgemein|Document
 """
 
 
@@ -113,7 +117,9 @@ def test_the_key_in_a_tooltip_is_no_part_of_the_label():
 ])
 def test_the_command_field_takes_the_start_of_a_transaction_only(value, on_menu, in_transaction):
     assert bool(command_reason(value, "SESSION_MANAGER")) is on_menu
+    # A session that opened with a document can report S000 while it shows it.
     assert bool(command_reason(value, "SU3")) is in_transaction
+    assert bool(command_reason(value, "S000")) is in_transaction
 
 
 def test_the_two_transactions_that_replay():
@@ -127,9 +133,9 @@ def test_the_two_transactions_that_replay():
 # Marked methods without a reader, and why.
 NOT_READ = {
     "select_checkbox": "a mark on the screen",
-    "select_radio_button": "a mark on the screen",
+    "select_radio_button": "a mark on the screen; takes nothing but a radio button",
     "select_combobox_entry": "a value on the screen",
-    "select_tab": "shows another tab",
+    "select_tab": "shows another tab; takes nothing but a tab",
     "set_focus": "moves the cursor",
     "modify_cell": "a value on the screen",
     "set_current_cell": "moves the cursor",
@@ -204,17 +210,18 @@ class Screen(Controller):
         """What reached SAP: calls and texts written."""
         names = ("press", "Select", "sendVKey", "PressToolbarButton", "PressButton", "Click",
                  "SelectToolbarMenuItem", "SelectContextMenuItem", "StartTransaction",
+                 "PressToolbarContextButton",
                  "SelectContextMenuItemByText", "SelectContextMenuItemByPosition")
         calls = [f"{short} {c[0]}" for short, element in self._session.elements.items()
                  for c in element.mock_calls if c[0].split(".")[-1] in names]
         return calls
 
 
-def grid(**more):
+def grid(kind="Button", **more):
     return {GRID: dict(
         Type="GuiShell", ToolbarButtonCount=2, RowCount=3, ColumnCount=1,
         GetToolbarButtonId=lambda i: ["&SORT_ASC", "ZGO"][i],
-        GetToolbarButtonType=lambda i: "Button",
+        GetToolbarButtonType=lambda i: kind,
         GetToolbarButtonEnabled=lambda i: True,
         GetToolbarButtonText=lambda i: ["", "Post"][i],
         GetToolbarButtonTooltip=lambda i: ["Sort", ""][i],
@@ -256,6 +263,18 @@ CASES = [
     ("select_alv_context_menu_item",
      {"grid_id": GRID, "menu_item_id": "1", "select_by": "position"}, grid(),
      "a menu entry named by its position"),
+    # Opening the menu of a button that has none runs the button (SAP GUI 8.10).
+    ("select_alv_context_menu_item",
+     {"grid_id": GRID, "menu_item_id": "ZNO", "toolbar_button_id": "ZGO"}, grid(),
+     "the grid's button 'Post'"),
+    ("select_alv_context_menu_item",
+     {"grid_id": GRID, "menu_item_id": "Sort it", "toolbar_button_id": "&DATA_SAVE"}, grid(),
+     "the grid's button with the function code &DATA_SAVE"),
+    ("select_alv_context_menu_item", {"grid_id": GRID, "menu_item_id": "ZGO"}, grid(),
+     "a menu entry named by its function code, in a menu that cannot be read"),
+    ("select_alv_context_menu_item",
+     {"grid_id": GRID, "menu_item_id": "Z GO", "select_by": "id"}, grid(),
+     "a menu entry named by its function code, in a menu that cannot be read"),
     ("alv_cell_action", {"grid_id": GRID, "action": "press_button", "row": 0, "column": "C"},
      grid(GetCellValue=lambda *a: "Post"), "this button in a list"),
     ("alv_cell_action", {"grid_id": GRID, "action": "click", "row": 0, "column": "C"},
@@ -316,6 +335,12 @@ def test_without_a_deny_nothing_is_read(rule, method, args, labels, _reason):
     ("press_alv_toolbar_button", {"grid_id": GRID, "button_id": "&SORT_ASC"}, grid()),
     ("select_alv_context_menu_item", {"grid_id": GRID, "menu_item_id": "&AVE"},
      grid(CurrentContextMenu=menu(**{"&AVE": "Save Layout..."}))),
+    # The button of a menu does nothing itself: its entries are read.
+    ("select_alv_context_menu_item",
+     {"grid_id": GRID, "menu_item_id": "ZNO", "toolbar_button_id": "ZGO"},
+     grid("Menu", CurrentContextMenu=menu(ZGO="Post", ZNO="Sort"))),
+    ("select_alv_context_menu_item",
+     {"grid_id": GRID, "menu_item_id": "Sort it", "select_by": "text"}, grid()),
     ("alv_cell_action", {"grid_id": GRID, "action": "click", "row": 0, "column": "C"},
      grid(GetCellValue=lambda *a: "4711")),
     ("set_field", {"field_id": OKCD, "value": "/nSE16"}, {}),
@@ -395,6 +420,29 @@ def test_other_answers_are_given(rule, question, action, button, buttons):
     controller, plan = answer(question, action, button, buttons)
     controller.apply_popup_plan(plan)
     assert len(controller.done()) == 1
+
+
+@pytest.mark.parametrize("label", ["Post and Close", "Post now", "Post in Background"])
+def test_a_label_that_holds_the_letters_of_a_no_or_a_cancel(rule, label):
+    for question in ("Document 1", "What next?"):
+        controller, plan = answer(question, "press", label, (label, "Cancel"))
+        with pytest.raises(NothingSentError, match=f"the button '{label}'"):
+            controller.apply_popup_plan(plan)
+        with pytest.raises(NothingSentError, match=f"the button '{label}'"):
+            controller.press_button("wnd[1]/usr/btnSPOP-OPTION1")
+        assert controller.done() == []
+
+
+@pytest.mark.parametrize("method, parameter", [
+    ("select_tab", "tab_id"), ("select_radio_button", "radio_id")])
+@pytest.mark.parametrize("rules", [DENY, '{"default": {"save": "ask-user"}}'])
+def test_a_menu_entry_is_no_tab_and_no_radio_button(rule, rules, method, parameter):
+    """It has a Select() like they do, and that runs the entry."""
+    rule(rules)
+    controller = Screen({MENU: {"Text": "Save"}})
+    result = getattr(controller, method)(**{parameter: MENU})
+    assert "Nothing was selected" in result["error"]
+    assert controller.done() == []
 
 
 def test_a_button_of_a_popup_goes_by_its_own_text_too(rule):

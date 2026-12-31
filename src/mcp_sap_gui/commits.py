@@ -22,15 +22,31 @@ from typing import Any, Callable, Dict, Iterable, Optional
 logger = logging.getLogger(__name__)
 
 _NOT = (r"(?<!without )(?<!not )(?<!n't )(?<!no )(?<!last )(?<!nicht )(?<!ohne )"
-        r"(?<!sans )(?<!sin )(?<!sem )(?<!senza )(?<!zonder )")
-# Not "Post-Method", "Pre/Post/Ovr", "Post. street"; "Post..." is one.
-_END = r"\b(?!-|/|\.(?!\.))"
+        r"(?<!sans )(?<!sin )(?<!sem )(?<!senza )(?<!zonder )(?<!pas )(?<!não )(?<!non )(?<!niet )")
+# Not "Post. street"; "Post..." is one.
+_END = r"\b(?!\.(?!\.))"
 
+#: "Save" in the other logon languages of SAP: the words of SAP's own
+#: translations (the message bundles of OpenUI5), cut to the part that other
+#: forms share. Also what makes a popup save-shaped (``discovery.py``).
+SAVE_ELSEWHERE = (
+    r"sauvegard|enregistr|guarda[rd]|graba[rd]|grava[rd]|salva(?!ge)"  # fr es pt it ro
+    r"|opslaan|opgeslagen|\bdesa(?:r|ts?|da|des)\b"  # nl ca
+    r"|\bgem(?:me[rs]?|t|te)?\b(?!\.)|lagre|\bo?spara(?:s|d|de|t|r)?\b"  # da no sv
+    r"|\btallen|salvest|saglab|įraš|\bment(?:és|eni|ett|i\b|se)"  # fi et lv lt hu
+    r"|zapis|ulož|\bsnimi|\bsnimlj|sačuva|shran"  # pl cs sk hr sr sl
+    r"|сохран|збере[гж]|запаз|сақта"  # ru uk bg kk
+    r"|αποθηκε|αποθήκε|\bsakla|\bkayde[dt]|حفظ|שמור|שמיר"  # el tr ar he
+    r"|保存|儲存|저장|บันทึก|\blưu\b|\bsimpan|सहेज"  # ja zh ko th vi ms hi
+)
 _SAVE = re.compile(
-    _NOT + r"\b(save|\w*sichern|\w*speichern|enregistrer|guardar|salvar|salvare"
-    r"|opslaan)\b(?!-)", re.IGNORECASE)
+    _NOT + r"(?:\b(?:save|\w*sichern|\w*speichern)\b(?!-)"
+    # Also the French word for a record: "Enregistrement suivant".
+    r"|(?!enregistrement)(?:" + SAVE_ELSEWHERE + "))", re.IGNORECASE)
+# Not "Post-Method", "Post Processing" or "Pre/Post/Ovr".
 _POST = re.compile(
-    _NOT + r"\b(post(?! (?:processing|migration|publishing|installation|book)\b)"
+    _NOT + r"\b(?<!pre/)(post(?![ -](?:processing|migration|publishing|installation|book"
+    r"|method|enhancement|registration)\b)"
     r"|\w*(?<!s)buchen|comptabiliser|contabilizar|lançar|contabilizzare"
     r"|boeken)" + _END, re.IGNORECASE)
 # These two only as the whole label: with an object behind them they are
@@ -63,8 +79,9 @@ _CELL_ICONS = {"2L": "F_SAVE", "3C": "B_ACTI"}
 #: Transactions that replay recordings with every save in them.
 _REPLAYS = {"SM35": "runs recorded sessions with their saves",
             "SHDB": "records and runs transactions with their saves"}
-#: Where a code without a prefix starts a transaction.
-_START_SCREENS = frozenset({"SESSION_MANAGER", "S000", "SMEN"})
+#: Where a code without a prefix starts a transaction. Not S000: a session
+#: can report it while a program runs, and /n works there as well.
+_START_SCREENS = frozenset({"SESSION_MANAGER", "SMEN"})
 
 #: Keys that answer no popup and commit nothing: F1, F4, F12.
 _HARMLESS_KEYS = frozenset({1, 4, 12})
@@ -161,11 +178,13 @@ class CommitsMixin:
 
     def _popup_reason(self, popup: Dict[str, Any], button: Optional[Dict[str, Any]]) -> str:
         """For an answer to *popup*; *button* None is a key without one."""
-        if not self._may_go_ahead(button):
-            return ""
+        # Before the test for a No or a Cancel, which looks for parts of words:
+        # "Post now", "Post and Close".
         found = label_reason(button.get("text"), button.get("tooltip")) if button else ""
         if found:
             return f"the button {found}"
+        if not self._may_go_ahead(button):
+            return ""
         if len(popup.get("buttons", [])) < 2:
             return ""  # a notice, not a question
         text = self._popup_text_blob(popup)
@@ -227,13 +246,25 @@ class CommitsMixin:
         found = label_reason(text, tooltip, code=str(button_id))
         return f"the grid's button {found}" if found else ""
 
-    @staticmethod
     def _commit_in_select_alv_context_menu_item(
-            menu_item_id: str, text: str = "", select_by: Any = "", **_) -> str:
-        """*text* is the entry's own, read once the menu is open."""
+            self, menu_item_id: str, text: str = "", select_by: Any = "", unread: bool = False,
+            grid_id: str = "", toolbar_button_id: Optional[str] = None, **_) -> str:
+        """*text* is the entry's own, read once the menu is open; *unread*
+        when no open menu could be read."""
         if str(select_by or "").lower() == "position":
             return ("a menu entry named by its position does not say what it is "
                     "(name it by function code or text)")
+        if unread:
+            return ("a menu entry named by its function code, in a menu that cannot be read, "
+                    "does not say what it is (name it by its text, with select_by='text')")
+        if toolbar_button_id:
+            # Opening the menu of a button that has none runs the button.
+            grid = self._element_or_none(grid_id)
+            if self._alv_toolbar_button_type(grid, toolbar_button_id) not in (
+                    "Menu", "ButtonAndMenu"):
+                found = self._commit_in_press_alv_toolbar_button(grid_id, toolbar_button_id)
+                if found:
+                    return found
         found = label_reason(menu_item_id, text, code=str(menu_item_id))
         return f"the menu entry {found}" if found else ""
 

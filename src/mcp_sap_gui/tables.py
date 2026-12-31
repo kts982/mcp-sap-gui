@@ -1167,6 +1167,9 @@ class TablesMixin:
                     }
                 select_mode = "text"
             elif not entries and select_mode in ("auto", "id"):
+                if select_mode == "id" or " " not in menu_item_id:
+                    self._refuse_commit("select_alv_context_menu_item", {
+                        "menu_item_id": menu_item_id, "unread": True})
                 note = {"note": "No open menu could be read. SAP GUI runs a function code "
                                 "it knows all the same, and says nothing about one it "
                                 "does not know: check the screen."}

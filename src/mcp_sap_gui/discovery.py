@@ -24,6 +24,7 @@ from .capture import (
     print_window_png,
     scale_outward,
 )
+from .commits import SAVE_ELSEWHERE, label_reason
 from .controller import acts_on, may_commit
 from .models import SAPGUIError, ScreenElement, VKey
 
@@ -665,22 +666,12 @@ class DiscoveryMixin:
     _CONFIRM_PATTERNS = ("ok", "yes", "continue", "confirm", "execute", "save")
     _CANCEL_PATTERNS = ("cancel", "no", "abort", "close", "back")
     # Words that make a popup save-shaped: SAP's "Save the changes first?"
-    # dialog, or a button that saves, in the languages of SAP's screens. The
-    # words are those of SAP's own translations of "Save" (the message
-    # bundles of OpenUI5), cut to the part that other forms share: "unsaved"
-    # and "gesichert" count too. A word too many asks once more than needed;
-    # a missing one presses Yes unasked.
+    # dialog, or a button that saves, in the languages of SAP's screens. Parts
+    # of words: "unsaved" and "gesichert" count too. A word too many asks
+    # once more than needed; a missing one presses Yes unasked.
     _SAVE_RE = re.compile(
         r"save|sichern|gesichert|speichern|gespeichert"  # en, de
-        r"|sauvegard|enregistr|guarda[rd]|graba[rd]|grava[rd]|salva(?!ge)"  # fr es pt it ro
-        r"|opslaan|opgeslagen|\bdesa(?:r|ts?|da|des)\b"  # nl ca
-        r"|\bgem(?:me[rs]?|t|te)?\b(?!\.)|lagre|\bo?spara(?:s|d|de|t|r)?\b"  # da no sv
-        r"|\btallen|salvest|saglab|įraš|\bment(?:és|eni|ett|i\b|se)"  # fi et lv lt hu
-        r"|zapis|ulož|\bsnimi|\bsnimlj|sačuva|shran"  # pl cs sk hr sr sl
-        r"|сохран|збере[гж]|запаз|сақта"  # ru uk bg kk
-        r"|αποθηκε|αποθήκε|\bsakla|\bkayde[dt]|حفظ|שמור|שמיר"  # el tr ar he
-        r"|保存|儲存|저장|บันทึก|\blưu\b|\bsimpan|सहेज",  # ja zh ko th vi ms hi
-        re.IGNORECASE,
+        r"|" + SAVE_ELSEWHERE, re.IGNORECASE,
     )
 
     def _popup_save_risk(
@@ -711,9 +702,9 @@ class DiscoveryMixin:
                    for key in ("text", "tooltip"))
 
     def _is_cancel_button(self, btn: Dict[str, Any]) -> bool:
-        """A button that backs out. One that names a save never does:
-        "Save and Close" saves."""
-        if self._names_a_save(btn):
+        """A button that backs out. One that names a save or a post never
+        does: "Save and Close" saves."""
+        if self._names_a_save(btn) or label_reason(btn.get("text"), btn.get("tooltip")):
             return False
         return any(self._CANCEL_BUTTON_RE.search(btn.get(key) or "")
                    for key in ("text", "tooltip"))
