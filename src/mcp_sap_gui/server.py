@@ -4855,6 +4855,9 @@ SAP-specific rules:
   execute_transaction, cell/tree writes), check the returned
   screen.active_window: if it is not "wnd[0]", a popup appeared — call
   sap_get_popup_window and handle it before continuing.
+- A failed call raises and ends the script; the error names the call. What ran
+  before it stays done: read the screen before you go on. Catch the error only
+  when the script can do without that call.
 - Read large tables in pages: loop sap_read_table with start_row until
   total_rows is reached (ALV) or has_more is false (TableControl, with
   start_row=next_start_row); aggregate locally and return only the aggregate.
@@ -5443,9 +5446,8 @@ def main():
                              "structured content. On by default; turned off "
                              "by --no-strict-errors or "
                              f"${STRICT_ERRORS_ENV}=0. Under --code-mode a "
-                             "script's call_tool still returns the result "
-                             "dict and does not raise: scripts check "
-                             "'error' themselves")
+                             "failed call then ends the script, unless the "
+                             "script catches it")
     parser.add_argument("--audit-log", metavar="FILE",
                         help="Write audit log to FILE (JSON lines)")
     reports = parser.add_mutually_exclusive_group()

@@ -100,7 +100,7 @@ The profile applies to every chat the server serves. A call to a tool the profil
 
 A failed SAP call has an `error` key in its result. The server returns such a result, and a `sap_set_batch_fields` call with a field that was not set, as an MCP error with the same content, so a client that only checks the MCP error flag does not treat a refused write as done. Up to 0.7 this was the option `--strict-errors` and off by default.
 
-`--no-strict-errors` (or `MCP_SAP_GUI_STRICT_ERRORS=0`) returns them as normal results again, for a script of your own that relies on that. `sap_act` returns its failures as errors in any case. Inside a `--code-mode` script `call_tool` returns the result either way and does not raise, so scripts check `error` themselves.
+`--no-strict-errors` (or `MCP_SAP_GUI_STRICT_ERRORS=0`) returns them as normal results again, for a script of your own that relies on that. `sap_act` returns its failures as errors in any case. With `--code-mode` a failed call raises inside the script and ends it, unless the script catches the error; with `--no-strict-errors` the script goes on and has to check `error` itself.
 
 ## HTTP transport
 

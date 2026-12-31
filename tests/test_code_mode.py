@@ -239,6 +239,36 @@ class TestSandboxBehavior:
             result = await client.call_tool("execute", {"code": script})
         assert result.data == {"count": 12, "last": 11}
 
+    @pytest.mark.parametrize("strict, code, expected", [
+        (True, "await FAIL\nawait NEXT\nreturn 'went on'", None),
+        (True, "try:\n    await FAIL\nexcept Exception:\n    pass\nreturn 'went on'", "went on"),
+        (False, "r = await FAIL\nreturn r['error']", "not on this screen"),
+    ])
+    async def test_a_failed_call_ends_the_script(self, strict, code, expected):
+        """What docs/CONFIGURATION.md and the description of execute say."""
+        srv, sessions = _make_code_mode_server()
+
+        @srv.tool(tags={"write"})
+        async def fails() -> dict:
+            """A SAP failure: returned, not raised."""
+            return {"error": "not on this screen", "error_code": "element_not_found"}
+
+        srv.add_middleware(_server_mod.StrictErrorMiddleware(enabled=lambda: strict))
+        code = code.replace("FAIL", 'call_tool("fails", {})').replace(
+            "NEXT", 'call_tool("capture_session", {"label": "next"})')
+        async with Client(srv) as client:
+            result = await client.call_tool("execute", {"code": code}, raise_on_error=False)
+        text = result.content[0].text
+        if expected is None:
+            assert result.is_error and "not on this screen" in text
+            assert "next" not in sessions
+        else:
+            assert not result.is_error and expected in text
+
+    def test_the_script_author_is_told(self):
+        assert "A failed call raises and ends the script" in (
+            _server_mod._CODE_MODE_EXECUTE_DESCRIPTION)
+
     async def test_hidden_tools_remain_directly_callable(self):
         """CodeMode replaces the catalog listing, not reachability: clients
         that know a tool name (e.g. sap_screenshot) can still call it
