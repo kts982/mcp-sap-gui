@@ -105,6 +105,10 @@ class SAPGUINotConnectedError(SAPGUIError):
     pass
 
 
+class NothingSentError(ValueError):
+    """A refusal before anything was sent to SAP."""
+
+
 class FocusNotSetError(SAPGUIError):
     """SetFocus() returned without an error, but the focus is not on the element.
 

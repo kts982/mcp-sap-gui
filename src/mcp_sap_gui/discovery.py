@@ -24,7 +24,7 @@ from .capture import (
     print_window_png,
     scale_outward,
 )
-from .controller import acts_on
+from .controller import acts_on, may_commit
 from .models import SAPGUIError, ScreenElement, VKey
 
 
@@ -1035,6 +1035,7 @@ class DiscoveryMixin:
         return (f"The popup {popup_id} changed before it was acted on. "
                 "Nothing was pressed; read it again.")
 
+    @may_commit
     def apply_popup_plan(
         self, plan: Dict[str, Any], recheck: bool = False,
     ) -> Dict[str, Any]:

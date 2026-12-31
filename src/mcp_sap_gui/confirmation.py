@@ -586,10 +586,6 @@ NO_QUESTION_SCRIPT = "script"
 NO_QUESTION_PROTOCOL = "protocol"
 
 
-class NothingSentError(ValueError):
-    """A refusal before anything was sent to SAP."""
-
-
 class _NoQuestionError(Exception):
     """Raised below ask_user where no question can be asked; ask_user turns
     it into an Answer, logs it and words it. *note* is the finished sentence

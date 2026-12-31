@@ -63,8 +63,9 @@ BLOCKS = "preset 'open', also blocks F-*, FB*"
 
 def _deny_note(system):
     return ("A save (F11, the Save button, a popup answer that may save) is "
-            f"refused on {system}. Leave every save there to the user, who "
-            "can save in SAP GUI. Tell the user now.")
+            f"refused on {system}, and so is what looks like a save or a post "
+            "(a menu entry, a button such as Post or Activate). Leave every "
+            "save there to the user, who can save in SAP GUI. Tell the user now.")
 
 
 # With both files and no launch option. The general policy is the built-in

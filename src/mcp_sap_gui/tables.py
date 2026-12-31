@@ -11,7 +11,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from .controller import acts_on
-from .models import _TOOLBAR_BUTTON_TYPES, VKey
+from .models import _TOOLBAR_BUTTON_TYPES, NothingSentError, VKey
 
 logger = logging.getLogger(__name__)
 
@@ -1146,6 +1146,11 @@ class TablesMixin:
 
             entries = (self._menu_entries(grid.CurrentContextMenu)
                        if select_mode in ("auto", "id") else {})
+            if menu_item_id in entries:
+                # Known by its function code: now that the menu is open, its
+                # text says what it is.
+                self._refuse_commit("select_alv_context_menu_item", {
+                    "menu_item_id": menu_item_id, "text": entries[menu_item_id]})
             note = {}
             if entries and menu_item_id not in entries and not (
                     select_mode == "auto" and " " in menu_item_id):
@@ -1189,6 +1194,8 @@ class TablesMixin:
                 **note,
                 "screen": self.get_screen_info(),
             }
+        except NothingSentError:
+            raise
         except Exception as e:
             return self._error_result(
                 {"grid_id": grid_id, "menu_item_id": menu_item_id},

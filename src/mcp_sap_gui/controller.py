@@ -318,12 +318,28 @@ def acts_on(*params: str,
                 refusal = self.covered_refusal(*_acts_on_targets(params, arguments))
                 if refusal is not None:
                     return refusal
+            self._refuse_commit(method.__name__, arguments)
             return method(self, *args, **kwargs)
 
         guarded.acts_on = params
         guarded.acts_on_when = when
         return guarded
     return decorate
+
+
+def may_commit(method):
+    """Mark a controller method that can save or post and is not marked
+    ``acts_on``: the rule ``"save": "deny"`` is applied before it runs
+    (``commits.py``). A method marked ``acts_on`` has that check already."""
+    signature = inspect.signature(method)
+
+    @functools.wraps(method)
+    def guarded(self, *args, **kwargs):
+        self._refuse_commit(method.__name__, signature.bind(self, *args, **kwargs).arguments)
+        return method(self, *args, **kwargs)
+
+    guarded.may_commit = True
+    return guarded
 
 
 def _acts_on_targets(params: Iterable[str], arguments: Dict[str, Any]):
@@ -751,6 +767,10 @@ class SAPGUIControllerBase:
         result["window_on_top"] = top_id
         result["screen"] = self.get_screen_info()
         return result
+
+    def _refuse_commit(self, method_name: str, arguments: Dict[str, Any]) -> None:
+        """Raises where the call looks like a save or a post and a rule
+        forbids one (``CommitsMixin``); the base class has no such rule."""
 
     def covered_refusal_for(
         self, method_name: str, arguments: Dict[str, Any],
@@ -1749,6 +1769,7 @@ class SAPGUIControllerBase:
     # Transaction & Navigation
     # =========================================================================
 
+    @may_commit
     def execute_transaction(self, tcode: str) -> Dict[str, Any]:
         """
         Execute a transaction code.
@@ -1850,6 +1871,7 @@ class SAPGUIControllerBase:
                 "Could not execute transaction",
             )
 
+    @may_commit
     def send_vkey(self, vkey: int, window: Optional[str] = None) -> Dict[str, Any]:
         """
         Send a virtual key to SAP.

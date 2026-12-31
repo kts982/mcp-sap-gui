@@ -36,7 +36,7 @@ The server recognises a save by how it is sent, not by what it does in SAP. What
 
 A popup that asks about saving is recognised by its words: the word for *save* in 39 languages, as SAP translates it in SAPUI5. Only popups in English and German were seen on a real system. One that asks about saving in other words gets no question.
 
-To be asked before every action that can change something, switch on `all_writes`. The SAP user's authorizations remain the boundary for what can change at all.
+For a system where nothing should be saved, `"save": "deny"` goes further: there these are refused as far as the server recognises them by their text, icon or function code ([What `deny` refuses](SYSTEM_RULES.md#what-deny-refuses)). To be asked before every action that can change something, switch on `all_writes`. The SAP user's authorizations remain the boundary for what can change at all.
 
 ## "Always allow" in your client
 
@@ -118,7 +118,7 @@ With `--audit-log`, every question and answer gets a `confirmation` line, and so
 | `unsupported_client` | The question could not be asked, in most cases because the client does not support the questions. The call was refused |
 | `script_call` | A script in `--code-mode` called the tool on MCP 2026-07-28, where a script cannot be asked. The call was refused |
 | `no_approver` | A yes that named neither a person nor the launch option as its approver. Nothing was executed. It is a safeguard and is not expected to occur |
-| `denied_by_rule` | For a save under a rule of `systems.json`: the system's entry says `deny`, and the save question was not asked |
+| `denied_by_rule` | For a save under a rule of `systems.json`: the system's entry says `deny`, and the save question was not asked. `looks_like` names a call that was refused because it [looks like a save or a post](SYSTEM_RULES.md#what-deny-refuses), for example `the menu entry 'Post'` |
 | `allowed_by_rule` | For a save under a rule of `systems.json`: the system's entry says `allow`, and nobody was asked. The line is written before the save is sent; where it was not sent after all, a `changed` line follows |
 | `not_a_person` | For a save under a rule of `systems.json`: a second check behind `ask-user` that no path leads to today. Under `ask-user` a yes that came too fast is refused as on any system, and reads `declined` with `client_answer: "accept"` and `no_dialog: true` |
 

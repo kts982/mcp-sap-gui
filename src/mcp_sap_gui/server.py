@@ -64,7 +64,6 @@ from .confirmation import (
     SETTABLE_POINTS,
     Ask,
     ConfirmationMiddleware,
-    NothingSentError,
     _local_name,
     answers,
     ask_user,
@@ -89,6 +88,7 @@ from .controller import (
 )
 from .models import (
     _LEADING_EQUALS_RE,
+    NothingSentError,
     SAPGUIError,
     SAPGUINotConnectedError,
     _is_namespaced_code,
@@ -273,6 +273,14 @@ def _denies_attach(rules: Optional[SystemsFile]) -> bool:
     )
 
 
+def _denies_save(rules: Optional[SystemsFile]) -> bool:
+    """True when some entry of the rules file says "save": "deny"."""
+    return rules is not None and any(
+        rule.save == SAVE_DENY
+        for rule in (rules.default, *rules.systems.values())
+    )
+
+
 def _sets_save(rules: Optional[SystemsFile]) -> bool:
     """True when some entry of the rules file sets "save" to something
     other than "ask", which is what a save is without rules. In the
@@ -382,6 +390,10 @@ class ServerConfig:
         self.user_sets_save = _sets_save(self.user_rules)
         self.machine_sets_save = _sets_save(self.machine_rules)
         self.save_by_system = self.user_sets_save or self.machine_sets_save
+        # Only where an entry says "deny" is the system read, and then the
+        # label of what is pressed, before each action (_commit_guard).
+        self.save_denied_somewhere = (
+            _denies_save(self.user_rules) or _denies_save(self.machine_rules))
         # An attach can be refused only where an entry says "deny": only
         # then is the system of a session read for it, at the attach and at
         # every later call (_attach_refusal).
@@ -910,7 +922,9 @@ def _ctrl(ctx: Context):
     """Get the SAPGUIController bound to the current MCP session."""
     key = _session_key(ctx)
     _forget_when_session_ends(ctx, key)
-    return _session_mgr.get_or_create(key).controller
+    controller = _session_mgr.get_or_create(key).controller
+    controller.commit_guard = _commit_guard
+    return controller
 
 
 def _sap_identity(ctx: Context | None) -> dict:
@@ -1135,6 +1149,56 @@ async def _window_at_gate(tool_name: str, args, ctx: Context | None):
         return _NOT_CHECKED
 
 
+#: The controller methods whose call can look like a save or a post, by
+#: tool (``commits.py``); those of _GATE_METHODS have the tool's parameters.
+_COMMIT_TOOLS = {
+    **{method: tool for tool, method in _GATE_METHODS.items()},
+    "send_vkey": "sap_send_key",
+    "execute_transaction": "sap_execute_transaction",
+    "apply_popup_plan": "sap_handle_popup",
+}
+
+
+def _commit_guard(c, method: str, read) -> None:
+    """Refuse what looks like a save or a post on a system whose rule says
+    ``"save": "deny"``. On the COM thread, right before the action.
+
+    *read* gives the reason (``CommitsMixin.commit_reason``) and is called
+    only where the rule says so. A session that reports no system (a logon
+    screen) has no rule to look up: there an action that does not look like
+    a save goes on, and one that does is refused, as at a save.
+    """
+    if not config.save_denied_somewhere:
+        return
+    try:
+        rule = _save_rule(c.session_system())
+    except ValueError as exc:
+        if read():
+            raise NothingSentError(str(exc)) from None
+        return
+    if rule.mode != SAVE_DENY:
+        return
+    reason = read()
+    if reason and isinstance(reason, str):
+        raise _save_denied(rule, _COMMIT_TOOLS.get(method, method), looks_like=reason)
+
+
+def _commit_at_gate(c, tool_name: str, arguments: Mapping) -> None:
+    """``_commit_guard`` for a call that has not begun. On the COM thread."""
+    if tool_name == "sap_handle_popup":
+        method = "apply_popup_plan"
+        arguments = {"plan": c.plan_popup_action(arguments.get("action", "read"),
+                                                 arguments.get("button_text", ""))}
+    elif tool_name == "sap_send_key":
+        method, arguments = "send_vkey", {"vkey": _parse_key(arguments["key"])}
+    elif tool_name == "sap_execute_transaction":
+        method = "execute_transaction"
+    else:
+        method = _GATE_METHODS.get(tool_name, "")
+    if method:
+        _commit_guard(c, method, lambda: c.commit_reason(method, dict(arguments)))
+
+
 #: The tools whose call can be a save the server recognises.
 _MAY_SAVE = ("sap_send_key", "sap_press_button", "sap_handle_popup")
 
@@ -1191,6 +1255,9 @@ async def _save_rule_at_gate(tool_name: str, args,
     work that out (no rule that depends on the system, no bound session, a
     COM error), it lets the question be asked, and the body checks again in
     the same COM job as the save.
+
+    Where a rule says ``deny``, what only looks like a save or a post is
+    refused here too (``_commit_guard``).
     """
     if not config.save_by_system or ctx is None or _session_mgr is None:
         return
@@ -1199,12 +1266,22 @@ async def _save_rule_at_gate(tool_name: str, args,
         return
     c = managed.controller
     arguments = dict(args) if isinstance(args, Mapping) else {}
-    if tool_name not in _MAY_SAVE:
+    if tool_name not in _MAY_SAVE and not (
+            config.save_denied_somewhere and tool_name in _COMMIT_TOOLS.values()):
         return
+
+    def read():
+        found = _saves_on(c, tool_name, arguments)
+        if found is None:
+            _commit_at_gate(c, tool_name, arguments)
+        return found
+
     try:
         if await _gate_tool(tool_name, arguments, ctx) is None:
             return
-        found = await _com(lambda: _saves_on(c, tool_name, arguments))
+        found = await _com(read)
+    except NothingSentError as exc:  # looks like a save or a post
+        raise ToolError(f"Error calling tool '{tool_name}': {exc}") from exc
     except Exception:  # noqa: BLE001 - asked, and the body checks again
         logger.debug("Save rule not checked at the gate", exc_info=True)
         return
@@ -1748,7 +1825,8 @@ def _attach_refusal_of(c) -> Optional[str]:
     return _attach_refusal(c.session_system())
 
 
-def _save_denied(rule: _SaveRule, tool: str, *, popup: bool = False) -> NothingSentError:
+def _save_denied(rule: _SaveRule, tool: str, *, popup: bool = False,
+                 looks_like: str = "") -> NothingSentError:
     """The refusal of a save on a system whose rule says deny.
 
     It is a refusal by rule, not a person's no, so it is an error like a
@@ -1759,9 +1837,19 @@ def _save_denied(rule: _SaveRule, tool: str, *, popup: bool = False) -> NothingS
     saves it recognises (the key, the Save button, a popup answer), so it
     does not say that nothing can be saved there. It tells the assistant
     to leave every save on that system to the user.
+
+    *looks_like*: what makes it look like a save or a post where it is not
+    one of those three (``commits.py``).
     """
-    log_confirmation_event(SAVE_POINT, tool, "denied_by_rule")
-    if popup:
+    log_confirmation_event(SAVE_POINT, tool, "denied_by_rule",
+                           details={"looks_like": looks_like} if looks_like else None)
+    if looks_like:
+        start = (f"Not sent: {looks_like}. What looks like a save or a post is "
+                 f"refused on {rule.system}")
+        end = (". Nothing was sent. " + _who_can_change(rule)
+               + _NOT_FROM_INSIDE
+               + " Leave it to the user, who can do it in SAP GUI.")
+    elif popup:
         start = ("Popup button not pressed: this press may save, and a "
                  f"save is refused on {rule.system}")
         end = (". Nothing was pressed. " + _who_can_change(rule)
@@ -5205,8 +5293,10 @@ def _rules_in_force(system) -> dict:
         # that cannot show the save question.
         said["note"] = (
             "A save (F11, the Save button, a popup answer that may save) is "
-            f"refused on {save.system}. Leave every save there to the user, "
-            "who can save in SAP GUI. Tell the user now."
+            f"refused on {save.system}, and so is what looks like a save or a "
+            "post (a menu entry, a button such as Post or Activate). Leave "
+            "every save there to the user, who can save in SAP GUI. Tell the "
+            "user now."
         )
     elif _needs_no_question(save):
         said["note"] = (

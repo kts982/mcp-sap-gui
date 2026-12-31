@@ -82,7 +82,7 @@ The value is a preset name, or the object a policy file holds (`preset`, `block`
 
 ## `save`
 
-`save` says what happens at a save on that system. A save here is what the [save question](CONFIRMATIONS.md#what-asks) covers: F11, the Save button, and a popup answer that may save.
+`save` says what happens at a save on that system. A save here is what the [save question](CONFIRMATIONS.md#what-asks) covers: F11, the Save button, and a popup answer that may save. `deny` refuses more than that: also [what looks like a save or a post](#what-deny-refuses).
 
 | Value | What happens |
 |---|---|
@@ -93,9 +93,9 @@ The value is a preset name, or the object a policy file holds (`preset`, `block`
 
 What `save` does not do:
 
-- **It covers what the save question covers, no more.** A save through a menu or an application button is not recognised as one ([Known gaps](CONFIRMATIONS.md#known-gaps)).
+- **`ask-user`, `ask` and `allow` cover what the save question covers, no more.** A save through a menu or an application button is not recognised as one ([Known gaps](CONFIRMATIONS.md#known-gaps)).
 - **`deny` does not stop the assistant from filling the screen.**
-- **`deny` is not a lock on the system.** It is the strictest value the server has. What must never be saved on a system is a matter of the SAP user's authorizations.
+- **`deny` is not a lock on the system.** It is the strictest value the server has, and it goes by what the server can recognise ([what it does not](#what-deny-refuses)). What must never be saved on a system is a matter of the SAP user's authorizations.
 - **`ask-user` is as strong as the check for a person.** That check goes by how fast the answer comes, so a program that waits before it answers reads as a person. Where a program's yes must not count at all, write `deny`.
 
 Three details:
@@ -103,6 +103,33 @@ Three details:
 - **With the confirmation point [`all_writes`](CONFIRMATIONS.md#what-asks) on,** a save that `deny` refuses is refused before the question of the point, as a target below an open popup is: nobody is asked about a save that cannot happen. Where the server cannot read the screen at that point, it asks, and the save is refused after the answer.
 - **A session that is not logged on** saves nothing while an entry says `deny`, `ask-user` or `allow`.
 - **A popup answer** is pressed only if the session still reports the system the question was asked on, with a rule or without one.
+
+#### What `deny` refuses
+
+On a system whose rule says `deny`, the server reads the label of what is about to be pressed and refuses what looks like a save or a post. A step of `sap_act` is refused like the single tool.
+
+| Where | What is refused |
+|---|---|
+| A button, or the key of a toolbar button | *Save* or *Post* in its text or tooltip; *Activate* or *Release* as the whole text; the icon for Save or Activate, in any logon language |
+| A menu entry | The same words |
+| The toolbar and the menus of a grid | The same words, and function codes such as `&DATA_SAVE`. A menu entry named by its position is refused too, because its text is not known |
+| A button or an icon in a cell of a grid | The same words and icons |
+| A popup | *Yes* to a question about posting, activating, releasing or deleting |
+| The command field | Everything but the start of a transaction (`/nSE16`) or a session command. A function code such as `=SAVE` does not say what it does |
+| The transactions `SM35` and `SHDB` | Their start with `sap_execute_transaction` or in the command field: they replay recordings with every save in them |
+
+What keeps only your own view or a file passes: Save Layout, Save as Variant, Save to PC file, Save Trace.
+
+The words are known in English and German, where they were tried on the function texts of a test system. For French, Spanish, Portuguese, Italian and Dutch the words for *Save* and *Post* are in the list but not tried. In other languages only the icons and the function codes count.
+
+A rule by words has gaps. The server does not recognise:
+
+- F8 (Execute) of a program that writes, or an Enter, a double-click or a link in a tree that posts;
+- a button or a menu entry with another name, such as *Confirm* for a warehouse task or *Goods Issue*;
+- a button without a text, a tooltip or one of the two icons;
+- a key whose function has no button in a toolbar, only a menu entry.
+
+It can also refuse something harmless with one of these words. You can then do it yourself in SAP GUI.
 
 ### Saves without a question
 
@@ -324,7 +351,7 @@ In a session the assistant gets the same answer. Where a rules file sets `transa
     "rule": "deny",
     "set_by": "systems.json",
     "entry": "PRD",
-    "note": "A save (F11, the Save button, a popup answer that may save) is refused on PRD/100. Leave every save there to the user, who can save in SAP GUI. Tell the user now."
+    "note": "A save (F11, the Save button, a popup answer that may save) is refused on PRD/100, and so is what looks like a save or a post (a menu entry, a button such as Post or Activate). Leave every save there to the user, who can save in SAP GUI. Tell the user now."
   }
 }
 ```
