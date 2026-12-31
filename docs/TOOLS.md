@@ -26,7 +26,7 @@ A confirmation point is a category of write operations that waits for the user's
 |---|---|
 | `save` | `sap_send_key("F11")` / `sap_send_key("Save")` and `sap_press_button` on the Save toolbar button (`wnd[0]/tbar[0]/btn[11]`). On popups (`sap_handle_popup`, or `sap_press_button` on a popup button): a Save button, Yes/OK on a popup about saving, and any answer but Cancel to a popup question the server cannot read. Always on: no option and no tool turns it off. A rule per SAP system can replace the question ([`save`](SYSTEM_RULES.md#save)) |
 | `transactions` | `sap_execute_transaction` |
-| `batch_fields` | `sap_set_batch_fields`, and `sap_act` with two or more `set` steps |
+| `batch_fields` | `sap_set_batch_fields`, and `sap_act` with two or more steps that write a field or a cell |
 | `field_writes` | `sap_set_field`, `sap_modify_cell`, `sap_set_textedit`, `sap_select_checkbox`, `sap_select_radio_button`, `sap_select_combobox_entry`, and `sap_alv_cell_action` with `set_checkbox` |
 | `all_writes` | Every `write`-tagged tool. Deliberately strict and noisy: many write tools only select, scroll or navigate. Under `all_writes`, `sap_send_key("F11")` prompts twice — once for the category, once for the unchanged save gate |
 | `attach` | `sap_connect_existing`: the user picks the SAP session in a choice dialog listing every open session (system, session number, client, user, transaction, window title), unless the call names a system with exactly one open session. Declining attaches nothing; a client without dialogs gets an error telling the agent to ask in the chat and pass `system` |
@@ -232,13 +232,21 @@ What the `screen_id` does not notice: a row selected in a table control and scro
 | `press` | `sap_press_button`, `sap_select_tab` |
 | `key`, `menu`, `start` | `sap_send_key`, `sap_select_menu`, `sap_execute_transaction` |
 | `answer` | `sap_handle_popup`: `"confirm"`, `"cancel"` (never No), or the text of a button |
+| `cell` with `row`, `column` and `value` | `sap_modify_cell`; with true or false the checkbox of a grid cell (`sap_alv_cell_action`) |
+| `cell` with `row`, `column` and `do` | `focus` (`sap_set_current_cell`), `double_click` (`sap_double_click_cell`), and in a grid `click`, `press`, `f4`, `context_menu`, `toggle_total`, `enter` (`sap_alv_cell_action`; `enter` can do without a cell) |
+| `rows` with `select` | `sap_select_multiple_rows` for a list of row numbers, `sap_select_all_rows` for `"all"`. A grid has exactly these rows selected afterwards (`[]` clears), a table control these and the ones selected before |
+| `columns` with `select` | `sap_select_alv_columns` for a list of names, `sap_select_all_table_control_columns` for `"all"` |
+| `toolbar` with `button`, `item` or both | `sap_press_alv_toolbar_button`; with `item`, a function code or text of its menu, `sap_select_alv_context_menu_item`. `item` alone chooses from the menu that is open |
+| `scroll` with `to` | `sap_scroll_table_control` |
+| `node` with `node_key` and `do` | `expand`, `collapse`, `select`, `double_click`, and `click` for a link (`sap_expand_tree_node` and so on). `item` names the column for `double_click` and `click` |
 
-- `press`, `key`, `menu`, `start` and `answer` go to SAP, so a list has one of them at most, as its last step. The answer has the next screen (`look`, with its own `screen_id`).
+- What goes to SAP is the last step of a list, so a list has one such step at most: `press`, `key`, `menu`, `start`, `answer`, `toolbar`, `scroll`, a `cell` step with a `do` other than `focus`, and a `node` step other than `select`. The answer has the next screen (`look`, with its own `screen_id`).
 - When the screen is not the one of the `screen_id` any more, nothing is done and the answer has the screen as it is now.
-- The whole list is checked before its first step: a list with a transaction the policy blocks, a target below a popup, or an answer the popup does not have, does nothing at all.
+- The whole list is checked before its first step: a list with a transaction the policy blocks, a target below a popup, an answer the popup does not have, or a row, column or tree node that is not there, does nothing at all.
+- `rows`, `cell` and their numbers are counted from 0 in the whole table, as `sap_read_table` gives them. In a table control the row has to be on the screen; `scroll` brings it there. Reading or scrolling a grid does not use up the `screen_id`; scrolling a table control does, because the same cell ID is then another record.
+- `"expect": {"VBELN": "80001234"}` on a `cell` step, or on `rows` with one row, names what you read in that row. When the row holds something else by then, the step is not done (`row_not_as_expected`): the table was sorted or read again in the meantime.
 - The rules are those of the single tools: read-only mode, transaction policy, rules per SAP system, confirmation points. A confirmation point asks once and shows every step. The audit log has a line for each step under its tool's name, and one for the list.
 - A save (`F11`, the Save button, a popup answer that may save) asks the user as its own tool does, so it is sent as the only step. After other steps the list stops before it, with `error_code: asks_the_user`: the fields are filled, and the save is the next call. Where a [rule per SAP system](SYSTEM_RULES.md#save) sends saves without a question, it can end a list.
-- Grids, tables and trees have no step yet: use their tools.
 
 `outcome` says what came of it, and `steps` has `ok`, `failed` or `not_run` for each step:
 

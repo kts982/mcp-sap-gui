@@ -39,6 +39,10 @@ PWD = "wnd[0]/usr/pwdNEW"
 OKCD = "wnd[0]/tbar[0]/okcd"
 EDITOR = "wnd[0]/usr/cntlNOTE/shellcont/shell"
 SAVE = "wnd[0]/tbar[0]/btn[11]"
+GRID = "wnd[0]/usr/cntlGRID/shellcont/shell"
+TABLE = "wnd[0]/usr/tblT"
+TREE = "wnd[0]/shellcont/shell"
+AT = {"grid_id": GRID, "row": 3, "column": "A"}
 
 # Each step beside the call it stands for.
 PAIRS = {
@@ -75,23 +79,59 @@ PAIRS = {
     "cancel a popup": ({"answer": "cancel"}, "sap_handle_popup", {"action": "cancel"}),
     "press a popup button": ({"answer": "Yes"}, "sap_handle_popup",
                              {"action": "press", "button_text": "Yes"}),
+    "write a cell": ({"cell": GRID, "row": 3, "column": "A", "value": "5"},
+                     "sap_modify_cell", {**AT, "value": "5"}),
+    "tick a cell": ({"cell": GRID, "row": 3, "column": "A", "value": False}, "sap_alv_cell_action",
+                    {**AT, "action": "set_checkbox", "checked": False}),
+    "go to a cell": ({"cell": GRID, "row": 3, "column": "A", "do": "focus"},
+                     "sap_set_current_cell", AT),
+    "double-click a cell": ({"cell": GRID, "row": 3, "column": "A", "do": "double_click"},
+                            "sap_double_click_cell", {"table_id": GRID, "row": 3, "column": "A"}),
+    "press a cell": ({"cell": GRID, "row": 3, "column": "A", "do": "press"},
+                     "sap_alv_cell_action", {**AT, "action": "press_button"}),
+    "open a subtotal": ({"cell": GRID, "row": 3, "do": "toggle_total"}, "sap_alv_cell_action",
+                        {"grid_id": GRID, "action": "toggle_total", "row": 3}),
+    "enter in a grid": ({"cell": GRID, "do": "enter"},
+                        "sap_alv_cell_action", {"grid_id": GRID, "action": "enter"}),
+    "select rows": ({"rows": GRID, "select": [1, 4]},
+                    "sap_select_multiple_rows", {"table_id": GRID, "rows": [1, 4]}),
+    "select all rows": ({"rows": GRID, "select": "all"}, "sap_select_all_rows", {"grid_id": GRID}),
+    "select columns": ({"columns": GRID, "select": ["A", "B"]},
+                       "sap_select_alv_columns", {"grid_id": GRID, "columns": "A,B"}),
+    "select all columns": ({"columns": TABLE, "select": "all"},
+                           "sap_select_all_table_control_columns", {"table_id": TABLE}),
+    "press a grid button": ({"toolbar": GRID, "button": "&SORT"}, "sap_press_alv_toolbar_button",
+                            {"grid_id": GRID, "button_id": "&SORT"}),
+    "choose in a grid menu": ({"toolbar": GRID, "button": "&MB", "item": "&F"},
+                              "sap_select_alv_context_menu_item",
+                              {"grid_id": GRID, "menu_item_id": "&F", "toolbar_button_id": "&MB"}),
+    "choose in the open menu": ({"toolbar": GRID, "item": "&F"},
+                                "sap_select_alv_context_menu_item",
+                                {"grid_id": GRID, "menu_item_id": "&F"}),
+    "scroll": ({"scroll": TABLE, "to": 40}, "sap_scroll_table_control",
+               {"table_id": TABLE, "position": 40}),
+    "expand a node": ({"node": TREE, "node_key": " 5", "do": "expand"},
+                      "sap_expand_tree_node", {"tree_id": TREE, "node_key": " 5"}),
+    "collapse a node": ({"node": TREE, "node_key": " 5", "do": "collapse"},
+                        "sap_collapse_tree_node", {"tree_id": TREE, "node_key": " 5"}),
+    "select a node": ({"node": TREE, "node_key": " 5", "do": "select"},
+                      "sap_select_tree_node", {"tree_id": TREE, "node_key": " 5"}),
+    "double-click a node": ({"node": TREE, "node_key": " 5", "do": "double_click"},
+                            "sap_double_click_tree_node", {"tree_id": TREE, "node_key": " 5"}),
+    "double-click an item": ({"node": TREE, "node_key": " 5", "do": "double_click", "item": "C"},
+                             "sap_double_click_tree_item",
+                             {"tree_id": TREE, "node_key": " 5", "item_name": "C"}),
+    "click a link": ({"node": TREE, "node_key": " 5", "do": "click", "item": "2"},
+                     "sap_click_tree_link",
+                     {"tree_id": TREE, "node_key": " 5", "item_name": "2"}),
 }
 
 # Write tools no step stands for yet, and why.
 NOT_A_STEP = {
     "sap_set_batch_fields": "several set steps",
     "sap_select_combobox_entry": "set: sap_set_field takes a dropdown, too",
-    **dict.fromkeys((
-        "sap_alv_cell_action", "sap_double_click_cell", "sap_modify_cell",
-        "sap_press_alv_toolbar_button", "sap_press_column_header",
-        "sap_scroll_table_control", "sap_select_all_rows",
-        "sap_select_all_table_control_columns", "sap_select_alv_columns",
-        "sap_select_alv_context_menu_item", "sap_select_multiple_rows",
-        "sap_select_table_row", "sap_set_current_cell"), "grids and tables: later"),
-    **dict.fromkeys((
-        "sap_click_tree_link", "sap_collapse_tree_node", "sap_double_click_tree_item",
-        "sap_double_click_tree_node", "sap_expand_tree_node",
-        "sap_select_tree_node"), "trees: later"),
+    "sap_select_table_row": "rows: one row in the list",
+    "sap_press_column_header": "does nothing in most grids: its own tool",
     "sap_get_tree_node_children": "a read",
 }
 
@@ -135,6 +175,35 @@ class TestReadingTheList:
         ([{"set": "wnd[0]/usr/chkX", "value": 1}], 1, "true or false"),
         ([{"set": "wnd[0]/usr/radR", "value": False}], 1, "another one of its group"),
         ([{"set": EDITOR, "value": 1}], 1, "has to be text"),
+        ([{"cell": GRID, "row": 1, "column": "A"}], 1, "either 'value', to write it, or 'do'"),
+        ([{"cell": GRID, "row": 1, "column": "A", "value": "1", "do": "click"}], 1, "either"),
+        ([{"cell": GRID, "row": 1, "column": "A", "do": "delete"}], 1, "one of focus, double_c"),
+        ([{"cell": GRID, "row": "1", "column": "A", "value": "1"}], 1, "'row' is a row number"),
+        ([{"cell": GRID, "row": -1, "column": "A", "value": "1"}], 1, "'row' is a row number"),
+        ([{"cell": GRID, "row": True, "column": "A", "value": "1"}], 1, "'row' is a row number"),
+        ([{"cell": GRID, "column": "A", "do": "enter"}], 1, "'row' is a row number"),
+        ([{"cell": GRID, "row": 1, "value": "1"}], 1, "'column' is the name"),
+        ([{"cell": GRID, "row": 1, "column": "A", "value": 5}], 1, "has to be text"),
+        ([{"cell": GRID, "do": "enter", "expect": {"A": "1"}}], 1, "needs a row"),
+        ([{"cell": GRID, "row": 1, "column": "A", "do": "click", "expect": {}}], 1, "'expect'"),
+        ([{"cell": GRID, "row": 1, "column": "A", "do": "click", "expect": {"B": 5}}], 1,
+         "'expect' names columns"),
+        ([{"cell": GRID, "row": 1, "columns": ["A"], "value": "1"}], 1, "not cell and columns"),
+        ([{"rows": GRID}], 1, "'rows' and 'select', can have 'expect'"),
+        ([{"rows": GRID, "select": 3}], 1, "a list of row numbers"),
+        ([{"rows": GRID, "select": [1, "2"]}], 1, "a list of row numbers"),
+        ([{"rows": GRID, "select": [1, 2], "expect": {"A": "1"}}], 1, "one selected row"),
+        ([{"rows": GRID, "select": "all", "expect": {"A": "1"}}], 1, "one selected row"),
+        ([{"columns": GRID, "select": "A"}], 1, "a list of column names"),
+        ([{"columns": GRID, "select": ["A,B"]}], 1, "a list of column names"),
+        ([{"toolbar": GRID}], 1, "'button', 'item'"),
+        ([{"toolbar": GRID, "button": "X", "item": ""}], 1, "'button', 'item'"),
+        ([{"scroll": TABLE, "to": "5"}], 1, "the row to put at the top"),
+        ([{"node": TREE, "node_key": "5"}], 1, "'node' and 'node_key' and 'do'"),
+        ([{"node": TREE, "node_key": "5", "do": "open"}], 1, "one of expand"),
+        ([{"node": TREE, "node_key": 5, "do": "expand"}], 1, "with its blanks"),
+        ([{"node": TREE, "node_key": "5", "do": "click"}], 1, "the column with the link"),
+        ([{"node": TREE, "node_key": "5", "do": "expand", "item": "2"}], 1, "for double_click and"),
     ])
     def test_a_list_that_cannot_be_read(self, steps, number, words):
         with pytest.raises(StepError, match=words) as raised:
@@ -144,7 +213,13 @@ class TestReadingTheList:
 
     @pytest.mark.parametrize("step", [
         {"press": SAVE}, {"press": "wnd[0]/usr/tabsT/tabpA"}, {"key": "Enter"},
-        {"menu": "wnd[0]/mbar/menu[0]"}, {"start": "MM03"}])
+        {"menu": "wnd[0]/mbar/menu[0]"}, {"start": "MM03"}, {"answer": "cancel"},
+        *({"cell": GRID, "row": 1, "column": "A", "do": do} for do in (
+            "double_click", "click", "press", "f4", "context_menu", "toggle_total", "enter")),
+        {"toolbar": GRID, "button": "X"}, {"toolbar": GRID, "item": "X"},
+        {"scroll": TABLE, "to": 1},
+        *({"node": TREE, "node_key": "1", "do": do} for do in (
+            "expand", "collapse", "double_click"))])
     def test_what_reaches_sap_can_only_be_the_last_step(self, step):
         before = [{"set": FIELD, "value": "1"}, {"focus": FIELD}]
         assert len(calls_of([*before, step])) == 3
@@ -170,6 +245,9 @@ class Sap(Controller):
     """The fake session of the window tests, with a screen_id."""
 
     screen_id = "one"
+
+    def target_problem(self, target, **check):
+        """What is there is for tests/test_act_grids.py."""
 
     def same_screen(self, screen_id):
         now = self.look()

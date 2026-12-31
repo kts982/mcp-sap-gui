@@ -20,7 +20,7 @@ The same key can take the question away for a test system: `allow`, in an entry 
 | Point | What asks |
 |---|---|
 | `transactions` | Starting a transaction (`sap_execute_transaction`) |
-| `batch_fields` | Filling several fields at once (`sap_set_batch_fields`, or `sap_act` with two or more `set` steps) |
+| `batch_fields` | Filling several fields at once (`sap_set_batch_fields`, or `sap_act` with two or more steps that write a field or a cell) |
 | `field_writes` | Each single write: a field, a table cell, a text editor, a checkbox, a radio button, a dropdown |
 | `all_writes` | Every tool that can change something, including ones that only select, scroll or navigate. Strict and noisy; a save then asks twice, once for the point and once for the save (once where a rule sends saves without the save question) |
 | `attach` | Attaching to an SAP session: you pick the session from a list of every open one (system, session number, client, user, transaction, window title), unless the assistant names a system with exactly one open session |

@@ -488,7 +488,6 @@ class TestScreenId:
         "a scrolled table": lambda t, p, s: setattr(p.table.VerticalScrollbar, "Position", 1),
         "a word of a list": lambda t, p, s: t._text(p.word, "other"),
         "a sorted grid": lambda t, p, s: p.grid.rows.reverse(),
-        "a scrolled grid": lambda t, p, s: setattr(p.grid, "FirstVisibleRow", 1),
         "a selected row": lambda t, p, s: setattr(p.grid, "SelectedRows", "1"),
         "the current cell": lambda t, p, s: setattr(p.grid, "CurrentCellRow", 1),
         "a selected node": lambda t, p, s: setattr(p.tree, "SelectedNode", "1"),
@@ -515,6 +514,76 @@ class TestScreenId:
         assert not same
         assert now["screen_id"] != first
         assert ctrl.same_screen(now["screen_id"])[0]
+
+    @staticmethod
+    def _scrolls(grid):
+        """Every move of the grid from now on."""
+        moves = []
+
+        class Moving(type(grid)):
+            def __setattr__(self, name, value):
+                if name == "FirstVisibleRow":
+                    moves.append(value)
+                super().__setattr__(name, value)
+
+        grid.__class__ = Moving
+        return moves
+
+    @pytest.mark.parametrize("then, now", [(0, 2), (1, 0), (2, 1)])
+    def test_a_grid_that_was_read_since_is_the_same_screen(self, then, now):
+        """sap_read_table scrolls it, and the next step names a row it found."""
+        parts, _, ctrl = self._screen()
+        parts.grid.FirstVisibleRow = then
+        seen = ctrl.look()["screen_id"]
+        assert seen[16:] == (f"-{then}" if then else "")
+        moves = self._scrolls(parts.grid)
+        parts.grid.FirstVisibleRow = now
+        assert ctrl.same_screen(seen)[0]
+        assert moves == [now, then]  # there, so the next comparison is one look
+        assert ctrl.same_screen(seen)[0] and moves == [now, then]
+
+    def test_but_not_with_other_rows_in_it(self):
+        parts, _, ctrl = self._screen()
+        seen = ctrl.look()["screen_id"]
+        parts.grid.rows.reverse()
+        parts.grid.FirstVisibleRow = 1
+        same, now = ctrl.same_screen(seen)
+        assert not same and now["screen_id"].endswith("-1")
+        assert parts.grid.FirstVisibleRow == 1  # as the user left it
+
+    def test_nor_when_a_table_control_moved_too(self):
+        """Its cells are elements: the same ID is another record there."""
+        parts, _, ctrl = self._screen()
+        seen = ctrl.look()["screen_id"]
+        parts.grid.FirstVisibleRow = parts.table.VerticalScrollbar.Position = 1
+        assert not ctrl.same_screen(seen)[0]
+
+    @pytest.mark.parametrize("seen", ["x", "0" * 16, "0" * 16 + "-1", "0" * 16 + "-1-2",
+                                      "0" * 16 + "-" + "9" * 30, 5, "-1"])
+    def test_an_id_of_another_screen_leaves_the_grid_where_it_was(self, seen):
+        parts, _, ctrl = self._screen()
+        parts.grid.FirstVisibleRow = 2
+        assert not ctrl.same_screen(seen)[0]
+        assert parts.grid.FirstVisibleRow == 2
+
+    @pytest.mark.parametrize("row", [["A1", "B1"], ["A9", "B9"]])  # the same one, another
+    def test_a_new_session_is_not_lost_while_it_scrolls(self, row):
+        parts, _, ctrl = self._screen()
+        seen = ctrl.look()["screen_id"]
+        info, ctrl._pending_new_sessions = ctrl.get_screen_info, []
+        opening = [{"session_id": "s2"}, {"session_id": "s3"}]  # one at each look
+
+        def with_sessions(**kwargs):
+            found, ctrl._pending_new_sessions = ctrl._pending_new_sessions, []
+            found = [*found, *opening[:1]]
+            del opening[:1]
+            return {**info(**kwargs), **({"new_sessions": found} if found else {})}
+
+        ctrl.get_screen_info = with_sessions
+        parts.grid.rows[0], parts.grid.FirstVisibleRow = row, 1
+        same, now = ctrl.same_screen(seen)
+        told = [*ctrl._pending_new_sessions, *(() if same else now["new_sessions"])]
+        assert sorted(entry["session_id"] for entry in told) == ["s2", "s3"]
 
     def test_a_popup_gives_another_one(self):
         main = main_window(label("Material"))

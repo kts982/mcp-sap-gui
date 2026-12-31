@@ -1227,8 +1227,9 @@ async def _refusal_of_steps(args, ctx: Context) -> dict | None:
     it stands for, with the functions that check that call at the gate: read-only
     mode, the transaction policy and the rules per system, the window on
     top, the save rule. Between them the screen is compared with the one
-    the caller has seen (``screen_id``). No answer of a check is new here:
-    each step's own tool makes its checks again when the step runs.
+    the caller has seen (``screen_id``). Each step's own tool makes its
+    checks again when the step runs; only what a step on a grid, a table or
+    a tree needs to be there (``target_problem``) is looked at here alone.
 
     The gate and the tool body both call this, so a gated call and one
     without a question get the same refusal.
@@ -1290,6 +1291,11 @@ async def _refusal_of_steps(args, ctx: Context) -> dict | None:
             await _save_rule_at_gate(call.tool, call.arguments, ctx)
         except ToolError as exc:
             return refused(_step_error(call, exc), call.number)
+        if call.check:
+            problem = await _com(lambda call=call: c.target_problem(call.target, **call.check))
+            if problem is not None:
+                return refused(f"Step {call.number} ({call}): {problem['error']}",
+                               call.number, **_code_of(problem))
         if call.tool == "sap_handle_popup":
             try:
                 plan = await _com(lambda call=call: c.plan_popup_action(**call.arguments))
@@ -1304,6 +1310,10 @@ async def _refusal_of_steps(args, ctx: Context) -> dict | None:
                 return refused(f"Step {call.number} ({call}): {found.get('error')}",
                                call.number, error_code=found.get("error_code"))
     return None
+
+
+def _code_of(result: Mapping) -> dict:
+    return {"error_code": result["error_code"]} if result.get("error_code") else {}
 
 
 async def _asks_the_user(call: Call, c) -> bool:
@@ -3127,7 +3137,8 @@ _act_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValue
 
 #: What the result of the last step says and a look cannot.
 _KEPT_OF_A_STEP = ("note", "new_session_bound", "confirmed_by_user",
-                   "confirmed_by_launch", NOT_ASKED_KEY)
+                   "confirmed_by_launch", NOT_ASKED_KEY, "menu_items", "state",
+                   "node_keys_changed", "sent_as", "warning")
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
@@ -3139,31 +3150,31 @@ async def sap_act(screen_id: str, steps: list[dict],
     screen_id: from the last sap_look or sap_act. When the screen is not the
     same any more, nothing is done and the answer has the new look.
 
-    steps, up to 20, in order; each has one verb and a full element ID:
-      {"set": "wnd[0]/usr/ctxtMATNR", "value": "M-01"}
-      {"set": "wnd[0]/usr/chkLOCKED", "value": true}
-      {"focus": "wnd[0]/usr/ctxtMATNR"}
-      {"press": "wnd[0]/tbar[1]/btn[8]"}
-      {"key": "F8"}
-      {"menu": "wnd[0]/mbar/menu[0]/menu[1]"}
+    steps, up to 20, in order, each with one verb and full element IDs:
+      {"set": "wnd[0]/usr/ctxtMATNR", "value": "M-01"}  field, dropdown,
+        table cell, editor; a checkbox takes true/false, a radio button true
+      {"focus": ID} {"press": ID} (button, tab) {"key": "F8"} {"menu": ID}
       {"start": "MM03"}
-      {"answer": "cancel"}
-    set writes text fields, dropdowns (key or text), table cells and text
-    editors; a checkbox takes true or false, a radio button true. press is
-    for buttons and tabs, key as in sap_send_key, start for a transaction,
-    answer for a popup: "confirm", "cancel" (never No) or a button's text.
-    press, key, menu, start and answer go to SAP: only one, as the last step.
+      {"answer": "cancel"}  popup: confirm, cancel (never No), a button's text
+      {"cell": GRID, "row": 3, "column": "MENGE", "value": "5"}  or "do":
+        focus, double_click, click, press, f4, context_menu, enter
+      {"rows": GRID, "select": [1, 4]} {"columns": GRID, "select": ["WERKS"]}
+      {"toolbar": GRID, "button": "&MB_FILTER", "item": "&FILTER"}
+      {"scroll": TABLE, "to": 40}
+      {"node": TREE, "node_key": "   5", "do": "expand"}  or select,
+        collapse, double_click, click
+    GRID can be a table control for cell and rows, for rows on the screen.
+    "expect": {"VBELN": "123"} on a cell or one row: go on only if that row
+    has it. What goes to SAP can only be the last step.
 
-    The list is checked as a whole first. Every step obeys the rules and
-    confirmation points of its own tool. A save (F11, the Save button, a
-    popup answer that may save) asks the user first: send it as the only
-    step. After others the list stops before it (asks_the_user).
+    The list is checked as a whole first; every step obeys the rules of its
+    own tool. A save, or an answer that may save, asks the user: send it as
+    the only step, else the list stops before it (asks_the_user).
 
-    outcome: done; sap_error (all steps ran, SAP answered with an error
-    message); stopped (a step was refused, or the screen changed under the
-    list: a checkbox or dropdown can do that); refused (nothing was done);
-    unknown (it may have reached SAP: read look before you repeat it).
-    steps has ok, failed or not_run for each."""
+    outcome: done; sap_error (all ran, SAP answered with an error); stopped
+    (a step was refused, or the screen changed under the list); refused
+    (nothing was done); unknown (it may have reached SAP: read look before
+    you repeat it). steps has ok, failed or not_run for each."""
     key = _session_key(ctx)
     lock = _act_locks.get(key)
     if lock is None:
@@ -3181,6 +3192,12 @@ async def sap_act(screen_id: str, steps: list[dict],
         async def run(call: Call) -> Mapping:
             # Through the server, middleware included: the step gets every
             # check of its tool and its own line in the audit log.
+            if call.check and call.number > 1:
+                # The steps before it can have moved or changed the rows. The
+                # check of the whole list has just looked at the first one.
+                problem = await _com(lambda: c.target_problem(call.target, **call.check))
+                if problem is not None:
+                    return {**problem, "status": "rejected"}
             try:
                 with only_step(call.tool if alone else None):
                     result = await ctx.fastmcp.call_tool(call.tool, dict(call.arguments))
@@ -3214,7 +3231,10 @@ async def sap_act(screen_id: str, steps: list[dict],
     if result["outcome"] == "done":
         if _sap_answered_with_an_error(before, look, answered):
             result["outcome"] = "sap_error"
-        elif not calls[-1].may_reach_sap:
+        elif last.get("status") == "menu_opened":
+            result["note"] = ("A menu is open. Choose from it with the next call: "
+                              '{"toolbar": the grid, "item": a function_code}.')
+        elif not calls[-1].may_reach_sap or calls[-1].verb == "cell" and calls[-1].writes:
             result["note"] = ("Filled in on the screen. SAP checks it with the "
                               "next key or button.")
     return {**result, **{k: last[k] for k in _KEPT_OF_A_STEP if last.get(k)}, "look": look}

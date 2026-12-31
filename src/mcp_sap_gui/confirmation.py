@@ -242,7 +242,8 @@ async def points_for_steps(
     ctx: Any, args: Mapping[str, Any], active_points: Iterable[str],
 ) -> list[str]:
     """The points that gate a ``sap_act``: those of its steps, each taken as
-    the call it stands for, and ``batch_fields`` for two or more ``set``.
+    the call it stands for, and ``batch_fields`` for two or more that write
+    a field or a cell.
 
     One by one the steps would pass that point without a question, although
     together they are what it is there for. A list that cannot be read gets
@@ -255,7 +256,7 @@ async def points_for_steps(
     except StepError:
         return sorted(active - {SAVE_POINT})
     points = set()
-    if sum(call.verb == "set" for call in calls) > 1:
+    if sum(call.writes for call in calls) > 1:
         points |= active & {"batch_fields"}
     for call in calls:
         # Looked up only for the tag-driven point, as for a single call.
@@ -347,7 +348,7 @@ def build_steps_prompt(args: Mapping[str, Any], points: Iterable[str]) -> str:
     calls = calls_of(args.get("steps"))
     # The number keeps two steps on one field apart.
     rows, _ = _normalize_fields({
-        f"{call.number}. {call.verb} {call.target}": _written(call) for call in calls})
+        f"{call.number}. {call}": _written(call) for call in calls})
     named = _named(points)
     count = f"these {len(calls)} steps, one after the other," if len(calls) > 1 else "this step"
     return "\n".join([
@@ -362,9 +363,10 @@ def build_steps_prompt(args: Mapping[str, Any], points: Iterable[str]) -> str:
 
 def _written(call: Call) -> str:
     """What a step writes, '' for one that writes nothing."""
-    if call.verb != "set":
+    if not call.writes:
         return ""
     value = {"sap_select_checkbox": call.arguments.get("selected"),
+             "sap_alv_cell_action": call.arguments.get("checked"),
              "sap_select_radio_button": "selected"}.get(
                  call.tool, call.arguments.get("value", call.arguments.get("text")))
     return '""' if value == "" else str(value)

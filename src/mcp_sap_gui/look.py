@@ -11,10 +11,16 @@ import hashlib
 import json
 import logging
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from .tables import BUTTON_OFF, CELL_CLOSED, ROW_FIXED
+
 logger = logging.getLogger(__name__)
+
+#: A screen_id: a hash and, when a grid is scrolled, the first row each shows.
+_SCREEN_ID = re.compile(r"[0-9a-f]{16}((?:-[0-9]{1,9})*)")
 
 
 @dataclass
@@ -183,11 +189,51 @@ class LookMixin:
         look at it now (which then replaces the one the caller has)."""
         now = self.look()
         same = bool(screen_id) and now.get("screen_id") == screen_id
-        if same and now.get("new_sessions"):
-            # A session is reported once, and nobody reads this look.
-            self._pending_new_sessions = [
-                *now["new_sessions"], *(getattr(self, "_pending_new_sessions", None) or [])]
+        if screen_id and not same:
+            same = self._only_scrolled(str(screen_id), now)
+        if same:
+            self._report_again(now)  # nobody reads this look
         return same, now
+
+    def _report_again(self, look: Dict[str, Any]) -> None:
+        """Keep the new sessions of a look nobody reads: a session is
+        reported once."""
+        if look.get("new_sessions"):
+            self._pending_new_sessions = [
+                *look["new_sessions"], *(getattr(self, "_pending_new_sessions", None) or [])]
+
+    def _only_scrolled(self, screen_id: str, now: Dict[str, Any]) -> bool:
+        """Whether the screen is the one of *screen_id* but for a grid that is
+        scrolled. Reading a grid scrolls it (sap_read_table), and the caller
+        read it to find the row it now names. The id says where each grid
+        stood: only there can its rows be compared. They stay there when it
+        is the same screen, and else go back.
+        """
+        grids = [entry for entry in now.get("controls", ()) if entry["kind"] == "GridView"]
+        stood = [entry.get("first_visible_row") for entry in grids]
+        then = _SCREEN_ID.fullmatch(screen_id)
+        if then is None or None in stood:
+            return False
+        rows = [int(row) for row in then[1].split("-")[1:]] or [0] * len(grids)
+        if len(rows) != len(grids) or rows == stood:
+            return False
+
+        def scroll(to: List[int]) -> None:
+            for entry, row in zip(grids, to):
+                grid = self._find_element(entry["id"])
+                if int(grid.FirstVisibleRow) != row:
+                    grid.FirstVisibleRow = row
+
+        try:
+            scroll(rows)
+            there = self.look()
+            self._report_again(there)
+            if there.get("screen_id") == screen_id:
+                return True
+            scroll(stood)
+        except Exception as e:
+            logger.debug("look: grids not scrolled back: %s", e)
+        return False
 
     def step_frame(self, elements: bool = False) -> Dict[str, Any]:
         """What must stay the same from one step of a list to the next: the
@@ -204,9 +250,147 @@ class LookMixin:
                       if status.get("message_type") in ("E", "A") else ""),
         }
         if elements:
-            frame["elements"] = sorted(
-                (node.id, node.changeable) for node in self._look_nodes(window).nodes)
+            nodes = self._look_nodes(window).nodes
+            frame["elements"] = sorted((node.id, node.changeable) for node in nodes)
+            # A step names a cell or a row by its place: in a table control
+            # that moved, the same cell ID is another record.
+            frame["tables"] = {node.id: self._look_facts(node.id, {
+                "first": lambda t: int(t.VerticalScrollbar.Position),
+                "rows": lambda t: int(t.RowCount),
+            } if node.type == "GuiTableControl" else {
+                "rows": lambda g: int(g.RowCount),
+            }) for node in nodes
+                if node.type == "GuiTableControl" or node.subtype == "GridView"}
         return frame
+
+    _KINDS = {"grid": "an ALV grid", "table": "a table control", "tree": "a tree"}
+
+    def target_problem(
+        self, target: str, *, kind: str, rows: Iterable[int] = (),
+        columns: Iterable[str] = (), expect: Optional[Dict[str, Any]] = None,
+        node_key: Optional[str] = None, writes: bool = False, selects: bool = False,
+        button: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Why a step on a grid, a table control or a tree does not fit what
+        is there now (``error``, ``error_code``), or None. Changes nothing.
+
+        *kind* is ``grid``, ``table``, ``tree`` or ``any`` (grid or table).
+        A row of a table control has to be on the screen: the tools scroll
+        to one that is not, and the cell IDs of the next step would then be
+        those of other records. *expect* holds the texts the caller read in
+        the first of *rows*, by column. With *writes* the cell has to take
+        input, with *selects* the rows to be selectable. *button* is one of
+        the grid's toolbar.
+        """
+        self._require_session()
+
+        def problem(error: str, code: str) -> Dict[str, Any]:
+            return {"error": error, "error_code": code}
+
+        try:
+            element = self._find_element(target)
+            found = ("table" if getattr(element, "Type", "") == "GuiTableControl" else
+                     {"GridView": "grid", "Tree": "tree"}.get(
+                         str(getattr(element, "SubType", "")), ""))
+            if found not in (("grid", "table") if kind == "any" else (kind,)):
+                wanted = " or ".join(self._KINDS[k] for k in (
+                    ("grid", "table") if kind == "any" else (kind,)))
+                error = (f"This is {self._KINDS.get(found, 'neither a grid, a table nor a tree')}"
+                         f", and the step is for {wanted}")
+                if found == "table":
+                    error += (". A cell of a table control is an element of its own: "
+                              "'set', 'focus' and 'press' take its ID")
+                return problem(error, "wrong_control")
+            if found == "tree":
+                if self._node_key_gone(target, node_key or ""):
+                    return problem(f"The tree has no node with the key '{node_key}'. Keys "
+                                   "have their leading blanks, and change when the tree is "
+                                   "built again", "no_such_node")
+                return None
+            if button and self._alv_toolbar_button_off(element, button):
+                return problem(f"The button {button} is not active now", BUTTON_OFF["error_code"])
+            return self._cells_problem(element, found == "table", list(rows), columns,
+                                       expect, writes, selects, problem)
+        except Exception as e:
+            return self._error_result({}, e, "Could not check the step")
+
+    def _cells_problem(self, table, is_table: bool, rows: List[int],
+                       columns: Iterable[str], expect: Optional[Dict[str, Any]],
+                       writes: bool, selects: bool, problem) -> Optional[Dict[str, Any]]:
+        """target_problem for the rows and columns of a grid or a table."""
+        count = int(table.RowCount)
+        first = int(table.VerticalScrollbar.Position) if is_table else 0
+        shown = int(table.VisibleRowCount) if is_table else count
+        for row in rows:
+            if row >= count:
+                return problem(f"Row {row} is not there: the rows are 0 to {count - 1}",
+                               "no_such_row")
+            if not first <= row < first + shown:
+                return problem(
+                    f"Row {row} is not on the screen: rows {first} to "
+                    f"{min(first + shown, count) - 1} are. 'scroll' brings it there, as "
+                    "the last step of a list", "row_not_shown")
+
+        names = [*columns, *(expect or ())]
+        places: Dict[str, Any] = {}
+        order = [] if is_table or not names else [
+            str(table.ColumnOrder(i)) for i in range(int(table.ColumnCount))]
+        for name in names:
+            try:
+                places[name] = (self._resolve_table_control_column(table, name)
+                                if is_table else order[order.index(name)])
+            except ValueError:
+                known = f" Its columns: {', '.join(order[:30])}" if order else ""
+                return problem(f"There is no column '{name}'.{known}", "no_such_column")
+
+        if expect:
+            row = rows[0]
+            now = ({name: self._read_cell_value(table.GetCell(row - first, places[name]))
+                    for name in expect} if is_table
+                   else self._grid_row(table, row, list(expect)))
+            for name, wanted in expect.items():
+                if now.get(name) is None or str(now[name]).strip() != str(wanted).strip():
+                    has = ("could not be read" if now.get(name) is None else
+                           f"is '{self._mask_field_value(name, str(now[name]))}'")
+                    return problem(
+                        f"Row {row} is not the one you mean: {name} {has}, not "
+                        f"'{self._mask_field_value(name, str(wanted))}'. Read the table "
+                        "again", "row_not_as_expected")
+
+        for row in rows if is_table and selects else ():
+            if self._row_is_fixed(table.GetAbsoluteRow(row)):
+                return problem(f"Row {row}: {ROW_FIXED['error']}", ROW_FIXED["error_code"])
+        if writes:
+            column = places[names[0]]
+            if is_table:
+                cell = table.GetCell(rows[0] - first, column)
+                closed = getattr(cell, "Changeable", None) is False
+            else:
+                with self._grid_put_back(table):
+                    closed = self._grid_cell_closed(table, rows[0], column)
+            if closed:
+                return problem("This cell does not take input", CELL_CLOSED["error_code"])
+        return None
+
+    @staticmethod
+    @contextmanager
+    def _grid_put_back(grid):
+        """What a check scrolls in *grid* it scrolls back."""
+        before = int(grid.FirstVisibleRow)
+        try:
+            yield before
+        finally:
+            if int(grid.FirstVisibleRow) != before:
+                grid.FirstVisibleRow = before
+
+    def _grid_row(self, grid, row: int, columns: List[str]) -> Dict[str, Any]:
+        """The cells of one grid row. A row off the screen gives no real
+        values, so the grid is scrolled there and back."""
+        with self._grid_put_back(grid) as first:
+            if first <= row < first + int(grid.VisibleRowCount):
+                return {name: grid.GetCellValue(row, name) for name in columns}
+            found, _, _ = self._read_alv_rows(grid, columns, row, row + 1)
+            return found[0] if found else {}
 
     def _look_id(self, result: Dict[str, Any], read: _Screen) -> str:
         """A hash of the session, the look, every element's text and what a
@@ -228,7 +412,11 @@ class LookMixin:
             [self._look_control_state(entry) for entry in result.get("controls", ())],
         ]
         text = json.dumps(parts, sort_keys=True, ensure_ascii=True, default=str)
-        return hashlib.sha256(text.encode("ascii")).hexdigest()[:16]
+        # Where the grids stand, for _only_scrolled; nothing when all are at 0.
+        rows = [entry.get("first_visible_row") or 0 for entry in result.get("controls", ())
+                if entry["kind"] == "GridView"]
+        return "-".join([hashlib.sha256(text.encode("ascii")).hexdigest()[:16],
+                         *(map(str, rows) if any(rows) else ())])
 
     def _look_control_state(self, entry: Dict[str, Any]) -> Dict[str, Any]:
         """What a control shows that no element carries, for the screen_id."""
