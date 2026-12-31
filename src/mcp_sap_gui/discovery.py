@@ -871,6 +871,7 @@ class DiscoveryMixin:
             fallback_vkey = 12  # F12
             if btn is None and not self._f12_allowed(popup["window_id"]):
                 popup["action"] = "error"
+                popup["error_code"] = "popup_needs_an_answer"
                 popup["error"] = (
                     "This popup has no Cancel button and F12 is not active, "
                     "so nothing was pressed. Press the answer you mean with "
@@ -879,20 +880,18 @@ class DiscoveryMixin:
                 )
                 return plan
         elif action == "press":
-            needle = button_text.lower()
-            for b in all_buttons:
-                text_l = b.get("text", "").lower()
-                tooltip_l = b.get("tooltip", "").lower()
-                if needle in text_l or needle in tooltip_l:
-                    btn = b
-                    break
-            if btn is None:
+            found = self._buttons_reading(all_buttons, button_text)
+            if len(found) != 1:
                 popup["action"] = "error"
+                popup["error_code"] = "no_such_button"
                 popup["error"] = (
-                    f"No button matching '{button_text}'. "
-                    f"Available: {[b.get('text') or b.get('tooltip') for b in all_buttons]}"
+                    (f"Several buttons match '{button_text}' and none reads "
+                     "exactly so. Nothing was pressed. " if found
+                     else f"No button matching '{button_text}'. ")
+                    + f"Available: {[b.get('text') or b.get('tooltip') for b in all_buttons]}"
                 )
                 return plan
+            btn = found[0]
         else:
             raise ValueError(
                 f"Invalid action '{action}'. Use read, confirm, cancel, press, or auto."
@@ -909,6 +908,7 @@ class DiscoveryMixin:
             # Enter would take the dialog's default button, unseen: on a
             # save-shaped popup that can be the save itself.
             popup["action"] = "error"
+            popup["error_code"] = "popup_needs_an_answer"
             popup["error"] = (
                 ("This popup looks like a save prompt" if save_risk
                  else "This popup's question cannot be read")
@@ -923,6 +923,23 @@ class DiscoveryMixin:
                     save_risk=save_risk or unread, unread_question=unread,
                     done=False)
         return plan
+
+    @staticmethod
+    def _buttons_reading(buttons: list, wanted: str) -> list:
+        """The buttons *wanted* can mean: the first whose text, else whose
+        tooltip, is exactly that, else every one that contains it. A part
+        alone does not decide: 'Save' is in "Don't Save", 'Continue' in "Do
+        Not Continue", and the first match pressed the opposite answer."""
+        needle = " ".join(wanted.split()).lower()
+        if not needle:
+            return []
+        read = [(b, [" ".join(str(b.get(key) or "").split()).lower()
+                     for key in ("text", "tooltip")]) for b in buttons]
+        for place in (0, 1):
+            for b, texts in read:
+                if texts[place] == needle:
+                    return [b]
+        return [b for b, texts in read if any(needle in text for text in texts)]
 
     def _f12_allowed(self, window_id: str) -> bool:
         try:
@@ -1030,6 +1047,7 @@ class DiscoveryMixin:
             changed = self.popup_changed(popup)
             if changed is not None:
                 popup["action"] = "error"
+                popup["error_code"] = "popup_changed"
                 popup["error"] = changed
                 return popup
 

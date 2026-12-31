@@ -243,6 +243,40 @@ def test_auto_still_confirms_a_plain_notice(controller):
     assert result["action"] == "confirmed"
 
 
+def _labelled(*labels):
+    """A popup with one button per label, text or (text, tooltip)."""
+    pairs = [label if isinstance(label, tuple) else (label, "") for label in labels]
+    return {"window_id": "wnd[1]", "title": "Exit", "texts": ["Leave the editor?"],
+            "buttons": [{"id": f"wnd[1]/usr/btnB{n}", "text": text, "tooltip": tooltip}
+                        for n, (text, tooltip) in enumerate(pairs)]}
+
+
+@pytest.mark.parametrize("labels, wanted, pressed", [
+    (["Don't Save", "Save", "Cancel"], "Save", 1),
+    (["Do Not Continue", "Continue"], "continue", 1),
+    (["Note", "Yes", "No"], "No", 2),
+    ([("", "Do not save"), ("", "Save")], "Save", 1),
+    ([("Help", "Yes"), ("Yes", "")], "Yes", 1),  # the text before a tooltip
+    (["Yes  (Enter)", "No"], " yes (enter) ", 0),
+    (["Continue (Enter)", "Cancel (F12)"], "Continue", 0),  # one contains it
+])
+def test_a_button_is_found_by_what_it_reads_exactly_first(controller, labels, wanted, pressed):
+    _open(controller, _labelled(*labels))
+    plan = controller.plan_popup_action("press", wanted)
+    assert plan["button"]["id"] == f"wnd[1]/usr/btnB{pressed}"
+
+
+@pytest.mark.parametrize("wanted, words", [
+    ("Save", "Several buttons match 'Save'"), ("Post", "No button matching 'Post'"),
+    ("  ", "No button matching")])
+def test_a_text_that_does_not_name_one_button_presses_nothing(controller, wanted, words):
+    _open(controller, _labelled("Do Not Save", "Save and Exit", ("", "")))
+    result = controller.handle_popup("press", wanted)
+    assert result["action"] == "error" and result["error_code"] == "no_such_button"
+    assert words in result["error"] and "'Save and Exit'" in result["error"]
+    assert controller.session.log == []
+
+
 def test_recheck_refuses_a_changed_popup(controller):
     _open(controller, SAVE_FIRST)
     plan = controller.plan_popup_action("confirm")

@@ -3074,7 +3074,8 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
         # Another system, or another popup than the one asked about.
         changed = _system_moved(c, system) or c.popup_changed(plan["popup"])
         if changed is not None:
-            return {"button_id": button_id, "error": changed}, True
+            return {"button_id": button_id, "error": changed,
+                    "error_code": "popup_changed"}, True
         return c.press_button(button_id), False
 
     result, changed = await _com(recheck_and_press)
@@ -3689,6 +3690,7 @@ async def sap_handle_popup(
         if changed is not None:
             popup = plan["popup"]
             popup["action"] = "error"
+            popup["error_code"] = "popup_changed"
             popup["error"] = changed
             return popup, True
         return c.apply_popup_plan(plan, recheck=True), False
