@@ -133,7 +133,7 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 | `sap_read_shell_content` | Read content from shell-based controls such as HTML viewers (page text only with the Internet Explorer browser control; the Edge control, e.g. the F1 Performance Assistant, is reported as not readable) |
 | `sap_read_list` | Read a classic ABAP list (`WRITE` output, F4 hit lists) as lines of text, with list colours and paging. `with_ids=true` gives each line with the ID to set the focus on (`id`, `text`). One page is ~500 label elements to discovery; this returns the lines |
 
-Every action tool also reports a popup that it opened: `screen.popup` carries the classification, texts, button labels and any `prefilled_inputs`, so the values are visible before the agent decides how to respond.
+Every action tool also reports a popup that it opened: `screen.popup` (`look.popup` after `sap_act`) carries the classification, texts, button labels and any `prefilled_inputs`, so the values are visible before the agent decides how to respond.
 
 ## Trees
 
@@ -204,15 +204,15 @@ and the pending-values table (requires the optional `apps` extra; see
 | `tabs` | The tabs of a tab strip; the open one has `selected` |
 | `buttons` | Enabled buttons with their text or tooltip. The standard toolbar of the main window is left out except for its page buttons: `keys` says the same |
 | `texts` | Labels that name none of the elements above, and frame titles |
-| `controls` | Grids, table controls, trees, classic lists, editors: `id`, `kind` and, for a grid or table, `rows`, `first_visible_row`, `selected_rows` when there are any (of a table control: among the rows shown; `null` when it could not be read), and of a grid `columns`; for a tree `selected_node`. Read their content with the table, tree, list and shell tools. A checkbox in a cell: `sap_read_table` gives true or false in a table control, `sap_get_cell_info` gives `checked` in a grid |
-| `popup` | With a popup open: its texts, classification and warnings, as in `sap_get_popup_window` |
+| `controls` | Grids, table controls, trees, classic lists, editors: `id`, `kind` and, for a grid or table, `rows`, `first_visible_row`, `selected_rows` when there are any (of a table control: among the rows shown; `null` when it could not be read), `selected_columns` when there are any, and of a grid `columns`; for a tree `selected_node`. Read their content with the table, tree, list and shell tools. A checkbox in a cell: `sap_read_table` gives true or false in a table control, `sap_get_cell_info` gives `checked` in a grid |
+| `popup` | With a popup open: its texts, classification and warnings, as in `sap_get_popup_window`. `texts` and `display` then hold only what is not in there |
 | `keys` | The keys `sap_send_key` can send that the screen accepts |
 
 `fields`, `display`, `choices`, `tabs` and `buttons` are grouped by container, so that a long container ID is said once. The ID of an element is the group, `/` and the name: `"wnd[0]/usr": {"ctxtMATNR": ...}` is `wnd[0]/usr/ctxtMATNR`.
 
 A label is found by its position, left of the field on the same line. A SAP GUI before 7.70 PL3 gives no positions: there a label is found by its name only, and some fields have none. Up to 100 fields, 80 buttons and 60 choices are shown; `left_out` counts the rest. `window_on_top` appears when the window on top is not the active one; the sections then show the one on top.
 
-What the `screen_id` does not notice: a row selected in a table control and scrolled out of sight, the nodes of a tree except the first one shown and the selected one, the cells of a grid beyond the first rows and columns shown, and on a SAP GUI before 7.70 PL3 the cells of table controls and classic lists.
+What the `screen_id` does not notice: a row selected in a table control and scrolled out of sight, the nodes of a tree except the first one shown and the selected one, the cells of a grid beyond the first five rows and six columns shown, more than 200 checkboxes and radio buttons in table controls and classic lists, and on a SAP GUI before 7.70 PL3 every cell of those two.
 
 ### Several Steps In One Call
 
@@ -242,9 +242,9 @@ What the `screen_id` does not notice: a row selected in a table control and scro
 
 - What goes to SAP is the last step of a list, so a list has one such step at most: `press`, `key`, `menu`, `start`, `answer`, `toolbar`, `scroll`, a `cell` step with a `do` other than `focus`, and a `node` step other than `select`. The answer has the next screen (`look`, with its own `screen_id`).
 - When the screen is not the one of the `screen_id` any more, nothing is done and the answer has the screen as it is now.
-- The whole list is checked before its first step: a list with a transaction the policy blocks, a target below a popup, an answer the popup does not have, or a row, column or tree node that is not there, does nothing at all.
+- The whole list is checked before its first step: a list with a transaction the policy blocks, a target below a popup, an answer the popup does not have, or an element, row, column or tree node that is not there, does nothing at all.
 - `rows`, `cell` and their numbers are counted from 0 in the whole table, as `sap_read_table` gives them. In a table control the row has to be on the screen; `scroll` brings it there. Reading or scrolling a grid does not use up the `screen_id`; scrolling a table control does, because the same cell ID is then another record.
-- `"expect": {"VBELN": "80001234"}` on a `cell` step, or on `rows` with one row, names what you read in that row. When the row holds something else by then, the step is not done (`row_not_as_expected`): the table was sorted or read again in the meantime.
+- `"expect": {"VBELN": "80001234"}` on a `cell` step, or on `rows` with one row, names what you read in that row. When the row holds something else by then, the step is not done (`row_not_as_expected`), and `found` has what stands there: the table was sorted or read again in the meantime.
 - The rules are those of the single tools: read-only mode, transaction policy, rules per SAP system, confirmation points. A confirmation point asks once and shows every step. The audit log has a line for each step under its tool's name, and one for the list.
 - A save (`F11`, the Save button, a popup answer that may save) asks the user as its own tool does, so it is sent as the only step. After other steps the list stops before it, with `error_code: asks_the_user`: the fields are filled, and the save is the next call. Where a [rule per SAP system](SYSTEM_RULES.md#save) sends saves without a question, it can end a list.
 
@@ -253,7 +253,7 @@ What the `screen_id` does not notice: a row selected in a table control and scro
 | `outcome` | Meaning |
 |-----------|---------|
 | `done` | Every step ran |
-| `sap_error` | Every step ran, and SAP answered with an error message. It is in `look` |
+| `sap_error` | Every step ran, and SAP answered with an error message. It is in `look`. A message that stood there before does not count for a step that may have stayed on the PC, such as a checkbox |
 | `stopped` | A step was refused, the user said no to it or has to be asked before it, or the screen changed under the list. A checkbox, a radio button or a dropdown can run an action of the program at once: the steps after it are then not done |
 | `refused` | Nothing was done |
 | `unknown` | The step that goes to SAP failed, but may have reached it. Read `look` before repeating it |
@@ -264,7 +264,7 @@ With [`--compact-tools`](CONFIGURATION.md#short-tool-list) the tools in the righ
 
 ### Popup Handling
 
-1. Check `active_window` in tool responses
+1. Check `active_window` in tool responses: it is in `screen`, and in `look` after `sap_act`
 2. If it is not `wnd[0]`, call `sap_get_popup_window`
 3. Use the popup `classification` before acting; `input_required` and risky `confirmation` popups should usually stay human- or agent-reviewed
 4. Use `sap_handle_popup(action="auto")` only for clearly informational popups you want dismissed safely
@@ -273,7 +273,7 @@ With [`--compact-tools`](CONFIGURATION.md#short-tool-list) the tools in the righ
 
 A hotspot, a "Navigate to..." function or a menu entry can show a document in a SAP session of its own. The session the agent is in then looks unchanged. The user can open a session too, at any time.
 
-1. Check `new_sessions` in the `screen` of a response: each entry names a session that appeared on the connection (`session_id`, `transaction`, `title`)
+1. Check `new_sessions` in the `screen` of a response (in `look` after `sap_act`): each entry names a session that appeared on the connection (`session_id`, `transaction`, `title`)
 2. The agent is still bound to the session it was in: nothing moves on its own. Do not repeat the action, or a further session opens (SAP allows six by default)
 3. Tell the user. The report does not say who opened the session, and gives no index to attach with: attach to it only when the user asks, with current indexes from `sap_list_connections`
 
@@ -289,8 +289,7 @@ A session is reported once, with the first response that carries `screen` after 
 ### Form Fill
 
 1. Use `sap_act` to fill the fields and send Enter or press a button in one call, or `sap_set_batch_fields` for the fields alone, instead of repeated single-field writes
-2. Add `skip_readonly=true` when the screen may include display-only fields
-3. Add `validate=true` when you want SAP to process the input with Enter and return post-validation screen feedback
+2. With `sap_set_batch_fields`: `skip_readonly=true` when the screen may include display-only fields, and `validate=true` when you want SAP to process the input with Enter and return post-validation screen feedback
 
 ### SPRO Or Tree Navigation
 

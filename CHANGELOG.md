@@ -39,6 +39,10 @@ A release of fixes. A wrong path in `sap_find_tree_node_by_path` no longer ends 
 - **`sap_read_list` puts the ID of a line beside its text.** With `with_ids=true` each entry of `lines` is `{"id", "text"}`; the separate `line_ids` is gone. In a comparison on a trial system an assistant that picked a line of a value help had to count the lines, and in 4 of 12 runs it first took a neighbouring one. A script of your own that reads `line_ids` needs the new form.
 - **`sap_connect_existing` takes the system and the indexes together.** With several sessions open on the named system it refused the call even when the indexes named one of them. Now it attaches that one; indexes that name no session on the system are refused, and the error says so. Where the `attach` confirmation point is on, the user is still asked.
 
+### Fixed
+
+- **`sap_select_tab` and `sap_select_radio_button` take nothing but a tab or a radio button.** With the ID of a menu entry they ran the entry, and the audit log named the wrong tool for it. Menu entries go through `sap_select_menu`.
+
 ## 0.7.2 — 2027-01-02
 
 `--doctor` checks the setup and says what is missing. Tools that reported success where SAP GUI had changed nothing (`sap_modify_cell`, `sap_select_checkbox`, `sap_select_radio_button`, rows and columns of a table control, buttons and menus of an ALV grid) now refuse the call. A "no" to the save question of a popup counts also when the popup changed meanwhile. Pillow 13.1.0 fixes CVE-2026-137940. No setting changes when you update.

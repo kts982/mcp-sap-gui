@@ -90,7 +90,7 @@ The profile applies to every chat the server serves. A call to a tool the profil
 
 ## Short tool list
 
-`--compact-tools` leaves 31 of the 63 tools out of the list the assistant gets: the ones for a single action, such as `sap_set_field` or `sap_press_button`. [`sap_act`](TOOLS.md#several-steps-in-one-call) does all of them as its steps, so nothing becomes impossible, and the list is a little over half as long (about 37,000 instead of 65,000 characters). It is meant for clients that put every tool into the model's context; a client that loads tools when they are needed, such as Claude Code, gains little.
+`--compact-tools` leaves 31 of the 63 tools out of the list the assistant gets: the ones for a single action, such as `sap_set_field` or `sap_press_button`. [`sap_act`](TOOLS.md#several-steps-in-one-call) does what they do as its steps, except for a few options (such as `skip_readonly` and `validate` of `sap_set_batch_fields`), and the list is a little over half as long (about 37,000 instead of 65,000 characters). It is meant for clients that put every tool into the model's context; a client that loads tools when they are needed, such as Claude Code, gains little.
 
 - **It limits nothing.** The tools stay on the server, because a step of `sap_act` is a call of one of them, and a call by name still works, with all its checks and questions. To limit what the assistant may do, use `--read-only`, a [profile](#profiles) or the [rules per SAP system](SYSTEM_RULES.md).
 - **Your client can no longer tell the actions apart.** With the full list you can always allow `sap_set_focus` and be asked about `sap_press_button`; with the short one both are `sap_act`. Let the server ask instead, with a [confirmation point](CONFIRMATIONS.md).

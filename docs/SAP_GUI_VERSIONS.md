@@ -36,7 +36,7 @@ Nothing has to be configured.
 
 | Feature | Needs | On an older release |
 |---|---|---|
-| Whole screens, popups, list pages and table controls read in one call (`GetObjectTree`) | 7.70 PL3 | read element by element: same result, seconds instead of a fraction of a second on large screens |
+| Whole screens, popups, list pages and table controls read in one call (`GetObjectTree`) | 7.70 PL3 | read element by element: same result, seconds instead of a fraction of a second on large screens. `sap_look` finds fewer labels there, and its `screen_id` does not notice a change in the cells of table controls and classic lists |
 | Which browser control an HTML viewer uses (`GetBrowserControlType`) | 7.70 | taken to be Internet Explorer, the only control before 7.70 |
 | ALV dropdown cell: entry count and focused index (`GetCellListBoxCount`, `GetCellListBoxCurIndex`) | 8.00 | left out of `sap_get_cell_info` |
 | ALV dropdown cell: focused entry's text (`GetCellListBoxCurValue`) | 8.10 | left out of `sap_get_cell_info` |

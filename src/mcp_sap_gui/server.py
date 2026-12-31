@@ -498,9 +498,9 @@ SAP GUI automation server. Controls SAP GUI for Windows via COM scripting.
 
 - **Never guess element IDs.** Discover them on every new screen \
 (`sap_look`): IDs differ between systems and customizations.
-- **Check `screen.active_window` after every action.** `wnd[1]` or higher is a \
-popup: read it with `sap_get_popup_window` before you go on; a window below \
-it cannot be acted on (`window_covered`). `screen.new_sessions` means another \
+- **Check `active_window` after every action** (in `screen`; `sap_act`: in `look`). `wnd[1]` \
+or higher is a popup: read it before you go on; a window below \
+it cannot be acted on (`window_covered`). `new_sessions` there means another \
 SAP session opened (a hotspot showing a document, or the user): you stay in \
 the old one; tell the user, do not attach unasked. It shows seconds after the action: if an action \
 seems to do nothing, call `sap_get_screen_info` before repeating it.
@@ -5225,7 +5225,9 @@ def _policy_report(system: Optional[str]) -> str:
     lines.append(
         # What the rule reaches, so that "refused" does not read as a lock.
         "A save is what the server recognises as one: F11, the Save button "
-        "and a popup answer that may save.")
+        "and a popup answer that may save."
+        + (" There it also refuses what looks like a save or a post by its "
+           "text, icon or function code." if rule.mode == SAVE_DENY else ""))
     lines.append(
         "The session commands (/nex, /nend, /i) start only where a policy "
         "names them in its allow list.")

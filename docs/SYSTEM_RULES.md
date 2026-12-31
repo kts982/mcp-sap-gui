@@ -112,15 +112,15 @@ On a system whose rule says `deny`, the server reads the label of what is about 
 |---|---|
 | A button, or the key of a toolbar button | *Save* or *Post* in its text or tooltip; *Activate* or *Release* as the whole text; the icon for Save or Activate, in any logon language |
 | A menu entry | The same words |
-| The toolbar and the menus of a grid | The same words, and function codes such as `&DATA_SAVE`. A menu entry named by its position is refused too, because its text is not known |
+| The toolbar and the menus of a grid | The same words, and function codes such as `&DATA_SAVE`. A menu entry named by its position is refused too, and so is one named by its function code in a menu that cannot be read, because its text is not known |
 | A button or an icon in a cell of a grid | The same words and icons |
-| A popup | *Yes* to a question about posting, activating, releasing or deleting |
+| A popup | A button with the same words, and *Yes* to a question about posting, activating, releasing or deleting |
 | The command field | Everything but the start of a transaction (`/nSE16`) or a session command. A function code such as `=SAVE` does not say what it does |
 | The transactions `SM35` and `SHDB` | Their start with `sap_execute_transaction` or in the command field: they replay recordings with every save in them |
 
 What keeps only your own view or a file passes: Save Layout, Save as Variant, Save to PC file, Save Trace.
 
-The words are known in English and German, where they were tried on the function texts of a test system. For French, Spanish, Portuguese, Italian and Dutch the words for *Save* and *Post* are in the list but not tried. In other languages only the icons and the function codes count.
+The words are known in English and German, where they were tried on the function texts of a test system. The word for *Save* is in the list for every logon language of SAP, as SAP translates it, and the word for *Post* for French, Spanish, Portuguese, Italian and Dutch; these are not tried. *Activate*, *Release* and the questions of popups are known in English and German only. In other languages the icons and the function codes still count.
 
 A rule by words has gaps. The server does not recognise:
 
