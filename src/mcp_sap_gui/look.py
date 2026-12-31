@@ -7,6 +7,8 @@ popup open nothing below it can be acted on.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -45,6 +47,18 @@ class _Node:
         return self.id.rpartition("/")[2]
 
 
+@dataclass
+class _Screen:
+    """What one read of the window gave."""
+
+    nodes: List[_Node]
+    #: The row numbers of the classic list's cells, per container.
+    list_rows: Dict[str, List[int]]
+    #: Every element with its text, the cells of tables and lists included:
+    #: for the screen_id, never shown.
+    contents: List[Tuple]
+
+
 def _one_line(text: Any, limit: int = 200) -> str:
     """*text* on one line, runs of blanks as one ("Back   (F3)")."""
     return " ".join(str(text or "").split())[:limit]
@@ -78,6 +92,16 @@ class LookMixin:
     #: ...) on every screen. Only its page buttons have no key in ``keys``.
     _LOOK_PAGE_BUTTON_RE = re.compile(r"wnd\[0\]/tbar\[0\]/btn\[8[0-3]\]$")
 
+    #: What changes on a screen that stays the same: SAP's last message, and
+    #: a session that opened beside this one. Not part of the screen_id.
+    _LOOK_VOLATILE = ("message", "message_type", "message_id", "message_number",
+                      "message_has_long_text", "message_as_popup",
+                      "new_sessions", "new_sessions_note")
+    #: The cells of an ALV grid the screen_id covers: a sort or a filter
+    #: changes no element, only them. 1.5 ms per 10 cells.
+    _LOOK_ID_ROWS = 5
+    _LOOK_ID_COLUMNS = 6
+
     #: What get_popup_window says beyond the elements the look lists itself.
     _LOOK_POPUP_KEYS = ("classification", "message_type", "texts", "list",
                         "calendar", "time_picker", "prefilled_inputs",
@@ -91,6 +115,9 @@ class LookMixin:
         ``buttons`` are grouped by container: an element's ID is the group's
         key, a slash and the entry's key. Empty sections are left out, and
         so are an entry's empty label and value.
+
+        ``screen_id`` names the screen with its contents: the same screen
+        gives the same one, whoever reads it (see _look_id).
 
         Returns:
             The keys of get_screen_info, and the sections
@@ -117,9 +144,9 @@ class LookMixin:
                 result["popup"] = {key: popup[key] for key in self._LOOK_POPUP_KEYS
                                    if key in popup}
 
-        nodes, list_rows = self._look_nodes(window)
-        sections = self._look_sections(nodes)
-        sections["controls"] = self._look_controls(nodes, list_rows)
+        read = self._look_nodes(window)
+        sections = self._look_sections(read.nodes)
+        sections["controls"] = self._look_controls(read)
         if is_popup:
             # Its texts and display-only fields are popup.texts.
             sections.pop("texts")
@@ -149,16 +176,66 @@ class LookMixin:
                 "sap_get_screen_elements lists it, with container_id and "
                 "type_filter to keep it small."
             )
-        return result
+        return {"screen_id": self._look_id(result, read), **result}
+
+    def same_screen(self, screen_id: str) -> Tuple[bool, Dict[str, Any]]:
+        """Whether the screen is still the one *screen_id* names, and the
+        look at it now (which then replaces the one the caller has)."""
+        now = self.look()
+        return bool(screen_id) and now.get("screen_id") == screen_id, now
+
+    def _look_id(self, result: Dict[str, Any], read: _Screen) -> str:
+        """A hash of the session, the look, every element's text and what a
+        control shows. Nothing is stored: whoever compares computes it again.
+
+        Without SAP's last message and without positions. The field with the
+        cursor counts, because a key acts there. Not covered: the rows
+        selected in a table control (2 ms per row), a tree's nodes other than
+        the first shown and the selected one, and without the object tree the
+        cells of tables and lists.
+        """
+        info = self._session.Info
+        shown = {key: value for key, value in result.items()
+                 if key not in self._LOOK_VOLATILE}
+        parts = [
+            str(self._session.Id), str(getattr(info, "SystemSessionId", "")),
+            str(getattr(info, "SystemName", "")), str(getattr(info, "Client", "")),
+            str(getattr(info, "User", "")), shown, read.contents,
+            [self._look_control_state(entry) for entry in result.get("controls", ())],
+        ]
+        text = json.dumps(parts, sort_keys=True, ensure_ascii=True, default=str)
+        return hashlib.sha256(text.encode("ascii")).hexdigest()[:16]
+
+    def _look_control_state(self, entry: Dict[str, Any]) -> Dict[str, Any]:
+        """What a control shows that no element carries, for the screen_id."""
+
+        def cells(grid):
+            first = int(grid.FirstVisibleRow)
+            last = min(first + self._LOOK_ID_ROWS, int(grid.RowCount))
+            return [str(grid.GetCellValue(row, column))
+                    for row in range(first, last)
+                    for column in entry.get("columns", ())[:self._LOOK_ID_COLUMNS]]
+
+        facts = {
+            "GridView": {
+                "cells": cells,
+                "current": lambda g: [int(g.CurrentCellRow), str(g.CurrentCellColumn)],
+            },
+            "Tree": {
+                "top": lambda t: str(t.TopNode),
+                "top_text": lambda t: str(t.GetNodeTextByKey(t.TopNode)),
+            },
+            "TextEdit": {"text": lambda e: str(e.Text)},
+        }.get(entry["kind"])
+        return self._look_facts(entry["id"], facts) if facts else {}
 
     # ------------------------------------------------------------------
     # Reading the elements
     # ------------------------------------------------------------------
 
-    def _look_nodes(self, window: str) -> Tuple[List[_Node], Dict[str, List[int]]]:
+    def _look_nodes(self, window: str) -> _Screen:
         """The window's elements in screen order, without menus, status bar
-        and the cells of table controls and classic lists; and the row
-        numbers of the list cells per container."""
+        and the cells of table controls and classic lists."""
         tree = self._object_tree(window, self._LOOK_PROPS, site="look")
         if tree is None:
             return self._look_nodes_com(window)
@@ -189,9 +266,31 @@ class LookMixin:
             nodes.append(node)
             if node.type != "GuiTableControl":
                 stack.extend(reversed(raw.get("children") or []))
-        return nodes, list_rows
+        return _Screen(nodes, list_rows, self._look_contents(tree))
 
-    def _look_nodes_com(self, window: str) -> Tuple[List[_Node], Dict[str, List[int]]]:
+    def _look_contents(self, tree: Dict[str, Any]) -> List[Tuple]:
+        """ID, text, key and state of every element but the menus and the
+        status bar. A secret field gives only whether it holds something."""
+        contents: List[Tuple] = []
+        stack = [tree]
+        while stack:
+            raw = stack.pop()
+            props = raw.get("properties") or {}
+            kind = props.get("Type", "")
+            if kind in ("GuiMenubar", "GuiStatusbar"):
+                continue
+            element_id = self._normalize_element_id(props.get("Id", ""))
+            text = str(props.get("Text", ""))
+            if text and kind == "GuiPasswordField":
+                text = "***"
+            elif text:
+                text = self._mask_field_value(element_id, text)
+            contents.append((element_id, text, props.get("Key", ""),
+                             props.get("Changeable", "")))
+            stack.extend(reversed(raw.get("children") or []))
+        return contents
+
+    def _look_nodes_com(self, window: str) -> _Screen:
         """The same over COM, for a SAP GUI without GetObjectTree (before
         7.70 PL3): no positions and no tooltips but the toolbars'."""
         nodes: List[_Node] = []
@@ -213,7 +312,8 @@ class LookMixin:
                 _Node(id=b["id"], type="GuiButton", text=b["text"],
                       tooltip=b["tooltip"], changeable=b["enabled"])
                 for b in bar)
-        return nodes, list_rows
+        # The look itself has their labels and values, masked.
+        return _Screen(nodes, list_rows, [(n.id, n.type) for n in nodes])
 
     # ------------------------------------------------------------------
     # The sections
@@ -352,12 +452,11 @@ class LookMixin:
     # Controls and keys
     # ------------------------------------------------------------------
 
-    def _look_controls(self, nodes: List[_Node],
-                       list_rows: Dict[str, List[int]]) -> List[Dict[str, Any]]:
+    def _look_controls(self, read: _Screen) -> List[Dict[str, Any]]:
         """Grids, table controls, trees, editors: one entry each. What they
         hold is for the tool that reads them."""
         controls: List[Dict[str, Any]] = []
-        for node in nodes:
+        for node in read.nodes:
             if node.type == "GuiTableControl":
                 controls.append({"id": node.id, "kind": "TableControl",
                                  **self._look_table(node.id)})
@@ -366,10 +465,15 @@ class LookMixin:
                 entry: Dict[str, Any] = {"id": node.id, "kind": node.subtype}
                 if node.subtype == "GridView":
                     entry.update(self._look_grid(node.id))
+                elif node.subtype == "Tree":
+                    selected = self._look_facts(
+                        node.id, {"selected_node": lambda t: str(t.SelectedNode)})
+                    if selected.get("selected_node"):
+                        entry.update(selected)
                 controls.append(entry)
         controls.extend(
             {"id": container, "kind": "List", "visible_rows": len(set(rows))}
-            for container, rows in list_rows.items())
+            for container, rows in read.list_rows.items())
         return controls
 
     def _look_facts(self, element_id: str, facts: Dict[str, Any]) -> Dict[str, Any]:
@@ -404,11 +508,14 @@ class LookMixin:
         found = self._look_facts(grid_id, {
             "title": lambda g: _one_line(g.Title),
             "rows": lambda g: int(g.RowCount),
+            "first_visible_row": lambda g: int(g.FirstVisibleRow),
+            "selected_rows": lambda g: str(g.SelectedRows),
             "column_count": lambda g: int(g.ColumnCount),
             "columns": columns,
         })
-        if not found.get("title"):
-            found.pop("title", None)
+        for key in ("title", "selected_rows"):
+            if not found.get(key):
+                found.pop(key, None)
         if found.get("column_count") == len(found.get("columns", ())):
             found.pop("column_count")  # all of them are listed
         return found

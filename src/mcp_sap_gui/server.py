@@ -2979,6 +2979,9 @@ async def sap_look(ctx: Context) -> dict:
     under "wnd[0]/usr" is wnd[0]/usr/ctxtMATNR. Pass the full ID to the
     other tools.
 
+    screen_id names this screen with these contents: a later look gives the
+    same one only when nothing of it changed (SAP's message does not count).
+
     controls has one entry per grid, table, tree, list or text editor, by
     kind. Read what it holds with sap_read_table (GridView, TableControl),
     sap_get_tree_node_children (Tree), sap_read_list (List),

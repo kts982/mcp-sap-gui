@@ -196,19 +196,22 @@ and the pending-values table (requires the optional `apps` extra; see
 
 | Section | What it holds |
 |---------|---------------|
+| `screen_id` | A fingerprint of the screen with its contents. A later look gives the same one only when nothing changed: another value in a field, a scrolled table, a sorted grid, a popup or a new logon gives another. SAP's message does not count |
 | `fields` | Input fields and dropdowns: `label`, `value`, `key` (dropdowns), `required`. The value of a password field is `***` |
 | `display` | Display-only fields that hold a value |
 | `choices` | Checkboxes and radio buttons, with `selected` |
 | `tabs` | The tabs of a tab strip; the open one has `selected` |
 | `buttons` | Enabled buttons with their text or tooltip. The standard toolbar of the main window is left out except for its page buttons: `keys` says the same |
 | `texts` | Labels that name none of the elements above, and frame titles |
-| `controls` | Grids, table controls, trees, classic lists, editors: `id`, `kind` and, for a grid or table, `rows` and `columns` or `first_visible_row`. Read their content with the table, tree, list and shell tools |
+| `controls` | Grids, table controls, trees, classic lists, editors: `id`, `kind` and, for a grid or table, `rows`, `first_visible_row`, and of a grid `columns` and `selected_rows`; for a tree `selected_node`. Read their content with the table, tree, list and shell tools |
 | `popup` | With a popup open: its texts, classification and warnings, as in `sap_get_popup_window` |
 | `keys` | The keys `sap_send_key` can send that the screen accepts |
 
 `fields`, `display`, `choices`, `tabs` and `buttons` are grouped by container, so that a long container ID is said once. The ID of an element is the group, `/` and the name: `"wnd[0]/usr": {"ctxtMATNR": ...}` is `wnd[0]/usr/ctxtMATNR`.
 
 A label is found by its position, left of the field on the same line. A SAP GUI before 7.70 PL3 gives no positions: there a label is found by its name only, and some fields have none. Up to 100 fields, 80 buttons and 60 choices are shown; `left_out` counts the rest. `window_on_top` appears when the window on top is not the active one; the sections then show the one on top.
+
+What the `screen_id` does not notice: rows selected in a table control, the nodes of a tree except the first one shown and the selected one, the cells of a grid beyond the first rows and columns shown, and on a SAP GUI before 7.70 PL3 the cells of table controls and classic lists.
 
 ### Popup Handling
 

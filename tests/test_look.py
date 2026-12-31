@@ -84,7 +84,9 @@ class Session:
             window.place(SESSION)
         self.ActiveWindow = active or windows[-1]
         self.Info = SimpleNamespace(Transaction="MM03", Program="SAPLTEST",
-                                    ScreenNumber=100)
+                                    ScreenNumber=100, SystemName="DEV", Client="100",
+                                    User="TESTUSER", SystemSessionId="S1")
+        self.Id = SESSION.rstrip("/")
         self.tree, self.asked = tree, []
 
     def findById(self, element_id, *_):  # noqa: N802 - COM name
@@ -277,6 +279,15 @@ class TestControls:
             "id": f"{USR}/cntlG/shell", "kind": "GridView", "title": "Stock",
             "rows": 94, "columns": ["MATNR", "WERKS"]}]
 
+    def test_the_selection_is_shown_when_there_is_one(self):
+        grid = Element("GuiShell", "shell", SubType="GridView", FirstVisibleRow=20,
+                       SelectedRows="21-22")
+        tree = Element("GuiShell", "shell[1]", SubType="Tree", SelectedNode="  12")
+        assert look(main_window(grid, tree))["controls"] == [
+            {"id": f"{USR}/shell", "kind": "GridView", "first_visible_row": 20,
+             "selected_rows": "21-22"},
+            {"id": f"{USR}/shell[1]", "kind": "Tree", "selected_node": "  12"}]
+
     def test_a_grid_with_many_columns_says_how_many(self):
         names = Children([f"C{i}" for i in range(60)])
         grid = Element("GuiShell", "shell", SubType="GridView", RowCount=1,
@@ -371,6 +382,135 @@ class TestLimits:
         result = look(main_window(*boxes))
         assert result["left_out"] == {"choices": 10}
         assert [box.reads for box in boxes] == [1] * 60 + [0] * 10
+
+
+class TestScreenId:
+    """The same screen gives the same screen_id, any other one another."""
+
+    @staticmethod
+    def _parts():
+        """A screen with one of everything, as named elements."""
+        rows = [["A1", "B1"], ["A2", "B2"], ["A3", "B3"]]
+        grid = Element("GuiShell", "shell", SubType="GridView", RowCount=3, ColumnCount=2,
+                       ColumnOrder=Children(["A", "B"]), FirstVisibleRow=0, SelectedRows="",
+                       CurrentCellRow=0, CurrentCellColumn="A")
+        grid.rows = rows
+        grid.GetCellValue = lambda row, column: grid.rows[row]["AB".index(column)]
+        tree = Element("GuiShell", "shell[1]", SubType="Tree", TopNode="1", SelectedNode="")
+        tree.texts = {"1": "Root"}
+        tree.GetNodeTextByKey = lambda key: tree.texts[key]
+        cell = Element("GuiTextField", "txtT-A[0,0]", Text="cell")
+        return SimpleNamespace(
+            field=Element("GuiTextField", "txtX", Text="old", Changeable=True, **at(5, 40)),
+            box=Element("GuiCheckBox", "chkB", Selected=False, Changeable=True, **at(5, 80)),
+            cell=cell, grid=grid, tree=tree,
+            table=Element("GuiTableControl", "tblT", cell, RowCount=5, VisibleRowCount=1,
+                          VerticalScrollbar=SimpleNamespace(Position=0)),
+            word=Element("GuiLabel", "lbl[1,3]", Text="word"),
+            editor=Element("GuiShell", "shell[2]", SubType="TextEdit", Text="note"),
+        )
+
+    def _screen(self, **kwargs):
+        parts = self._parts()
+        on_screen = [part for name, part in vars(parts).items() if name != "cell"]
+        session = Session(main_window(*on_screen), **kwargs)
+        return parts, session, controller(session)
+
+    @staticmethod
+    def _text(element, value):
+        element.Text = element.props["Text"] = value
+
+    def test_the_same_screen_gives_the_same_one(self):
+        _, _, ctrl = self._screen()
+        first = ctrl.look()["screen_id"]
+        assert len(first) == 16
+        assert ctrl.look()["screen_id"] == first
+        assert self._screen()[2].look()["screen_id"] == first  # no state in the server
+
+    CHANGES = {
+        "a value": lambda t, p, s: t._text(p.field, "new"),
+        "a field that is locked": lambda t, p, s: p.field.props.update(Changeable=False),
+        "a checkbox": lambda t, p, s: setattr(p.box, "_selected", True),
+        "a table cell": lambda t, p, s: t._text(p.cell, "other"),
+        "a scrolled table": lambda t, p, s: setattr(p.table.VerticalScrollbar, "Position", 1),
+        "a word of a list": lambda t, p, s: t._text(p.word, "other"),
+        "a sorted grid": lambda t, p, s: p.grid.rows.reverse(),
+        "a scrolled grid": lambda t, p, s: setattr(p.grid, "FirstVisibleRow", 1),
+        "a selected row": lambda t, p, s: setattr(p.grid, "SelectedRows", "1"),
+        "the current cell": lambda t, p, s: setattr(p.grid, "CurrentCellRow", 1),
+        "a selected node": lambda t, p, s: setattr(p.tree, "SelectedNode", "1"),
+        "another tree": lambda t, p, s: p.tree.texts.update({"1": "Other"}),
+        # The object tree gives an editor's class as its text, not the content.
+        "the text of an editor": lambda t, p, s: setattr(p.editor, "Text", "other"),
+        "a table cell that opens": lambda t, p, s: p.cell.props.update(Changeable=True),
+        "the title": lambda t, p, s: t._text(s.windows[0], "Change Material"),
+        "the screen number": lambda t, p, s: setattr(s.Info, "ScreenNumber", 200),
+        "another logon": lambda t, p, s: setattr(s.Info, "SystemSessionId", "S2"),
+        "another client": lambda t, p, s: setattr(s.Info, "Client", "200"),
+        "another session": lambda t, p, s: setattr(s, "Id", "/app/con[0]/ses[1]"),
+        "the cursor": lambda t, p, s: setattr(s.windows[0], "SystemFocus", p.field),
+        "a command that waits": lambda t, p, s: t._text(
+            s.findById("wnd[0]/tbar[0]/okcd"), "/nSE38"),
+    }
+
+    @pytest.mark.parametrize("change", CHANGES)
+    def test_a_change_gives_another_one(self, change):
+        parts, session, ctrl = self._screen()
+        first = ctrl.look()["screen_id"]
+        self.CHANGES[change](self, parts, session)
+        same, now = ctrl.same_screen(first)
+        assert not same
+        assert now["screen_id"] != first
+        assert ctrl.same_screen(now["screen_id"])[0]
+
+    def test_a_popup_gives_another_one(self):
+        main = main_window(label("Material"))
+        first = look(main)["screen_id"]
+        assert look(main, popup(label("Hint")))["screen_id"] != first
+
+    def test_a_message_and_a_new_session_do_not_count(self):
+        _, _, ctrl = self._screen()
+        first = ctrl.look()["screen_id"]
+        info = ctrl.get_screen_info
+        ctrl.get_screen_info = lambda **kwargs: {
+            **info(**kwargs), "message": "Saved", "message_type": "S",
+            "message_id": "MM", "message_number": "001", "message_has_long_text": True,
+            "message_as_popup": True, "new_sessions": [{"n": 1}], "new_sessions_note": "x"}
+        now = ctrl.look()
+        assert now["message"] == "Saved" and now["new_sessions"]
+        assert now["screen_id"] == first
+
+    def test_a_moved_element_does_not_count(self):
+        parts, _, ctrl = self._screen()
+        first = ctrl.look()["screen_id"]
+        parts.field.props["Top"] += 1
+        assert ctrl.look()["screen_id"] == first
+
+    @pytest.mark.parametrize("type_, path", [
+        ("GuiPasswordField", "txtANY"), ("GuiTextField", "txtNEW_PASSWORD")])
+    @pytest.mark.parametrize("tree", [True, False])
+    def test_a_password_does_not_go_into_it(self, tree, type_, path):
+        # A hash of a short secret could be tried out.
+        secret = Element(type_, path, Text="one", Changeable=True, **at(5, 40))
+        ctrl = controller(Session(main_window(secret), tree=tree))
+        first = ctrl.look()["screen_id"]
+        self._text(secret, "two")
+        assert ctrl.look()["screen_id"] == first
+        self._text(secret, "")
+        assert ctrl.look()["screen_id"] != first
+
+    def test_nothing_is_the_same_as_no_id(self):
+        _, _, ctrl = self._screen()
+        assert ctrl.same_screen("")[0] is False
+        ctrl.get_screen_info = lambda include_popup: {"error": "Could not read"}
+        assert ctrl.same_screen(None) == (False, {"error": "Could not read"})
+
+    def test_without_the_object_tree_what_is_shown_counts(self):
+        parts, _, ctrl = self._screen(tree=False)
+        first = ctrl.look()["screen_id"]
+        assert ctrl.look()["screen_id"] == first
+        self._text(parts.field, "new")
+        assert ctrl.look()["screen_id"] != first
 
 
 class TestWithoutTheObjectTree:
