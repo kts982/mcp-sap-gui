@@ -6,7 +6,7 @@ Every release and what changed for someone running the server. The [GitHub relea
 
 ### Added
 
-- **A plugin for Claude Code, GitHub Copilot CLI and Codex CLI.** It installs the server in a fixed version and four skills: `sap-setup` (checks the PC, SAP GUI Scripting, the confirmation questions and your rules), `sap-status`, `sap-explore`, and `sap-test-evidence` (goes through test steps, compares the values and saves one marked screenshot per step). In Claude Code: `claude plugin marketplace add kts982/mcp-sap-gui`, then `claude plugin install mcp-sap-gui@kts982`. The server starts with its default settings, so nothing asks less than before. If you added the server by hand with options of your own, keep that entry and leave the plugin out: in Claude Code both would run. ([Plugin](plugin/README.md))
+- **A plugin for Claude Code, GitHub Copilot CLI and Codex CLI.** It came out after 0.7.2, starts that version and needs no newer one. It installs the server in this fixed version and four skills: `sap-setup` (checks the PC, SAP GUI Scripting, the confirmation questions and your rules), `sap-status`, `sap-explore`, and `sap-test-evidence` (goes through test steps, compares the values and saves one marked screenshot per step). In Claude Code: `claude plugin marketplace add kts982/mcp-sap-gui`, then `claude plugin install mcp-sap-gui@kts982`. The server starts with its default settings, so nothing asks less than before. If you added the server by hand with options of your own, keep that entry and leave the plugin out: in Claude Code both would run. ([Plugin](plugin/README.md))
 
 ## 0.7.2 — 2027-01-02
 

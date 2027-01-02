@@ -15,7 +15,7 @@ on your own: show the user the command or the page, and let them decide.
 Run this in a terminal. It looks at the PC and at SAP GUI and changes nothing:
 
 ```powershell
-uvx "mcp-sap-gui[screenshots]==0.7.1" --doctor
+uvx "mcp-sap-gui[screenshots]==0.7.2" --doctor
 ```
 
 If you have no terminal here, or yours is a sandbox, ask the user to run it in
