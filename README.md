@@ -81,7 +81,7 @@ Details for admins, Basis and security teams: [Security guide](https://github.co
 
 ## What's new
 
-**0.7.2** adds `--doctor`, a check of the setup that says what is missing on the PC and what to do about it. When SAP GUI takes an action and changes nothing, for example in a cell or checkbox that is only shown, the assistant now gets a refusal and not a success. A screenshot no longer depends on what lies in front of the SAP window. Every change, with the security fixes: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
+**0.7.3** fixes a call that could end SAP Logon with every open window: a wrong path to a tree node. The assistant can now read the source in the ABAP editor (SE38, SE37, SE24) and choose the object type in SE80, and it is told when a transaction did not start. There is also a [plugin](https://github.com/kts982/mcp-sap-gui/blob/master/plugin/README.md) for Claude Code, GitHub Copilot CLI and Codex CLI. Every change: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
 
 ## Contributing
 

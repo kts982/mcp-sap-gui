@@ -1216,6 +1216,10 @@ class DiscoveryMixin:
                 # Its Text is only the ProgID ("SAP.HTMLControl.1").
                 self._read_html_viewer(shell, result)
                 return result
+            if sub_type == "AbapEditor":
+                # Its Text, too, is only a ProgID.
+                result["note"] = "sap_read_textedit reads the source in this editor."
+                return result
 
             # Generic fallback: Text property
             try:

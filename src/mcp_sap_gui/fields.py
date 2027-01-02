@@ -19,6 +19,10 @@ _CHOICE_CLOSED = {
     "error": "This checkbox or radio button does not take input. Nothing was changed.",
     "error_code": "not_changeable"}
 
+_EDITOR_NOT_WRITTEN = {
+    "error": "This is the ABAP editor: its source can be read with "
+             "sap_read_textedit, not written. Nothing was changed."}
+
 
 class FieldsMixin:
     """Mixin for field operations on SAP GUI screens."""
@@ -27,6 +31,25 @@ class FieldsMixin:
     # a table-control cell. Telling it from the ID costs no COM call per
     # field, which counts in a batch of table cells.
     _COMBOBOX_ID_RE = re.compile(r"/cmb[^/]*$")
+    _SHELL_ID_RE = re.compile(r"/shell[^/]*$")
+
+    # Lines of ABAP source in one answer when the caller names no number.
+    _SOURCE_LINES = 500
+
+    def _control_kind(self, element, element_id: str) -> str:
+        """SubType of a control (GuiShell), "" for any other element."""
+        if not self._SHELL_ID_RE.search(element_id):
+            return ""
+        try:
+            kind = element.SubType
+        except Exception:
+            return ""
+        return kind if isinstance(kind, str) else ""
+
+    def _is_dropdown(self, element, element_id: str) -> bool:
+        """A dropdown field, or the dropdown control (object type in SE80)."""
+        return (self._COMBOBOX_ID_RE.search(element_id) is not None
+                or self._control_kind(element, element_id) == "ComboBox")
 
     @staticmethod
     def _combobox_text(combobox) -> str:
@@ -48,19 +71,25 @@ class FieldsMixin:
         """
         wanted = str(wanted)
         try:
-            # Most callers pass a key: one COM call instead of reading every
-            # entry. An unknown key raises.
-            combobox.Key = wanted
-            return wanted, self._combobox_text(combobox)
+            control = combobox.SubType == "ComboBox"
         except Exception:
-            pass
+            control = False
+        if not control:
+            try:
+                # Most callers pass a key: one COM call instead of reading
+                # every entry. An unknown key raises.
+                combobox.Key = wanted
+                return wanted, self._combobox_text(combobox)
+            except Exception:
+                pass
 
         entries = combobox.Entries
         pairs = []
         for i in range(entries.Count):
             entry = entries(i)
             pairs.append((str(entry.Key), str(entry.Value)))
-        target = wanted.strip()
+        # The dropdown control shows two spaces between key and text.
+        target = " ".join(wanted.split()) if control else wanted.strip()
         for matches in (
             lambda key, text: key.strip() == target,
             lambda key, text: text.strip() == target,
@@ -68,7 +97,14 @@ class FieldsMixin:
         ):
             for key, text in pairs:
                 if matches(key, text):
-                    combobox.Key = key
+                    if control:
+                        combobox.Selected = key
+                        # It keeps the old entry without an error when it
+                        # does not take the new one (seen live, SE80).
+                        if str(combobox.Selected) != key:
+                            raise RuntimeError("the dropdown did not take the entry")
+                    else:
+                        combobox.Key = key
                     return key, text.strip()
         return None
 
@@ -166,9 +202,11 @@ class FieldsMixin:
 
         try:
             element = self._find_element(field_id)
-            if self._COMBOBOX_ID_RE.search(field_id):
+            if self._is_dropdown(element, field_id):
                 return self._select_entry_result({"field_id": field_id},
                                                  element, value)
+            if self._control_kind(element, field_id) == "AbapEditor":
+                return {"field_id": field_id, **_EDITOR_NOT_WRITTEN}
             refusal = self._write_refusal(element, field_id, value)
             if refusal is not None:
                 # Not written: the field keeps what it had. Never truncate.
@@ -444,10 +482,17 @@ class FieldsMixin:
                     "key": entry.Key,
                     "value": entry.Value,
                 })
+            if self._control_kind(combo, combobox_id) == "ComboBox":
+                current_key = str(combo.Selected)
+                current_value = next((str(entry["value"]).strip() for entry in entries
+                                      if entry["key"] == current_key), "")
+            else:
+                current_key = getattr(combo, 'Key', '')
+                current_value = self._combobox_text(combo)
             return {
                 "combobox_id": combobox_id,
-                "current_key": getattr(combo, 'Key', ''),
-                "current_value": self._combobox_text(combo),
+                "current_key": current_key,
+                "current_value": current_value,
                 "entry_count": len(entries),
                 "entries": entries,
             }
@@ -526,7 +571,7 @@ class FieldsMixin:
                     results[field_id] = "skipped: read-only"
                     skipped += 1
                     continue
-                if self._COMBOBOX_ID_RE.search(field_id):
+                if self._is_dropdown(element, field_id):
                     round_trip = True
                     if self._choose_combobox_entry(element, value) is None:
                         results[field_id] = (
@@ -647,45 +692,63 @@ class FieldsMixin:
             validation["highlighted_fields"] = highlighted
         return validation
 
-    def read_textedit(self, textedit_id: str, max_lines: int = 0) -> Dict[str, Any]:
+    def read_textedit(self, textedit_id: str, max_lines: int = 0,
+                      start_line: int = 1) -> Dict[str, Any]:
         """
-        Read the content of a multiline text editor (GuiTextedit).
+        Read a multiline text editor (GuiTextedit) or the ABAP editor.
 
         Args:
             textedit_id: SAP GUI textedit ID
-            max_lines: Maximum lines to return (0 = all lines)
+            max_lines: Maximum lines to return (0 = all lines, in the ABAP
+                editor _SOURCE_LINES)
+            start_line: First line to return, counted from 1
 
         Returns:
-            Dict with full text and line count
+            Dict with the text and the line count. ``next_start_line`` when
+            lines follow.
         """
         self._require_session()
 
         try:
             textedit = self._find_element(textedit_id)
-            line_count = textedit.LineCount
-
-            read_count = line_count
-            truncated = False
-            if max_lines > 0 and line_count > max_lines:
-                read_count = max_lines
-                truncated = True
+            # The ABAP editor has methods of its own, and its lines start at 1.
+            source = self._control_kind(textedit, textedit_id) == "AbapEditor"
+            total = int(textedit.GetLineCount()) if source else textedit.LineCount
+            first = max(start_line, 1)
+            if first > max(total, 1):
+                return {"textedit_id": textedit_id, "total_lines": total,
+                        "error": f"start_line is {first}, the text has {total} line(s)"}
+            if source and max_lines <= 0:
+                max_lines = self._SOURCE_LINES
+            last = min(total, first + max_lines - 1) if max_lines > 0 else total
 
             lines = []
-            for i in range(read_count):
+            for number in range(first, last + 1):
+                if source:
+                    # A line that cannot be read fails the call: a gap in a
+                    # source would look like an empty line.
+                    lines.append(str(textedit.GetLineText(number)))
+                    continue
                 try:
-                    lines.append(textedit.GetLineText(i))
+                    lines.append(textedit.GetLineText(number - 1))
                 except Exception:
                     lines.append("")
 
             result: Dict[str, Any] = {
                 "textedit_id": textedit_id,
-                "line_count": read_count,
+                "line_count": len(lines),
                 "text": "\n".join(lines),
-                "changeable": getattr(textedit, 'Changeable', None),
             }
-            if truncated:
+            if not source:
+                # The ABAP editor says True in display mode, too (seen live).
+                result["changeable"] = getattr(textedit, 'Changeable', None)
+            if first > 1:
+                result["start_line"] = first
+            if source or len(lines) < total:
+                result["total_lines"] = total
+            if last < total:
                 result["truncated"] = True
-                result["total_lines"] = line_count
+                result["next_start_line"] = last + 1
             return result
         except Exception as e:
             return self._error_result(
@@ -713,6 +776,12 @@ class FieldsMixin:
 
         try:
             textedit = self._find_element(textedit_id)
+            kind = self._control_kind(textedit, textedit_id)
+            if kind == "ComboBox":
+                return self._select_entry_result({"textedit_id": textedit_id},
+                                                 textedit, text)
+            if kind == "AbapEditor":
+                return {"textedit_id": textedit_id, **_EDITOR_NOT_WRITTEN}
             try:
                 textedit.Text = text
             except Exception:

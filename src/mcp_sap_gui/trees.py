@@ -6,6 +6,7 @@ SAP GUI tree controls (SimpleTree, ListTree, ColumnTree).
 """
 
 import logging
+import re
 from typing import Any, Dict, List, Optional, Set
 
 from .controller import acts_on
@@ -40,6 +41,11 @@ _NODE_DOUBLE_CLICK = 25
 # adds to the selection there instead of replacing it.
 _MULTIPLE_SELECTION_MODES = (1, 3)
 
+# What FindNodeKeyByPath may get. A level of 20 or more characters ends SAP
+# Logon with every window in it (SAP GUI 8.10), so a level has at most 9
+# digits, and the texts of the nodes, which a caller easily sends here,
+# never reach SAP.
+_NODE_PATH = re.compile(r"[1-9][0-9]{0,8}(?:\\[1-9][0-9]{0,8})*")
 _STALE_NODE_KEY = (
     "Node key {key!r} is not in the tree (any more). Some trees number "
     "their nodes anew after every round trip (SE19 does): read the tree "
@@ -178,6 +184,29 @@ class TreesMixin:
             return result
         return self._error_result(context, exc, fallback)
 
+    def _open_folders_above(self, tree, node_key: str) -> List[str]:
+        """Open the closed folders above a node, as a user has to before
+        they can click it; returns their keys, the outermost first.
+
+        On a node in a closed folder SAP GUI takes a selection and a
+        double-click without an error, and some trees then do nothing (the
+        fields of "Dynamic Selections", seen live on 8.10).
+        """
+        closed: List[str] = []
+        seen = {node_key}
+        try:
+            parent = tree.GetParent(node_key)
+            while isinstance(parent, str) and parent and parent not in seen:
+                seen.add(parent)
+                if tree.IsFolderExpanded(parent) is False:
+                    closed.insert(0, parent)
+                parent = tree.GetParent(parent)
+            for folder in closed:
+                tree.ExpandNode(folder)
+        except Exception as e:
+            logger.debug("Folders above %r not opened: %s", node_key, e)
+        return closed
+
     def _text_item(self, tree, node_key: str) -> str:
         """The item that shows the node's text: where a mouse double-click lands.
 
@@ -228,9 +257,13 @@ class TreesMixin:
         a node double-click, and the other way round.
         """
         tree = self._find_element(tree_id)
+        result: Dict[str, Any] = {}
+        opened = self._open_folders_above(tree, node_key)
+        if opened:
+            result["folders_opened"] = opened
+            tree = self._find_element(tree_id)
         events = self._tree_events(tree)
         send_item = bool(item_name)
-        result: Dict[str, Any] = {}
         if events is not None:
             has_node = _NODE_DOUBLE_CLICK in events
             has_item = _ITEM_DOUBLE_CLICK in events
@@ -508,12 +541,16 @@ class TreesMixin:
 
         try:
             tree = self._find_element(tree_id)
+            opened = self._open_folders_above(tree, node_key)
+            if opened:
+                tree = self._find_element(tree_id)
             tree.SelectNode(node_key)
 
             return {
                 "tree_id": tree_id,
                 "node_key": node_key,
                 "status": "selected",
+                **({"folders_opened": opened} if opened else {}),
                 "screen": self.get_screen_info(),
             }
         except Exception as e:
@@ -615,6 +652,9 @@ class TreesMixin:
 
         try:
             tree = self._find_element(tree_id)
+            opened = self._open_folders_above(tree, node_key)
+            if opened:
+                tree = self._find_element(tree_id)
             tree.ClickLink(node_key, item_name)
 
             result = {
@@ -622,6 +662,7 @@ class TreesMixin:
                 "node_key": node_key,
                 "item_name": item_name,
                 "status": "clicked",
+                **({"folders_opened": opened} if opened else {}),
             }
             if self._node_key_gone(tree_id, node_key):
                 result["node_keys_changed"] = True
@@ -926,9 +967,27 @@ class TreesMixin:
         """
         self._require_session()
 
+        if not _NODE_PATH.fullmatch(path):
+            return {
+                "tree_id": tree_id,
+                "path": path,
+                "error": (
+                    "The path is made of positions, not of node texts: numbers "
+                    "from 1, separated by a backslash, such as 2\\1\\2. Nothing "
+                    "was sent to SAP. To find a node by its text use "
+                    "sap_search_tree_nodes."
+                ),
+            }
+
         try:
             tree = self._find_element(tree_id)
             node_key = tree.FindNodeKeyByPath(path)
+            if not node_key:
+                return {
+                    "tree_id": tree_id,
+                    "path": path,
+                    "error": "No node at this path: the tree has fewer nodes or levels.",
+                }
 
             return {
                 "tree_id": tree_id,
