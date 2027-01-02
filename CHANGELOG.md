@@ -35,6 +35,7 @@ Every release and what changed for someone running the server. The [GitHub relea
 
 ### Dependencies
 
+- `pillow` 13.0.0 → 13.1.0, and the `screenshots` extra now asks for at least 13.1.0, so a new installation has it. It fixes CVE-2026-137940 ([GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9), which had no fixed version when 0.7.1 came out) and the other advisories listed in the [Pillow 13.1.0 notes](https://github.com/python-pillow/Pillow/blob/13.1.0/docs/releasenotes/13.1.0.rst). Almost all are in reading or writing image files of other kinds and in functions this server does not call; it opens only the PNG images it took of the SAP window. Screenshots, marks, captions and the `sap_preview` image come out the same, pixel for pixel.
 - `fastmcp` 4.2.11 → 4.2.12 and `mcp` 2.3.0 → 2.4.1 in the lock file, for a source checkout, and `prefab-ui` 0.20.2 → 0.22.0 for the `apps` extra, which FastMCP 4.2.12 asks for. Until now that extra kept FastMCP at 4.2.11; an installation without it takes the newest version in the accepted range `>=4.1.3,<4.3`, so it may have 4.2.12 already. The security fixes in FastMCP 4.2.12 are in parts this server does not use (saved OAuth logins, FastAPI dependencies). Nothing changes in what the server does: the tests pass on both protocol versions, and the `sap_preview` card looks the same as before. With `--code-mode`, a script can now also read the server's guide for assistants; SAP is reached through the tools only, as before.
 
 ## 0.7.1 — 2026-12-24

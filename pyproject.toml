@@ -39,7 +39,7 @@ dependencies = [
 
 [project.optional-dependencies]
 screenshots = [
-    "pillow>=13.0.0",
+    "pillow>=13.1.0",
 ]
 dev = [
     "pytest>=7.0.0",
