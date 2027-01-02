@@ -1,6 +1,6 @@
 # Tool Catalog
 
-`mcp-sap-gui` currently exposes **63 MCP tools**. This page is the reference for developers and for anyone who wants to know what the assistant can call; how to use the server is in [Getting started](GETTING_STARTED.md).
+`mcp-sap-gui` currently exposes **64 MCP tools**. This page is the reference for developers and for anyone who wants to know what the assistant can call; how to use the server is in [Getting started](GETTING_STARTED.md).
 
 Two practical rules:
 
@@ -63,6 +63,7 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 | `sap_get_screen_info` | Read current screen info including transaction, program, screen number, title, status, and active window. `message_has_long_text` / `message_as_popup` appear when set, and so do `subscreens` (the sub-screens on the window as `program:dynnr`, outer first: an RF step, a tab page or a detail area, which `program` / `screen_number` do not show) `cursor` (the ID of the field the cursor is in; a redisplay without a message, e.g. for an empty required field, moves it) and `buttons` (the pushbuttons with a text in the main window's user area as `{ID: text}`: RF menu pages differ only in these, and an F-key button can change its meaning, "F1 Logoff" or "F1 Save"; left out above 15 buttons). Every action response carries the same screen info |
 | `sap_look` | See the whole screen in one read: fields with their labels and values, checkboxes and radio buttons, tabs, enabled buttons, grids, tables and trees, and the keys the screen accepts. With a popup open it shows the popup only. See [One Read Of The Screen](#one-read-of-the-screen) |
 | `sap_act` | Do several steps on the screen in one call: fill fields, then one action, and get the next screen back. Each step is checked, asked about and logged like the single tool it stands for. See [Several Steps In One Call](#several-steps-in-one-call) |
+| `sap_assert` | *Experimental.* Compare values on the screen with expected ones: `passed`, `failed` or `error` for each. Reads only. See [Checks With A Verdict](#checks-with-a-verdict) |
 
 ## Fields And UI Elements
 
@@ -261,6 +262,41 @@ What the `screen_id` does not notice: a row selected in a table control and scro
 `stopped`, `refused` and `unknown` are MCP errors, also with `--no-strict-errors`.
 
 With [`--compact-tools`](CONFIGURATION.md#short-tool-list) the tools in the right column of the step table are not in the list; `sap_act` stands for them.
+
+`checks` takes checks in the form of `sap_assert` (next section) and makes them on the screen the steps led to, when every step ran: also after a `sap_error`, which can be what a test expects. The answer then has `checks` and `all_passed`; `outcome` stays what it is. When a step was not done, `checks` is `not_run`. A check that cannot be read as one refuses the whole call before its first step.
+
+### Checks With A Verdict
+
+`sap_assert` compares up to 50 values on the screen with expected ones. It is for test steps and test evidence: the server compares, not the model, so the result is the same every time, and the verdicts stand in the [audit log](SECURITY_GUIDE.md#audit-log). It is experimental: its form can still change.
+
+```json
+{"checks": [
+  {"field": "wnd[0]/usr/ctxtWAERS", "expected": "EUR"},
+  {"field": "wnd[0]/usr/chkLOCKED", "expected": false},
+  {"field": "wnd[0]/sbar", "contains": "saved"},
+  {"cell": "wnd[0]/usr/cntlGRID1/shellcont/shell", "row": 0, "column": "PRICE",
+   "expected": 1234.5, "tolerance": 0.01},
+  {"row_count": "wnd[0]/usr/cntlGRID1/shellcont/shell", "expected": 3}]}
+```
+
+| What is checked | How |
+|---|---|
+| `field` | A text field, a label, the status bar (`wnd[0]/sbar`), the title of a window (`wnd[0]`), a text editor; a dropdown by the key or the text of its entry; a checkbox or a radio button with `true` or `false` |
+| `cell` with `row` and `column` | A cell of an ALV grid (column by its technical name) or of a table control (by its name, or by its title when only one column has it) |
+| `row_count` | The rows of a grid, totals lines included, or of a table control, empty lines included |
+
+- **A text** (`"1234"`) is compared exactly, upper and lower case and leading zeros included. Only the blanks around it do not count. `contains` in place of `expected` asks whether the text has this in it.
+- **A number** (`1234.5`, without quotes) is compared as a number: `1.234,50`, `1 234,50` and `12,50-` are read as SAP writes them. `1.234` can be one number or the other, depending on the user's settings in SAP: this is never guessed, and the check is an `error` until `decimal_separator` (`"."` or `","`) says which. `tolerance` allows a difference.
+- **`row` counts from 0 from the top of the table**, as in `sap_read_table`. A table control is not scrolled: its row has to be on the screen. A grid is scrolled to the row and back.
+
+| `verdict` | Meaning |
+|---|---|
+| `passed`, `failed` | The value was read and compared; `actual` shows it |
+| `error` | It was not compared, and `error` says why: the element is not there or has no value of its own, the value is no number, a checkbox was compared with a text, a key of the check is misspelt. The other checks are made all the same |
+
+`all_passed` is true only when every check passed. A failed check is a result and no MCP error.
+
+**What `passed` says:** the element you named showed this value at this moment. It does not say that the process is right, and a later screen can show something else.
 
 ### Popup Handling
 

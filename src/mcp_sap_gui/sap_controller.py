@@ -17,6 +17,7 @@ Reference:
 
 # Re-export all public symbols so existing imports continue to work:
 #   from mcp_sap_gui.sap_controller import SAPGUIController, VKey, ...
+from .checks import ChecksMixin
 from .commits import CommitsMixin
 from .controller import SAPGUIControllerBase
 from .discovery import DiscoveryMixin
@@ -42,6 +43,7 @@ class SAPGUIController(
     TreesMixin,
     DiscoveryMixin,
     LookMixin,
+    ChecksMixin,
     CommitsMixin,
     SAPGUIControllerBase,
 ):
@@ -59,6 +61,7 @@ class SAPGUIController(
     - TreesMixin: tree reading, expand/collapse, node interaction
     - DiscoveryMixin: popups, toolbars, shell, screen elements, screenshots
     - LookMixin: the whole screen in one read
+    - ChecksMixin: values compared with expected ones
     - CommitsMixin: what looks like a save or a post, for "save": "deny"
 
     Example usage:

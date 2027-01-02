@@ -65,6 +65,6 @@ So a value that you asked to hide is never saved unhidden because it could not b
 
 - **It covers the elements you name, and only those.** The same value in the window title, in the status bar or in another field stays visible. Look at the image before you pass it on.
 - **It changes the image, not what the assistant can read.** The image the assistant gets is the masked one, but it can still read the field itself with its other tools.
-- **A caption is a text, not a check.** For test evidence, have the assistant read the value and compare it with the expected one, and let it write the result into the caption.
+- **A caption is a text, not a check.** For test evidence, have the assistant compare the value with the expected one (`sap_assert` gives the verdict, see [Checks with a verdict](TOOLS.md#checks-with-a-verdict)) and write the result into the caption.
 
 With `--audit-log`, each screenshot has its line, with the file name and the options: [Audit log](SECURITY_GUIDE.md#audit-log).

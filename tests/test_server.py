@@ -694,7 +694,7 @@ class TestToolRegistration:
             # Toolbar discovery
             "sap_get_toolbar_buttons",
             # The whole screen in one read
-            "sap_look", "sap_act",
+            "sap_look", "sap_act", "sap_assert",
             # Shell content
             "sap_read_shell_content", "sap_read_list",
             # Tree
@@ -779,7 +779,7 @@ class TestToolRegistration:
         read_only_tools = {
             "sap_connect_existing", "sap_list_connections",
             "sap_get_session_info",
-            "sap_get_screen_info", "sap_look", "sap_read_field",
+            "sap_get_screen_info", "sap_look", "sap_assert", "sap_read_field",
             "sap_get_combobox_entries", "sap_read_textedit", "sap_read_table",
             "sap_get_alv_toolbar", "sap_get_column_info", "sap_get_current_cell",
             "sap_get_table_control_row_info", "sap_get_cell_info",

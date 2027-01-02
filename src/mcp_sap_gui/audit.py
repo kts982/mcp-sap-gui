@@ -48,10 +48,11 @@ def _is_secret_key(key: Any) -> bool:
 
 
 # Arguments that carry what is written into the target another argument names
-# (sap_set_field's value, sap_set_textedit's text, sap_modify_cell's value).
-_WRITTEN_VALUE_KEYS = frozenset({"value", "text"})
+# (sap_set_field's value, sap_set_textedit's text, sap_modify_cell's value), or
+# what a check expects there.
+_WRITTEN_VALUE_KEYS = frozenset({"value", "text", "expected", "contains"})
 # The other arguments of the tools that hold a text or a number, beside the
-# element IDs ("..._id"), and those of a step of sap_act;
+# element IDs ("..._id"), and those of a step of sap_act and of a check;
 # tests/test_audit_masking.py compares both. What stands
 # next to a secret-looking target under a name no tool has may be what was to
 # be written there (seen: "val"). The call fails, but its line is written.
@@ -62,6 +63,7 @@ _KNOWN_KEYS = frozenset("""
     session_index start_line start_row system system_description target task tcode
     transaction type_filter user workflow
     answer button do item select start to
+    checks decimal_separator tolerance
 """.split())
 
 
@@ -93,11 +95,36 @@ def _mask_secrets(args: dict[str, Any]) -> dict[str, Any]:
     return _mask_object(args)
 
 
+def _names_a_secret(value: Any) -> bool:
+    """Whether *value* names a target that looks secret: the text does, or
+    one in a list, or the ID or the column in an object. Only the first is a
+    way to call a tool; the line of a call that fails is written, too."""
+    if _like_json(value):
+        try:
+            value = json.loads(value)
+        except (ValueError, RecursionError):
+            return False
+    if isinstance(value, Mapping):
+        value = [inner for key, inner in value.items()
+                 if key == "column" or key == "id" or str(key).endswith("_id")]
+    if isinstance(value, (list, tuple)):
+        return any(isinstance(item, str) and _is_secret_key(item) for item in value)
+    return isinstance(value, str) and _is_secret_key(value)
+
+
+def _verdicts(structured: Any) -> list[str] | None:
+    """The verdict of each check in a result (``sap_assert``, ``sap_act``),
+    without what was read: the log holds what was asked and done."""
+    checks = structured.get("checks") if isinstance(structured, Mapping) else None
+    if not isinstance(checks, list):
+        return None
+    return [str(one.get("verdict")) if isinstance(one, Mapping) else "error" for one in checks]
+
+
 def _mask_object(args: Mapping[Any, Any], secret_target: bool = False) -> dict[Any, Any]:
     secret_target = secret_target or any(
-        isinstance(value, str) and _is_secret_key(value)
-        for key, value in args.items()
-        if key not in _WRITTEN_VALUE_KEYS and not _like_json(value)
+        _names_a_secret(value) for key, value in args.items()
+        if key not in _WRITTEN_VALUE_KEYS
     )
     return {
         key: "***" if (_is_secret_key(key)
@@ -182,6 +209,9 @@ class AuditMiddleware(Middleware):
     carries the reason). Exceptions keep their ``error`` (type) and
     ``error_msg`` keys.
 
+    ``verdicts`` has one word per check the call made (``sap_assert``, the
+    ``checks`` of ``sap_act``), and not the value that was read.
+
     ``sap`` names the system, client and user of the SAP session the chat is
     bound to, from ``identity(fastmcp_context)``: the binding after the call
     (an attach names the system it attached), or before it when the call
@@ -254,9 +284,8 @@ class AuditMiddleware(Middleware):
             # Most SAP failures come back as a normal result with an
             # ``error`` key, not as an exception: the status follows the
             # result, in strict mode and without it.
-            error_msg = result_error(
-                tool_name, getattr(result, "structured_content", None),
-            )
+            structured = getattr(result, "structured_content", None)
+            error_msg = result_error(tool_name, structured)
             failed = error_msg is not None or (
                 isinstance(result, ToolResult) and result.is_error
             )
@@ -274,6 +303,9 @@ class AuditMiddleware(Middleware):
             }
             if error_msg is not None:
                 line["error_msg"] = error_msg
+            verdicts = _verdicts(structured)
+            if verdicts is not None:
+                line["verdicts"] = verdicts
             if sap:
                 line["sap"] = sap
             if protocol:

@@ -184,12 +184,13 @@ class TestSkills:
 
     async def test_every_option_named_exists(self):
         """`option` or `option=value` in backticks is a parameter of a tool the skill names,
-        or a part of sap_look's answer that docs/TOOLS.md names."""
+        or a part of the answer of sap_look or sap_assert that docs/TOOLS.md names."""
         tools = {tool.name: tool for tool in await server.mcp.list_tools()}
         known_results = {"scripting_disabled", "client_declared_dialogs", "rules",
                          "spro_navigate", "field_writes", "uvx", "id"}
         reference = (ROOT / "docs/TOOLS.md").read_text(encoding="utf-8")
-        known_results |= {part for part in ("popup", "buttons", "keys", "controls", "left_out")
+        known_results |= {part for part in ("popup", "buttons", "keys", "controls", "left_out",
+                                       "passed", "error", "actual")
                           if f"`{part}`" in reference}
         for path in SKILLS:
             text = path.read_text(encoding="utf-8")

@@ -183,6 +183,7 @@ NOT_MARKED = {
     "target_problem": "reads",
     "same_screen": "reads",
     "look": "reads",
+    "run_checks": "reads",
 }
 
 

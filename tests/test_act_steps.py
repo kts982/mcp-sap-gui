@@ -319,8 +319,9 @@ async def call(tool, args, *, controller=None, user=None, **settings):
     return result, " ".join(getattr(c, "text", "") for c in result.content), user.asked
 
 
-async def act(*steps, screen_id="one", **kwargs):
-    return await call("sap_act", {"screen_id": screen_id, "steps": list(steps)}, **kwargs)
+async def act(*steps, screen_id="one", checks=None, **kwargs):
+    more = {} if checks is None else {"checks": checks}
+    return await call("sap_act", {"screen_id": screen_id, "steps": list(steps), **more}, **kwargs)
 
 
 def why(tool, result, text):

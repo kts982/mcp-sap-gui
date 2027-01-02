@@ -46,6 +46,7 @@ from . import __version__, doctor
 from .act import ACT_TOOL, Call, StepError, calls_of, run_steps, tables_of
 from .arguments import ArgumentMiddleware
 from .audit import AuditMiddleware
+from .checks import CheckError, all_passed, checks_of
 from .compact import CompactToolsMiddleware, compact_instructions
 from .confirmation import (
     APPROVED_BY_USER,
@@ -518,7 +519,6 @@ writes (batch fills, Save) so the user sees the screen and the pending values.
 when the user named the system. SAP Business Client sessions work too \
 (experimental).
 2. SAP not open: `sap_connect` with the SAP Logon entry.
-3. `sap_get_session_info` shows the current transaction and screen.
 
 ## Screen Discovery
 
@@ -534,6 +534,11 @@ screen (SM34 view clusters, IMG activities) is under `wnd[0]/shellcont`, not \
 Popups often follow button presses, Enter, F8 and double-clicks. `sap_look` and \
 `sap_get_popup_window` give the text, the buttons and a classification; \
 `sap_handle_popup` acts on it.
+
+## Expected Values
+
+In a test ("check that ..."), do not compare values yourself: `sap_assert` \
+gives a verdict for each, `checks` in `sap_act` on the screen after its steps.
 
 ## Tables
 
@@ -558,9 +563,8 @@ the column name (usually "Column1").
 ## Keys and Common Mistakes
 
 Enter confirms, F3 goes back, F8 executes, F11 saves, F12 cancels. F4 is value \
-help on the focused field (`sap_set_focus` first): the popup's classification \
-says what opened (`list`, `date_picker`, `time_picker`, `input_required`), and \
-`sap_get_workflow_guide("search_help", field_id)` covers each. Dropdowns (`cmb`) \
+help on the focused field (`sap_set_focus` first), and \
+`sap_get_workflow_guide("search_help", field_id)` covers what opens. Dropdowns (`cmb`) \
 have no F4: `sap_set_field` takes the entry's key or text. In table maintenance \
 F5 means "New Entries", not refresh: check the toolbar tooltips first.
 """
@@ -1328,6 +1332,13 @@ async def _refusal_of_steps(args, ctx: Context) -> dict | None:
         calls = calls_of(get("steps"))
     except StepError as exc:
         return refused(exc, exc.number)
+    try:  # found out now, and not after the steps
+        checks = checks_of(get("checks")) if get("checks") else []
+    except CheckError as exc:
+        return refused(exc, error_code="wrong_check")
+    for number, check in enumerate(checks, 1):
+        if isinstance(check, CheckError):
+            return refused(f"Check {number}: {check}", error_code="wrong_check")
     for call in calls:
         tool = await ctx.fastmcp.get_tool(call.tool)
         if tool is None:
@@ -3256,8 +3267,8 @@ _KEPT_OF_A_STEP = ("note", "new_session_bound", "confirmed_by_user",
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
-async def sap_act(screen_id: str, steps: list[dict],
-                  ctx: Context) -> dict | InputRequiredResult:
+async def sap_act(screen_id: str, steps: list[dict], ctx: Context,
+                  checks: list[dict] | None = None) -> dict | InputRequiredResult:
     """Do several steps on the current SAP screen in one call: fill fields,
     then one action. Returns the next screen, as sap_look shows it.
 
@@ -3288,13 +3299,18 @@ async def sap_act(screen_id: str, steps: list[dict],
     outcome: done; sap_error (all ran, SAP answered with an error); stopped
     (a step was refused, or the screen changed under the list); refused
     (nothing was done); unknown (it may have reached SAP: read look before
-    you repeat it). steps has ok, failed or not_run for each."""
+    you repeat it). steps has ok, failed or not_run for each.
+
+    checks, in the form of sap_assert, compare values on the screen after the
+    steps: use them when you know its IDs already. They run when all steps
+    ran, change no outcome, and give checks and all_passed."""
     key = _session_key(ctx)
     lock = _act_locks.get(key)
     if lock is None:
         lock = _act_locks[key] = asyncio.Lock()
     async with lock:
-        refused = await _refusal_of_steps({"screen_id": screen_id, "steps": steps}, ctx)
+        refused = await _refusal_of_steps(
+            {"screen_id": screen_id, "steps": steps, "checks": checks}, ctx)
         if refused is not None:
             return refused
         c = _ctrl(ctx)
@@ -3345,7 +3361,10 @@ async def sap_act(screen_id: str, steps: list[dict],
             # what is on that screen must not come with this one.
             refusal = _attach_refusal_of(c)
             if refusal is None:
-                return c.look()
+                look = c.look()
+                if checks and result["outcome"] == "done":
+                    checked.update(_checked(c, checks))
+                return look
             _session_mgr.release(key, close_owned=False)
             return {"error": refusal.replace(_ATTACHED_LEFT, _ATTACHED_BY_A_STEP)}
 
@@ -3353,6 +3372,7 @@ async def sap_act(screen_id: str, steps: list[dict],
                                                asks_apart=asks_apart)
         if question:  # MCP 2026-07-28: the client asks and calls again
             return question[0]
+        checked = {"checks": "not_run"} if checks else {}
         try:
             look = await _com(last_look)
         except Exception as exc:  # noqa: BLE001 - what was done is still told
@@ -3368,7 +3388,8 @@ async def sap_act(screen_id: str, steps: list[dict],
         elif not calls[-1].may_reach_sap or calls[-1].verb == "cell" and calls[-1].writes:
             result["note"] = ("Filled in on the screen. SAP checks it with the "
                               "next key or button.")
-    return {**result, **{k: last[k] for k in _KEPT_OF_A_STEP if last.get(k)}, "look": look}
+    return {**result, **{k: last[k] for k in _KEPT_OF_A_STEP if last.get(k)}, **checked,
+            "look": look}
 
 
 def _sap_answered_with_an_error(before: Mapping, look: Mapping, calls: list[Call]) -> bool:
@@ -3394,6 +3415,45 @@ def _keep_new_sessions(result: Mapping, look: dict) -> None:
             look["new_sessions"] = [*found["new_sessions"], *look.get("new_sessions", ())]
             if found.get("new_sessions_note"):
                 look["new_sessions_note"] = found["new_sessions_note"]
+
+
+def _checked(c, checks: list[dict]) -> dict:
+    """The checks made on the screen as it is now. On the COM thread."""
+    results = c.run_checks(checks_of(checks))
+    return {"all_passed": all_passed(results), "checks": results}
+
+
+@mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
+async def sap_assert(checks: list[dict], ctx: Context) -> dict:
+    """Compare values on the SAP screen with expected ones and get a verdict
+    for each: for test steps and evidence. Experimental. Reads only.
+
+    checks, up to 50, each with one of these and full element IDs:
+      {"field": "wnd[0]/usr/ctxtWAERS", "expected": "EUR"}  field, label,
+        dropdown (key or text), text editor, status bar (wnd[0]/sbar),
+        window title (wnd[0])
+      {"field": "wnd[0]/usr/chkLOCKED", "expected": false}  checkbox, radio
+        button: true or false
+      {"cell": GRID, "row": 0, "column": "PRICE", "expected": 1234.5}
+      {"row_count": GRID, "expected": 3}
+    "contains" in place of "expected": the text has this in it.
+
+    A text is compared exactly, upper and lower case included, without the
+    blanks around it. A number (1234.5, no quotes) is compared as a number,
+    as SAP writes it ("1.234,50", "12,50-"), and can have a "tolerance".
+    "1.234" can be two numbers: only for that give "decimal_separator", "."
+    or ",", as this screen uses it. GRID is an ALV grid or a table control; row counts from 0 from
+    its top, not from the first row shown. A table control is not scrolled,
+    and its row count includes empty lines; a grid's includes total lines.
+
+    verdict: passed, failed, or error (it could not be compared; the others
+    still are). passed says that the element you named showed this value at
+    this moment, not that the process is right."""
+    c = _ctrl(ctx)
+    try:
+        return await _com(lambda: _checked(c, checks))
+    except CheckError as exc:
+        return {"error": str(exc)}
 
 
 # ===========================================================================
