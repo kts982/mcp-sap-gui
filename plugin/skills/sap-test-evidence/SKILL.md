@@ -25,8 +25,10 @@ Say which steps change data in SAP before you start.
 
 ## Each step
 
-1. Do the step. Find the elements on the screen (`sap_get_screen_elements`) and
-   check `screen.active_window` afterwards: `wnd[1]` or higher is a popup.
+1. Do the step: read the screen with `sap_look`, then send the fields and the
+   key or button with `sap_act`. Its answer has the next screen; `popup` in it
+   is an open popup. Take an image of the filled fields in between when the
+   user wants one: then send the key in a call of its own.
 2. Read the value (`sap_read_field`, `sap_read_table`) and compare it with the
    expected one. The screenshot shows the result, it does not check it.
 3. Take the image with `sap_screenshot`:

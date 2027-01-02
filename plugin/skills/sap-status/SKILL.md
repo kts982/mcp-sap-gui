@@ -19,8 +19,7 @@ Read only: no keys, no buttons, no changes.
    one. A "declined" answer means the user said no: stop there.
 3. `sap_get_session_info`: system, client, user, transaction, screen, and the
    `rules` of this system, if there are any.
-4. `sap_get_screen_info`. If `active_window` is `wnd[1]` or higher, a popup is
-   open: read it with `sap_get_popup_window`. Do not answer it.
+4. `sap_look`: title, message and, in `popup`, an open popup. Do not answer it.
 
 Take a `sap_screenshot` only when the user asks for one, or when the calls above
 do not explain what is on the screen.

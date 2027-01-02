@@ -183,11 +183,14 @@ class TestSkills:
         assert named or path.name == "README.md"
 
     async def test_every_option_named_exists(self):
-        """`option` or `option=value` in backticks is a parameter of a tool the skill names."""
+        """`option` or `option=value` in backticks is a parameter of a tool the skill names,
+        or a part of sap_look's answer that docs/TOOLS.md names."""
         tools = {tool.name: tool for tool in await server.mcp.list_tools()}
-        known_results = {"scripting_disabled", "client_declared_dialogs", "active_window",
-                         "depth_limited", "docking_containers", "lists", "rules",
-                         "spro_navigate", "field_writes", "uvx", "wnd", "user_scripting"}
+        known_results = {"scripting_disabled", "client_declared_dialogs", "rules",
+                         "spro_navigate", "field_writes", "uvx", "id"}
+        reference = (ROOT / "docs/TOOLS.md").read_text(encoding="utf-8")
+        known_results |= {part for part in ("popup", "buttons", "keys", "controls", "left_out")
+                          if f"`{part}`" in reference}
         for path in SKILLS:
             text = path.read_text(encoding="utf-8")
             named = set(re.findall(r"\bsap_[a-z_]+", text))

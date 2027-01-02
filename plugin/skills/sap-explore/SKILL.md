@@ -12,23 +12,20 @@ user wants an action, finish the report first and then ask.
 1. Attach with `sap_connect_existing`, unless a session is attached already.
    Pass `system` when the user named one. A "declined" answer means the user
    said no: stop there.
-2. `sap_get_screen_info`. If `active_window` is `wnd[1]` or higher, a popup is
-   open: read it with `sap_get_popup_window`, report it first, and do not answer
-   it.
-3. Input fields: `sap_get_screen_elements` with `changeable_only=true`. If the
-   response has `depth_limited`, raise `max_depth`.
-4. Tables, trees and texts: `sap_get_screen_elements` with
-   `container_id="wnd[0]"`, `type_filter="GuiShell,GuiTableControl"` and
-   `max_depth=30`. Look at `docking_containers` too (a tree beside the screen)
-   and at `lists`: read a classic list with `sap_read_list`.
-5. A table: `sap_read_table` with `columns_only=true` first, then up to 20 rows
+2. `sap_look`: the window on top with its fields, choices, tabs, buttons, grids,
+   tables, trees and keys. When it has `popup`, a popup is open: report it
+   first, and do not answer it. `left_out` counts what a very large screen has
+   beyond that: read the rest with `sap_get_screen_elements`.
+3. Content is read from the `id` of an entry in `controls`. A classic list:
+   `sap_read_list`.
+4. A table: `sap_read_table` with `columns_only=true` first, then up to 20 rows
    of the columns that matter. Say how many rows there are and how many you
    read. Paging through a table control scrolls the user's screen: ask before
    you read more.
-6. A tree: `sap_read_tree` with `max_nodes=50`. Not in SPRO, whose tree has more
+5. A tree: `sap_read_tree` with `max_nodes=50`. Not in SPRO, whose tree has more
    than a thousand nodes: `sap_get_workflow_guide` with `spro_navigate` says how.
-7. Actions: `sap_get_toolbar_buttons`, and `sap_get_alv_toolbar` for an ALV
-   grid.
+6. Actions: `buttons` and `keys` of the look, and `sap_get_alv_toolbar` for an
+   ALV grid.
 
 Never guess an element ID: use only IDs that these calls returned.
 
