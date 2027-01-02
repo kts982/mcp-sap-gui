@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from .tables import BUTTON_OFF, CELL_CLOSED, ROW_FIXED
+from .tables import BUTTON_OFF, CELL_CLOSED, ROW_FIXED, with_toolbar
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +95,9 @@ class LookMixin:
     _LOOK_LIMITS = {"fields": 100, "display": 60, "choices": 60, "tabs": 40,
                     "buttons": 80, "texts": 40, "controls": 20}
     _LOOK_MAX_COLUMNS = 40
+    #: From this many nodes on, reading a whole tree is a waste: 200 nodes
+    #: of the Warehouse Monitor are 30,000 characters.
+    _LOOK_BIG_TREE = 60
 
     #: The main window's standard toolbar repeats the keys (Enter, F3, F11,
     #: ...) on every screen. Only its page buttons have no key in ``keys``.
@@ -167,6 +170,7 @@ class LookMixin:
             sections["display"] = [
                 (node, entry) for node, entry in sections["display"]
                 if _one_line(entry["value"]) not in said]
+            self._popup_without_fields(result.get("popup", {}), sections)
 
         left_out: Dict[str, int] = {}
         for name, entries in sections.items():
@@ -193,6 +197,24 @@ class LookMixin:
                 "type_filter to keep it small."
             )
         return {"screen_id": self._look_id(result, read), **result}
+
+    def _popup_without_fields(self, popup: Dict[str, Any], sections: Dict[str, Any]) -> None:
+        """Take out of *popup* what the sections below show with its ID: the
+        labels of the fields, and the inputs that are filled already. The
+        ``notice`` about these stays."""
+        shown, labels = set(), set()
+        for name in ("fields", "choices"):
+            for node, entry in sections[name][:self._LOOK_LIMITS[name]]:
+                shown.add(f"{node.container}/{node.leaf}")
+                labels.add(entry.get("label"))
+        texts = [text for text in popup.get("texts", ()) if _one_line(text) not in labels]
+        if texts:
+            popup["texts"] = texts
+        else:
+            popup.pop("texts", None)
+        filled = popup.get("prefilled_inputs")
+        if filled and all(entry.get("id") in shown for entry in filled):
+            del popup["prefilled_inputs"]
 
     def same_screen(self, screen_id: str) -> Tuple[bool, Dict[str, Any]]:
         """Whether the screen is still the one *screen_id* names, and the
@@ -291,7 +313,8 @@ class LookMixin:
             return self._error_result({}, e, "Could not find the element")
         return None
 
-    _KINDS = {"grid": "an ALV grid", "table": "a table control", "tree": "a tree"}
+    _KINDS = {"grid": "an ALV grid", "table": "a table control", "tree": "a tree",
+              "toolbar": "a toolbar"}
 
     def target_problem(
         self, target: str, *, kind: str, rows: Iterable[int] = (),
@@ -302,7 +325,8 @@ class LookMixin:
         """Why a step on a grid, a table control or a tree does not fit what
         is there now (``error``, ``error_code``), or None. Changes nothing.
 
-        *kind* is ``grid``, ``table``, ``tree`` or ``any`` (grid or table).
+        *kind* is ``grid``, ``table``, ``tree``, ``any`` (grid or table) or
+        ``toolbar`` (a grid's, or one of its own).
         A row of a table control has to be on the screen: the tools scroll
         to one that is not, and the cell IDs of the next step would then be
         those of other records. *expect* holds the texts the caller read in
@@ -318,11 +342,11 @@ class LookMixin:
         try:
             element = self._find_element(target)
             found = ("table" if getattr(element, "Type", "") == "GuiTableControl" else
-                     {"GridView": "grid", "Tree": "tree"}.get(
+                     {"GridView": "grid", "Tree": "tree", "Toolbar": "toolbar"}.get(
                          str(getattr(element, "SubType", "")), ""))
-            if found not in (("grid", "table") if kind == "any" else (kind,)):
-                wanted = " or ".join(self._KINDS[k] for k in (
-                    ("grid", "table") if kind == "any" else (kind,)))
+            kinds = {"any": ("grid", "table"), "toolbar": ("grid", "toolbar")}.get(kind, (kind,))
+            if found not in kinds:
+                wanted = " or ".join(self._KINDS[k] for k in kinds)
                 error = (f"This is {self._KINDS.get(found, 'neither a grid, a table nor a tree')}"
                          f", and the step is for {wanted}")
                 if found == "table":
@@ -335,8 +359,10 @@ class LookMixin:
                                    "have their leading blanks, and change when the tree is "
                                    "built again", "no_such_node")
                 return None
-            if button and self._alv_toolbar_button_off(element, button):
+            if button and self._alv_toolbar_button_off(with_toolbar(element), button):
                 return problem(f"The button {button} is not active now", BUTTON_OFF["error_code"])
+            if found == "toolbar":
+                return None
             return self._cells_problem(element, found == "table", list(rows), columns,
                                        expect, writes, selects, problem)
         except Exception as e:
@@ -718,15 +744,38 @@ class LookMixin:
                 if node.subtype == "GridView":
                     entry.update(self._look_grid(node.id))
                 elif node.subtype == "Tree":
-                    selected = self._look_facts(
-                        node.id, {"selected_node": lambda t: str(t.SelectedNode)})
-                    if selected.get("selected_node"):
-                        entry.update(selected)
+                    entry.update(self._look_tree(node.id))
+                elif node.subtype == "Toolbar":
+                    entry.update(self._look_facts(
+                        node.id, {"toolbar_buttons": self._look_toolbar}))
                 controls.append(entry)
         controls.extend(
             {"id": container, "kind": "List", "visible_rows": len(set(rows))}
             for container, rows in read.list_rows.items())
         return controls
+
+    def _look_tree(self, tree_id: str) -> Dict[str, Any]:
+        found = self._look_facts(tree_id, {
+            "nodes": lambda t: int(t.GetAllNodeKeys().Count),
+            "selected_node": lambda t: str(t.SelectedNode),
+        })
+        if not found.get("selected_node"):
+            found.pop("selected_node", None)
+        if found.get("nodes", 0) >= self._LOOK_BIG_TREE:
+            found["hint"] = "Find a node by its text with sap_search_tree_nodes"
+        return found
+
+    def _look_toolbar(self, toolbar) -> Dict[str, str]:
+        """The active buttons of a toolbar control: what they say, by ID. A
+        grid's toolbar is not listed, it has the same buttons everywhere."""
+        bar = with_toolbar(toolbar)
+        buttons = {}
+        for i in range(min(int(bar.ToolbarButtonCount), self._LOOK_LIMITS["buttons"])):
+            name = str(bar.GetToolbarButtonId(i))
+            if name and bar.GetToolbarButtonEnabled(i) is not False:
+                buttons[name] = _one_line(
+                    str(bar.GetToolbarButtonText(i)) or str(bar.GetToolbarButtonTooltip(i)))
+        return buttons
 
     def _look_facts(self, element_id: str, facts: Dict[str, Any]) -> Dict[str, Any]:
         """What the readers in *facts* give for the element; one that fails

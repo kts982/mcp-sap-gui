@@ -19,6 +19,8 @@ import logging
 import re
 from typing import Any, Callable, Dict, Iterable, Optional
 
+from .tables import with_toolbar
+
 logger = logging.getLogger(__name__)
 
 _NOT = (r"(?<!without )(?<!not )(?<!n't )(?<!no )(?<!last )(?<!nicht )(?<!ohne )"
@@ -234,7 +236,7 @@ class CommitsMixin:
         return f"the menu entry {found}" if found else ""
 
     def _commit_in_press_alv_toolbar_button(self, grid_id: str, button_id: str, **_) -> str:
-        grid = self._element_or_none(grid_id)
+        grid = with_toolbar(self._element_or_none(grid_id))
         text = tooltip = ""
         try:
             for i in range(grid.ToolbarButtonCount):
@@ -259,7 +261,7 @@ class CommitsMixin:
                     "does not say what it is (name it by its text, with select_by='text')")
         if toolbar_button_id:
             # Opening the menu of a button that has none runs the button.
-            grid = self._element_or_none(grid_id)
+            grid = with_toolbar(self._element_or_none(grid_id))
             if self._alv_toolbar_button_type(grid, toolbar_button_id) not in (
                     "Menu", "ButtonAndMenu"):
                 found = self._commit_in_press_alv_toolbar_button(grid_id, toolbar_button_id)

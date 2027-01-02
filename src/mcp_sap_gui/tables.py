@@ -93,6 +93,39 @@ def _is_blank_cell(value: Any) -> bool:
     return isinstance(value, str) and not value.strip()
 
 
+class _OwnToolbar:
+    """A toolbar that is a control of its own (GuiToolbarControl: the form
+    view of the Warehouse Monitor, SE80, the Performance Assistant), with the
+    names an ALV grid has for its toolbar. What is not listed here goes to
+    the control itself."""
+
+    _NAMES = {
+        "ToolbarButtonCount": "ButtonCount",
+        "GetToolbarButtonId": "GetButtonId",
+        "GetToolbarButtonText": "GetButtonText",
+        "GetToolbarButtonType": "GetButtonType",
+        "GetToolbarButtonTooltip": "GetButtonTooltip",
+        "GetToolbarButtonEnabled": "GetButtonEnabled",
+        "PressToolbarButton": "PressButton",
+        "PressToolbarContextButton": "PressContextButton",
+        "SelectToolbarMenuItem": "SelectMenuItem",
+        "SelectContextMenuItem": "SelectMenuItem",
+        "SelectContextMenuItemByText": "SelectMenuItemByText",
+    }
+
+    def __init__(self, control):
+        self._control = control
+
+    def __getattr__(self, name):
+        return getattr(self._control, self._NAMES.get(name, name))
+
+
+def with_toolbar(element):
+    """*element*, or for a toolbar control the same under a grid's names."""
+    own = str(getattr(element, "SubType", "")) == "Toolbar"
+    return _OwnToolbar(element) if own else element
+
+
 class TablesMixin:
     """Mixin for table/grid operations on SAP GUI screens."""
 
@@ -886,10 +919,11 @@ class TablesMixin:
 
     def get_alv_toolbar(self, grid_id: str) -> Dict[str, Any]:
         """
-        Get all toolbar buttons from an ALV grid.
+        Get all toolbar buttons from an ALV grid, or from a toolbar that is
+        a control of its own.
 
         Args:
-            grid_id: SAP GUI grid ID
+            grid_id: SAP GUI ID of the grid or the toolbar
 
         Returns:
             Dict with list of toolbar buttons (id, text, type)
@@ -897,7 +931,7 @@ class TablesMixin:
         self._require_session()
 
         try:
-            grid = self._find_element(grid_id)
+            grid = with_toolbar(self._find_element(grid_id))
             button_count = grid.ToolbarButtonCount
 
             buttons = []
@@ -964,7 +998,7 @@ class TablesMixin:
         self._require_session()
 
         try:
-            grid = self._find_element(grid_id)
+            grid = with_toolbar(self._find_element(grid_id))
 
             if self._alv_toolbar_button_off(grid, button_id):
                 return {"grid_id": grid_id, "button_id": button_id,
@@ -1119,7 +1153,7 @@ class TablesMixin:
         self._require_session()
 
         try:
-            grid = self._find_element(grid_id)
+            grid = with_toolbar(self._find_element(grid_id))
             select_mode = (select_by or "auto").lower()
 
             # Open context menu first if toolbar button specified

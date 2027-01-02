@@ -313,7 +313,7 @@ def _toolbar(target: str, step: Mapping[str, Any]) -> dict[str, Any]:
             _is_name(step[key]) for key in ("button", "item") if key in step):
         raise ValueError("a 'toolbar' step has 'button', 'item' (an entry of its "
                          "menu) or both")
-    check = {"kind": "grid", **({"button": button} if button else {})}
+    check = {"kind": "toolbar", **({"button": button} if button else {})}
     if not item:
         return _call("sap_press_alv_toolbar_button", {"grid_id": target, "button_id": button},
                      f" {button}", reaches=True, check=check)

@@ -3229,8 +3229,10 @@ async def sap_look(ctx: Context) -> dict:
     controls has one entry per grid, table, tree, list or text editor, with
     selected_rows when rows are selected (buttons act on those), by
     kind. Read what it holds with sap_read_table (GridView, TableControl),
-    sap_get_tree_node_children (Tree), sap_read_list (List),
-    sap_read_textedit (TextEdit) or sap_read_shell_content (others).
+    sap_search_tree_nodes or sap_get_tree_node_children (Tree),
+    sap_read_list (List), sap_read_textedit (TextEdit) or
+    sap_read_shell_content (others). A Toolbar lists its toolbar_buttons, for
+    a toolbar step or sap_press_alv_toolbar_button.
 
     keys are the keys sap_send_key can send here (F11 saves). The standard
     toolbar is not listed again as buttons. Empty sections, empty values,
@@ -3760,19 +3762,20 @@ async def sap_read_table(
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_get_alv_toolbar(grid_id: str, ctx: Context) -> dict:
-    """Get all toolbar buttons from an ALV grid.
+    """Get all toolbar buttons from an ALV grid, or from a toolbar that is a
+    control of its own (kind Toolbar in sap_look).
 
     Returns button IDs, texts, and types. Use this to discover available
     actions (sort, filter, export, etc.) before pressing them with
-    sap_press_alv_toolbar_button. Only works on GuiGridView (ALV),
-    not GuiTableControl."""
+    sap_press_alv_toolbar_button. Not for a GuiTableControl."""
     c = _ctrl(ctx)
     return await _com(lambda: c.get_alv_toolbar(grid_id))
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_press_alv_toolbar_button(grid_id: str, button_id: str, ctx: Context) -> dict:
-    """Press a toolbar button on an ALV grid (e.g., sort, filter, export).
+    """Press a toolbar button on an ALV grid (e.g., sort, filter, export), or
+    on a toolbar that is a control of its own.
 
     Use sap_get_alv_toolbar to find button IDs. A menu button (Menu /
     ButtonAndMenu) opens its menu and the response lists menu_items (text and

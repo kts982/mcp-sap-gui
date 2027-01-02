@@ -289,6 +289,14 @@ class TestControls:
              "selected_rows": "21-22"},
             {"id": f"{USR}/shell[1]", "kind": "Tree", "selected_node": "  12"}]
 
+    @pytest.mark.parametrize("nodes, hint", [(59, False), (60, True), (502, True)])
+    def test_a_big_tree_names_the_tool_that_finds_a_node(self, nodes, hint):
+        tree = Element("GuiShell", "shell[1]", SubType="Tree", SelectedNode="",
+                       GetAllNodeKeys=lambda: SimpleNamespace(Count=nodes))
+        entry, = look(main_window(tree))["controls"]
+        assert entry["nodes"] == nodes and "selected_node" not in entry
+        assert ("sap_search_tree_nodes" in entry.get("hint", "")) is hint
+
     def test_a_grid_with_many_columns_says_how_many(self):
         names = Children([f"C{i}" for i in range(60)])
         grid = Element("GuiShell", "shell", SubType="GridView", RowCount=1,
@@ -354,8 +362,22 @@ class TestWindows:
             Element("GuiCTextField", "ctxtREQ", Text="REQ1", Changeable=True, **at(200, 5))))
         assert result["fields"] == {
             "wnd[1]/usr": {"ctxtREQ": {"label": "Request", "value": "REQ1"}}}
-        assert result["popup"]["prefilled_inputs"]
+        # Said once, with the ID; the warning about what is filled stays.
+        assert "prefilled_inputs" not in result["popup"]
+        assert "texts" not in result["popup"]
         assert result["popup"]["notice"]
+
+    def test_what_the_fields_do_not_show_stays_in_the_popup(self, monkeypatch):
+        monkeypatch.setitem(SAPGUIController._LOOK_LIMITS, "fields", 1)
+        result = look(main_window(), popup(
+            label("Delete the order?", **at(5, 5)),
+            label("Plant", **at(5, 25)),
+            Element("GuiCTextField", "ctxtA", Changeable=True, **at(200, 25)),
+            label("Order", **at(5, 45)),
+            Element("GuiCTextField", "ctxtB", Text="4711", Changeable=True, **at(200, 45))))
+        assert list(result["fields"]["wnd[1]/usr"]) == ["ctxtA"]
+        assert result["popup"]["texts"] == ["Delete the order?", "Order"]
+        assert [e["value"] for e in result["popup"]["prefilled_inputs"]] == ["4711"]
 
     def test_the_window_on_top_counts_and_not_the_one_with_the_focus(self):
         main = main_window(*self.BACK)

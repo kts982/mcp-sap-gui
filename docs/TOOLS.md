@@ -106,8 +106,8 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 
 | Tool | Description |
 |------|-------------|
-| `sap_get_alv_toolbar` | List ALV toolbar buttons |
-| `sap_press_alv_toolbar_button` | Press an ALV toolbar button. A menu button opens its menu and the response lists `menu_items` (text and function code). One that is not active is refused (`button_not_active`) |
+| `sap_get_alv_toolbar` | List the toolbar buttons of an ALV grid, or of a toolbar that is a control of its own (the form view of the Warehouse Monitor, SE80) |
+| `sap_press_alv_toolbar_button` | Press a button of an ALV grid's toolbar, or of a toolbar that is a control of its own. A menu button opens its menu and the response lists `menu_items` (text and function code). One that is not active is refused (`button_not_active`) |
 | `sap_select_alv_context_menu_item` | Select an ALV context menu item by function code, text or position. An entry the open menu does not have is refused (`no_such_menu_item`); with no menu open SAP GUI runs a function code it knows and says nothing about one it does not |
 | `sap_get_cell_info` | Read detailed ALV cell metadata: editable, cell type (checkbox, dropdown, button), error/warning state, F4 help, hotspot |
 | `sap_alv_cell_action` | Act on one cell: `click` a hotspot, `press_button`, `set_checkbox`, `f4` (value help), `enter` (send the grid's changes to the application for checking), `context_menu` (open the cell's menu; the response lists `menu_items`) and `toggle_total` (open or close a subtotal's group). A cell that is not what the action needs is refused before anything is sent (`status: rejected`): a click on a cell that is no hotspot would fail with a bare error, and a checkbox write to a cell that is no checkbox would change nothing without saying so. The cell's row is brought on screen first, because a click on a row that is not on screen only scrolls there. `set_checkbox` falls under the `field_writes` confirmation point |
@@ -204,8 +204,8 @@ and the pending-values table (requires the optional `apps` extra; see
 | `tabs` | The tabs of a tab strip; the open one has `selected` |
 | `buttons` | Enabled buttons with their text or tooltip. The standard toolbar of the main window is left out except for its page buttons: `keys` says the same |
 | `texts` | Labels that name none of the elements above, and frame titles |
-| `controls` | Grids, table controls, trees, classic lists, editors: `id`, `kind` and, for a grid or table, `rows`, `first_visible_row`, `selected_rows` when there are any (of a table control: among the rows shown; `null` when it could not be read), `selected_columns` when there are any, and of a grid `columns`; for a tree `selected_node`. Read their content with the table, tree, list and shell tools. A checkbox in a cell: `sap_read_table` gives true or false in a table control, `sap_get_cell_info` gives `checked` in a grid |
-| `popup` | With a popup open: its texts, classification and warnings, as in `sap_get_popup_window`. `texts` and `display` then hold only what is not in there |
+| `controls` | Grids, table controls, trees, classic lists, editors: `id`, `kind` and, for a grid or table, `rows`, `first_visible_row`, `selected_rows` when there are any (of a table control: among the rows shown; `null` when it could not be read), `selected_columns` when there are any, and of a grid `columns`; for a tree `nodes` (how many are loaded) and `selected_node`. Read their content with the table, tree, list and shell tools. A checkbox in a cell: `sap_read_table` gives true or false in a table control, `sap_get_cell_info` gives `checked` in a grid; for a toolbar that is a control of its own `toolbar_buttons`, the active ones by ID |
+| `popup` | With a popup open: its texts, classification and warnings, as in `sap_get_popup_window`, without the labels and the filled inputs that `fields` and `choices` show. `texts` and `display` then hold only what is not in there |
 | `keys` | The keys `sap_send_key` can send that the screen accepts |
 
 `fields`, `display`, `choices`, `tabs` and `buttons` are grouped by container, so that a long container ID is said once. The ID of an element is the group, `/` and the name: `"wnd[0]/usr": {"ctxtMATNR": ...}` is `wnd[0]/usr/ctxtMATNR`.
