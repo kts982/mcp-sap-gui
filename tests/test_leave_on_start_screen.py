@@ -96,6 +96,7 @@ class TestInBusinessClient:
 
     def test_a_transaction_code_still_starts_from_the_start_screen(self):
         controller, okcd, _ = _controller("SESSION_MANAGER")
+        controller.get_screen_info.return_value = {**SCREEN, "transaction": "MM03"}
 
         result = controller.execute_transaction("/nMM03")
 

@@ -10,6 +10,7 @@ Every release and what changed for someone running the server. The [GitHub relea
 
 ### Fixed
 
+- **`sap_execute_transaction` says when a transaction did not start.** SAP can come back to SAP Easy Access without a message, for example when a message window was open that took the start. The result looked like a success; it now has a `note`.
 - **`sap_read_textedit` reads the source in the ABAP editor.** In SE38, SE37 and SE24 it failed, and `sap_read_shell_content` gave only the name of the control. The tool gives 500 lines at a time; the new parameter `start_line` reads on. The source is only read: `sap_set_textedit` and `sap_set_field` say so for this editor.
 - **The object type in SE80 can be selected.** It is a dropdown control, not a dropdown field. `sap_select_combobox_entry` failed on it, and `sap_get_combobox_entries` left out which entry is selected. `sap_set_field` and `sap_set_batch_fields` take it, too.
 - **A node in a closed folder of a tree: the folder is opened first.** SAP GUI takes a selection or a double-click on such a node without an error, and some trees do nothing then, for example the fields of "Dynamic Selections" on a selection screen; the result said `double_clicked` all the same. `sap_select_tree_node`, `sap_double_click_tree_node`, `sap_double_click_tree_item` and `sap_click_tree_link` now open the closed folders above the node, as a user has to, and name them in `folders_opened`.

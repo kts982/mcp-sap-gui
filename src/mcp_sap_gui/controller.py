@@ -168,10 +168,16 @@ _FOCUS_NOT_SET_HINT_OTHER = (
 # reports that a hotspot opened inside an application, so it is no sign of a
 # start screen by itself.
 _EASY_ACCESS_TRANSACTION = "SESSION_MANAGER"
+# Codes that lead to that screen.
+_START_MENU_CODES = frozenset({_EASY_ACCESS_TRANSACTION, "SMEN", "S000"})
 _LEAVE_NOT_SENT_NOTE = (
     "/n was not sent: the session is already on the SAP Easy Access start "
     "screen. In SAP Business Client a /n sent there ends the tab (Business "
     "Client asks \"Do you want to exit?\")."
+)
+_NOT_STARTED_NOTE = (
+    "SAP shows the SAP Easy Access start screen and gave no message: {code} did "
+    "not start, or ended at once."
 )
 # Never asked of GetObjectTree. On SAP GUI 8.00 (PL14 and PL16 seen) a call
 # that requests Selected fails, and SAP Logon often dies with every session
@@ -1831,6 +1837,11 @@ class SAPGUIControllerBase:
             }
             if opens_new_session:
                 result["new_session_bound"] = new_session_bound
+            elif (code and code.upper() not in _START_MENU_CODES
+                    and result["screen"].get("transaction") == _EASY_ACCESS_TRANSACTION
+                    and result["screen"].get("active_window") == "wnd[0]"
+                    and not result["screen"].get("message")):
+                result["note"] = _NOT_STARTED_NOTE.format(code=code)
             return result
         except Exception as e:
             return self._error_result(
