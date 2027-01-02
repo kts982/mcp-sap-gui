@@ -184,6 +184,29 @@ class TreesMixin:
             return result
         return self._error_result(context, exc, fallback)
 
+    def _open_folders_above(self, tree, node_key: str) -> List[str]:
+        """Open the closed folders above a node, as a user has to before
+        they can click it; returns their keys, the outermost first.
+
+        On a node in a closed folder SAP GUI takes a selection and a
+        double-click without an error, and some trees then do nothing (the
+        fields of "Dynamic Selections", seen live on 8.10).
+        """
+        closed: List[str] = []
+        seen = {node_key}
+        try:
+            parent = tree.GetParent(node_key)
+            while isinstance(parent, str) and parent and parent not in seen:
+                seen.add(parent)
+                if tree.IsFolderExpanded(parent) is False:
+                    closed.insert(0, parent)
+                parent = tree.GetParent(parent)
+            for folder in closed:
+                tree.ExpandNode(folder)
+        except Exception as e:
+            logger.debug("Folders above %r not opened: %s", node_key, e)
+        return closed
+
     def _text_item(self, tree, node_key: str) -> str:
         """The item that shows the node's text: where a mouse double-click lands.
 
@@ -234,9 +257,13 @@ class TreesMixin:
         a node double-click, and the other way round.
         """
         tree = self._find_element(tree_id)
+        result: Dict[str, Any] = {}
+        opened = self._open_folders_above(tree, node_key)
+        if opened:
+            result["folders_opened"] = opened
+            tree = self._find_element(tree_id)
         events = self._tree_events(tree)
         send_item = bool(item_name)
-        result: Dict[str, Any] = {}
         if events is not None:
             has_node = _NODE_DOUBLE_CLICK in events
             has_item = _ITEM_DOUBLE_CLICK in events
@@ -514,12 +541,16 @@ class TreesMixin:
 
         try:
             tree = self._find_element(tree_id)
+            opened = self._open_folders_above(tree, node_key)
+            if opened:
+                tree = self._find_element(tree_id)
             tree.SelectNode(node_key)
 
             return {
                 "tree_id": tree_id,
                 "node_key": node_key,
                 "status": "selected",
+                **({"folders_opened": opened} if opened else {}),
                 "screen": self.get_screen_info(),
             }
         except Exception as e:
@@ -621,6 +652,9 @@ class TreesMixin:
 
         try:
             tree = self._find_element(tree_id)
+            opened = self._open_folders_above(tree, node_key)
+            if opened:
+                tree = self._find_element(tree_id)
             tree.ClickLink(node_key, item_name)
 
             result = {
@@ -628,6 +662,7 @@ class TreesMixin:
                 "node_key": node_key,
                 "item_name": item_name,
                 "status": "clicked",
+                **({"folders_opened": opened} if opened else {}),
             }
             if self._node_key_gone(tree_id, node_key):
                 result["node_keys_changed"] = True
