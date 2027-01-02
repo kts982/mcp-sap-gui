@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from mcp_sap_gui import server
-from mcp_sap_gui.act import calls_of
+from mcp_sap_gui.act import calls_of, what_changed
 from mcp_sap_gui.confirmation import build_steps_prompt
 from tests.test_act_running import Fake
 from tests.test_act_steps import FIELD, GRID, TABLE, TREE, Sap, act
@@ -221,6 +221,38 @@ class TestTheFrame:
         before = ctrl.step_frame(elements=True)
         shell.RowCount = 99
         assert ctrl.step_frame(elements=True)["tables"] != before["tables"]
+
+    @pytest.mark.parametrize("one_call", [True, False])
+    def test_a_table_control_that_was_sorted(self, one_call):
+        """As many rows as before, in the same place, and every cell ID is
+        another record."""
+        cells = [Element("GuiTextField", f"txtT-{name}[{column},{row}]", Text=f"{name}{row}")
+                 for row in range(2) for column, name in enumerate(("DOC", "QTY"))]
+        control = Element("GuiTableControl", "tblT", *cells, RowCount=2, VisibleRowCount=2,
+                          VerticalScrollbar=SimpleNamespace(Position=0))
+        ctrl = controller(Session(main_window(control)))
+        if not one_call:
+            ctrl._object_tree = lambda *a, **k: None
+        name = "wnd[0]/usr/tblT"
+        before = ctrl.step_frame(True, [name])
+        assert before["cells"] == {f"{name}[0,0]": "DOC0", f"{name}[0,1]": "QTY0",
+                                   f"{name}[1,0]": "DOC1", f"{name}[1,1]": "QTY1"}
+        assert ctrl.step_frame(True, [name]) == before
+        cells[0].Text = cells[0].props["Text"] = "DOC1"
+        after = ctrl.step_frame(True, [name])
+        assert "something else in its cells" in what_changed(before, after)
+        assert what_changed(before, after, {f"{name}[0,0]"}) == ""
+        assert "cells" not in ctrl.step_frame(False, [name])
+
+    def test_a_grid_that_was_sorted(self):
+        shell, _ = grid()
+        ctrl = controller(Session(main_window(shell)))
+        before = ctrl.step_frame(True, [SHELL])
+        row, column = next(iter(before["cells"]))[len(SHELL) + 1:-1].split(",")
+        assert before["cells"][f"{SHELL}[{row},{column}]"] == shell.GetCellValue(int(row), column)
+        read = shell.GetCellValue
+        shell.GetCellValue = lambda r, c: f"other {read(r, c)}"
+        assert "something else" in what_changed(before, ctrl.step_frame(True, [SHELL]))
 
     async def test_the_list_stops_there(self):
         fake = Fake(frames={1: {"tables": {"x": {"rows": 2}}}})

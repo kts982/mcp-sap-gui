@@ -112,6 +112,10 @@ class LookMixin:
     #: changes no element, only them. 1.5 ms per 10 cells.
     _LOOK_ID_ROWS = 5
     _LOOK_ID_COLUMNS = 6
+    #: The lines of the ABAP editor it covers, from the first one shown.
+    _LOOK_ID_LINES = 60
+    #: The columns of a grid whose cells a list of steps watches.
+    _STEP_COLUMNS = 6
     #: The checkboxes and radio buttons it covers beside those under
     #: ``choices``: in the rows of a table control or a list ("delete the
     #: marked ones" acts on them). One COM read each.
@@ -277,7 +281,8 @@ class LookMixin:
         """What must stay the same from one step of a list to the next: the
         session, the window on top, the program and screen, SAP's error
         message, where the *tables* stand that the steps name and, with
-        *elements*, which elements the window has and which take input."""
+        *elements*, which elements the window has and which take input, and
+        what the cells of those tables show."""
         self._require_session()
         info = self._session.Info
         window = self._top_window_id()
@@ -301,7 +306,41 @@ class LookMixin:
             frame["tables"] = {
                 node.id: self._look_facts(node.id, place) for node in nodes
                 if node.type == "GuiTableControl" or node.subtype == "GridView"}
+            frame["cells"] = {}
+            for table in map(self._normalize_element_id, tables):
+                frame["cells"].update(self._shown_cells(table))
         return frame
+
+    def _shown_cells(self, table_id: str) -> Dict[str, Any]:
+        """What a table control or a grid shows, by ``<table>[row,column]``
+        with the row and the column as a step names them: in a table control
+        the numbers of a cell's ID. {} where it cannot be read."""
+
+        def of_table(table):
+            values = self._table_control_values(table_id)
+            if values is None:  # a SAP GUI before 7.70 PL3
+                cells = table.Children
+                values = {(match[2], match[1]): str(cells(i).Text)
+                          for i in range(int(cells.Count))
+                          if (match := self._TABLE_CELL_RE.search(str(cells(i).Id)))}
+            return {f"{table_id}[{row},{column}]": value
+                    for (row, column), value in values.items()}
+
+        def of_grid(grid):
+            first = int(grid.FirstVisibleRow)
+            last = min(first + int(grid.VisibleRowCount), int(grid.RowCount))
+            columns = [str(grid.ColumnOrder(i)) for i in range(int(grid.ColumnCount))]
+            return {f"{table_id}[{row},{column}]": str(grid.GetCellValue(row, column))
+                    for row in range(first, last) for column in columns[:self._STEP_COLUMNS]}
+
+        try:
+            element = self._session.findById(table_id)
+            if str(element.Type) == "GuiTableControl":
+                return of_table(element)
+            return of_grid(element)
+        except Exception as e:
+            logger.debug("look: cells of %s not readable: %s", table_id, e)
+            return {}
 
     def missing_element(self, element_id: str) -> Optional[Dict[str, Any]]:
         """The error (``error``, ``error_code``) for an ID that names nothing
@@ -487,6 +526,11 @@ class LookMixin:
                     for row in range(first, last)
                     for column in entry.get("columns", ())[:self._LOOK_ID_COLUMNS]]
 
+        def source(editor):  # about 0.1 ms per line
+            first, lines = int(editor.GetFirstVisibleLine()), int(editor.GetLineCount())
+            last = min(first + self._LOOK_ID_LINES, lines + 1)
+            return [first, *(str(editor.GetLineText(n)) for n in range(first, last))]
+
         facts = {
             "GridView": {
                 "cells": cells,
@@ -499,7 +543,8 @@ class LookMixin:
             "TextEdit": {"text": lambda e: str(e.Text)},
             # Its Text is the name of the control.
             "AbapEditor": {"lines": lambda e: int(e.GetLineCount()),
-                           "modified": lambda e: bool(e.IsModified())},
+                           "modified": lambda e: bool(e.IsModified()),
+                           "source": source},
         }.get(entry["kind"])
         return self._look_facts(entry["id"], facts) if facts else {}
 

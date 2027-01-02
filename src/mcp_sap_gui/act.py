@@ -36,7 +36,7 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Iterable, Mapping
 
 ACT_TOOL = "sap_act"
 
@@ -441,9 +441,26 @@ def _was_not_sent(result: Mapping[str, Any]) -> bool:
             or "available_keys" in result)
 
 
-def what_changed(before: Mapping[str, Any], after: Mapping[str, Any]) -> str:
+def written_cells(calls: list[Call]) -> set[str]:
+    """The cells the steps write, as a frame names them (``_shown_cells`` of
+    the look module). The ID of a cell in a table control ends in
+    ``[column,row]``."""
+    found = set()
+    for call in calls:
+        if call.verb == "cell":
+            found.add(f"{call.target}[{call.arguments.get('row')},{call.arguments.get('column')}]")
+        elif cell := _TABLE_CELL.fullmatch(call.target):
+            found.add(f"{cell[1]}[{cell[3]},{cell[2]}]")
+    return found
+
+
+_TABLE_CELL = re.compile(r"(?:.*/)?(wnd\[[0-9]\]/.*/tbl[^/]*)/.*\[([0-9]+),([0-9]+)\]")
+
+
+def what_changed(before: Mapping[str, Any], after: Mapping[str, Any],
+                 written: Iterable[str] = ()) -> str:
     """What is different in two frames of the screen, '' for nothing. Only
-    what both frames have is compared."""
+    what both frames have is compared, and not the cells in *written*."""
     if before.get("session") != after.get("session"):
         return "another SAP session is attached, or another user is logged on"
     if before.get("window") != after.get("window"):
@@ -458,6 +475,10 @@ def what_changed(before: Mapping[str, Any], after: Mapping[str, Any]) -> str:
     for tables in ("named", "tables"):
         if tables in before and tables in after and before[tables] != after[tables]:
             return "the rows of a table moved, or it has more or fewer of them"
+    # A table that was sorted has as many rows as before, in the same place.
+    old, new = before.get("cells") or {}, after.get("cells") or {}
+    if any(old[cell] != new[cell] for cell in (old.keys() & new.keys()).difference(written)):
+        return "a table shows something else in its cells"
     return ""
 
 
@@ -500,7 +521,8 @@ async def run_steps(
         if index:
             last = calls[index - 1]
             try:
-                changed = what_changed(before, await frame(last.may_reach_sap))
+                changed = what_changed(before, await frame(last.may_reach_sap),
+                                       written_cells(calls[:index]))
             except Exception as exc:  # noqa: BLE001 - said in the result
                 changed = f"the screen could not be read ({exc})"
             if changed:

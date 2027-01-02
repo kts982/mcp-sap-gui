@@ -215,7 +215,7 @@ and the pending-values table (requires the optional `apps` extra; see
 
 A label is found by its position, left of the field on the same line. A SAP GUI before 7.70 PL3 gives no positions: there a label is found by its name only, and some fields have none. Up to 100 fields, 80 buttons and 60 choices are shown; `left_out` counts the rest. `window_on_top` appears when the window on top is not the active one; the sections then show the one on top.
 
-What the `screen_id` does not notice: a row selected in a table control and scrolled out of sight, the nodes of a tree except the first one shown and the selected one, the cells of a grid beyond the first five rows and six columns shown, more than 200 checkboxes and radio buttons in table controls and classic lists, and on a SAP GUI before 7.70 PL3 every cell of those two.
+What the `screen_id` does not notice: a row selected in a table control and scrolled out of sight, the nodes of a tree except the first one shown and the selected one, the cells of a grid beyond the first five rows and six columns shown, a changed line of the ABAP editor beyond the 60 from the first one shown, more than 200 checkboxes and radio buttons in table controls and classic lists, and on a SAP GUI before 7.70 PL3 every cell of those two.
 
 ### Several Steps In One Call
 
@@ -257,7 +257,7 @@ What the `screen_id` does not notice: a row selected in a table control and scro
 |-----------|---------|
 | `done` | Every step ran |
 | `sap_error` | Every step ran, and SAP answered with an error message. It is in `look`. A message that stood there before does not count for a step that may have stayed on the PC, such as a checkbox |
-| `stopped` | A step was refused, the user said no to it or has to be asked before it, or the screen changed under the list. A checkbox, a radio button or a dropdown can run an action of the program at once: the steps after it are then not done |
+| `stopped` | A step was refused, the user said no to it or has to be asked before it, or the screen changed under the list. A checkbox, a radio button or a dropdown can run an action of the program at once. When the screen, its fields, or the cells of a table that the steps act in are different afterwards, the steps after it are not done |
 | `refused` | Nothing was done |
 | `unknown` | The step that goes to SAP failed, but may have reached it. Read `look` before repeating it |
 
@@ -275,7 +275,7 @@ With [`--compact-tools`](CONFIGURATION.md#short-tool-list) the tools in the righ
 {"checks": [
   {"field": "wnd[0]/usr/ctxtWAERS", "expected": "EUR"},
   {"field": "wnd[0]/usr/chkLOCKED", "expected": false},
-  {"field": "wnd[0]/sbar", "contains": "saved"},
+  {"field": "wnd[0]/sbar", "contains": "has been saved"},
   {"cell": "wnd[0]/usr/cntlGRID1/shellcont/shell", "row": 0, "column": "PRICE",
    "expected": 1234.5, "tolerance": 0.01},
   {"row_count": "wnd[0]/usr/cntlGRID1/shellcont/shell", "expected": 3}]}
@@ -298,7 +298,7 @@ With [`--compact-tools`](CONFIGURATION.md#short-tool-list) the tools in the righ
 
 `all_passed` is true only when every check passed. A failed check is a result and no MCP error.
 
-**What `passed` says:** the element you named showed this value at this moment. It does not say that the process is right, and a later screen can show something else.
+**What `passed` says:** the element you named showed this value at this moment. It does not say that the process is right, and a later screen can show something else. Two things to watch for with a message in the status bar: `contains` with a short text also passes on the opposite (*saved* is in "could not be saved"), and the bar keeps its message until the next step that goes to SAP.
 
 ### Popup Handling
 

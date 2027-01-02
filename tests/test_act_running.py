@@ -11,7 +11,7 @@ import pytest
 from fastmcp import Client
 
 from mcp_sap_gui import server
-from mcp_sap_gui.act import MAX_SECONDS, calls_of, run_steps, tables_of
+from mcp_sap_gui.act import MAX_SECONDS, calls_of, run_steps, tables_of, written_cells
 from tests.test_act_steps import FIELD, GRID, TABLE, TREE, Sap, User, act, serving
 from tests.test_look import Element, Session, controller, main_window
 
@@ -20,7 +20,8 @@ FILL = {"set": FIELD, "value": "1"}
 TICK = {"set": BOX, "value": True}
 ENTER = {"key": "Enter"}
 FRAME = {"session": ["/app/con[0]/ses[0]"], "window": "wnd[0]",
-         "screen": ["MM01", "SAPLMGMM", "60"], "error": "", "named": {}}
+         "screen": ["MM01", "SAPLMGMM", "60"], "error": "", "named": {},
+         "cells": {f"{TABLE}[0,1]": "A"}}
 
 
 class Fake:
@@ -67,6 +68,20 @@ class TestInOrder:
         assert fake.asked == [True, False, True]
 
 
+def test_the_cells_the_steps_write():
+    cell = {"cell": GRID, "row": 1, "column": "A", "value": "1"}
+    assert written_cells(calls_of([
+        FILL, TICK, cell, {"set": f"{TABLE}/txtT-A[2,3]", "value": "1"},
+        {"set": f"/app/con[0]/ses[0]/{TABLE}/txtT-A[2,4]", "value": "1"}, ENTER])) == {
+            f"{GRID}[1,A]", f"{TABLE}[3,2]", f"{TABLE}[4,2]"}
+
+
+async def test_a_cell_the_list_wrote_does_not_stop_it():
+    fake = Fake(frames={n: {"cells": {f"{TABLE}[0,1]": "5"}} for n in (1, 2, 3)})
+    write = {"set": f"{TABLE}/txtT-A[1,0]", "value": "5"}
+    assert (await fake.go(write, TICK, ENTER))["outcome"] == "done"
+
+
 def test_the_tables_the_steps_act_in():
     cell = {"cell": GRID, "row": 1, "column": "A", "value": "1"}
     assert tables_of(calls_of([
@@ -84,6 +99,7 @@ class TestStops:
         ({"screen": ["SESSION_MANAGER", "SAPLSMTR", "100"]}, "SAP went to another screen"),
         ({"error": "Enter a plant"}, "SAP answered: Enter a plant"),
         ({"elements": ["b"]}, "SAP showed the screen with other fields"),
+        ({"cells": {f"{TABLE}[0,1]": "B"}}, "a table shows something else in its cells"),
         (RuntimeError("gone"), "the screen could not be read (gone)"),
     ])
     async def test_when_a_step_changed_the_screen(self, change, words):

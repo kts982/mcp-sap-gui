@@ -112,9 +112,9 @@ On a system whose rule says `deny`, the server reads the label of what is about 
 |---|---|
 | A button, or the key of a toolbar button | *Save* or *Post* in its text or tooltip; *Activate* or *Release* as the whole text; the icon for Save or Activate, in any logon language |
 | A menu entry | The same words |
-| The toolbar and the menus of a grid | The same words, and function codes such as `&DATA_SAVE`. A menu entry named by its position is refused too, and so is one named by its function code in a menu that cannot be read, because its text is not known |
+| The toolbar and the menus of a grid | The same words, and function codes such as `&DATA_SAVE`. A button is refused, too, when the toolbar cannot be read. A menu entry named by its position is refused too, and so is one named by its function code in a menu that cannot be read, because its text is not known |
 | A button or an icon in a cell of a grid | The same words and icons |
-| A popup | A button with the same words, and *Yes* to a question about posting, activating, releasing or deleting |
+| A popup | A button with the same words, and every answer to a question about posting, activating, releasing or deleting, except one that begins with a word such as *No*, *Cancel*, *Close*, *Back* or *Do not* |
 | The command field | Everything but the start of a transaction (`/nSE16`) or a session command. A function code such as `=SAVE` does not say what it does |
 | The transactions `SM35` and `SHDB` | Their start with `sap_execute_transaction` or in the command field: they replay recordings with every save in them |
 

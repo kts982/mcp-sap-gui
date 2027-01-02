@@ -7,7 +7,7 @@ be there::
 
     {"field": "wnd[0]/usr/ctxtWAERS", "expected": "EUR"}
     {"field": "wnd[0]/usr/chkLOCKED", "expected": false}
-    {"field": "wnd[0]/sbar", "contains": "saved"}
+    {"field": "wnd[0]/sbar", "contains": "has been saved"}
     {"cell": GRID, "row": 0, "column": "PRICE", "expected": 1234.5}
     {"row_count": GRID, "expected": 3}
 
@@ -36,6 +36,9 @@ CHECK_TOOL = "sap_assert"
 MAX_CHECKS = 50
 #: The most of a long text that is given back as ``actual``.
 _SHOWN_CHARS = 300
+
+
+_PASSWORD = "SAP GUI gives no value of a password field"
 
 
 class CheckError(ValueError):
@@ -214,7 +217,11 @@ def compare(check: Check, found: Union[str, int, bool, Entry]) -> bool:
         wanted = _plain(wanted)
         if check.contains:
             return wanted in text
-        return wanted == text or isinstance(found, Entry) and wanted == _plain(found.key)
+        if wanted == text:
+            return True
+        # "" asks for an empty dropdown, and an entry with a text can have a
+        # blank key.
+        return isinstance(found, Entry) and wanted != "" and wanted == _plain(found.key)
     if isinstance(found, Entry):
         raise CheckError("a dropdown is compared with the text or the key of an entry")
     return abs(number_of(text, check.separator) - Decimal(str(wanted))) <= check.tolerance
@@ -295,8 +302,10 @@ class ChecksMixin:
         if check.target not in tables:  # the same for every check of this call
             if is_table:
                 found = self._get_table_control_columns(element)
-                tables[check.target] = tuple(
-                    [str(column.get(key) or "") for column in found] for key in ("name", "title"))
+                tables[check.target] = (  # without a cell the name is the title again
+                    ["" if column.get("name_is_title") else str(column.get("name") or "")
+                     for column in found],
+                    [str(column.get("title") or "") for column in found])
             else:
                 tables[check.target] = (
                     [str(element.ColumnOrder(i)) for i in range(int(element.ColumnCount))], [])
@@ -311,7 +320,7 @@ class ChecksMixin:
         if kind == "GuiComboBox":
             return self._check_entry(element)
         if kind == "GuiPasswordField":
-            raise CheckError("SAP GUI gives no value of a password field")
+            raise CheckError(_PASSWORD)
         control = self._control_kind(element, element_id)
         if control == "ComboBox":
             key = str(element.Selected)
@@ -352,6 +361,8 @@ class ChecksMixin:
                              "entry, or a separator") from e
         if kind in self._SELECTABLE_TYPES:
             return self._check_box(cell)
+        if kind == "GuiPasswordField":
+            raise CheckError(_PASSWORD)
         return self._check_entry(cell) if kind == "GuiComboBox" else str(cell.Text)
 
     @staticmethod

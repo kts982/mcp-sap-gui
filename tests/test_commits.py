@@ -16,7 +16,7 @@ import json
 import logging
 from types import SimpleNamespace
 from typing import Any, Dict
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -524,3 +524,99 @@ def test_every_controller_of_the_server_has_the_guard(monkeypatch):
     monkeypatch.setattr(server, "_session_key", lambda ctx: "chat")
     monkeypatch.setattr(server, "_forget_when_session_ends", lambda ctx, key: None)
     assert server._ctrl(None).commit_guard is server._commit_guard
+
+
+class BusyError(Exception):
+    """SAP GUI did not take the call (RPC_E_CALL_REJECTED)."""
+
+    hresult = -2147418111
+
+
+def once_busy(read):
+    """*read*, which fails the first time because SAP GUI is busy."""
+    calls = []
+
+    def reading(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise BusyError("Call was rejected by callee.")
+        return read(*args)
+    return reading
+
+
+class TestABusySapGui:
+    """A label that could not be read does not say that nothing is saved."""
+
+    def refused(self, controller, act, why="'Post'"):
+        with patch.object(server, "_COM_BASE_DELAY", 0):
+            with pytest.raises(NothingSentError, match=why):
+                server._com_with_retry(act)
+        assert controller.done() == []
+
+    def test_a_menu_entry(self, rule):
+        controller = Screen({MENU: {"Text": "Save"}})
+        find = controller._session.findById
+        busy = once_busy(find)
+        controller._session.findById = lambda i, *a: (busy if i == MENU else find)(i, *a)
+        self.refused(controller, lambda: controller.select_menu(MENU), "'Save'")
+
+    def test_the_text_of_a_menu_entry(self, rule):
+        text = once_busy(lambda: "Post")
+
+        class Entry:
+            Id = MENU
+            Text = property(lambda _: text())
+
+        controller = Screen()
+        find = controller._session.findById
+        controller._session.findById = lambda i, *a: Entry() if i == MENU else find(i, *a)
+        self.refused(controller, lambda: controller.select_menu(MENU))
+
+    def test_a_button_of_a_grid(self, rule):
+        labels = grid()
+        labels[GRID]["GetToolbarButtonText"] = once_busy(labels[GRID]["GetToolbarButtonText"])
+        controller = Screen(labels)
+        self.refused(controller, lambda: controller.press_alv_toolbar_button(GRID, "ZGO"))
+
+    def test_a_button_in_a_cell(self, rule):
+        controller = Screen(grid(GetCellValue=once_busy(lambda *a: "Post")))
+        self.refused(controller, lambda: controller.alv_cell_action(GRID, "press_button", 0, "C"),
+                     "button in a list")
+
+    def test_a_toolbar_that_cannot_be_read(self, rule):
+        labels = grid()
+        labels[GRID]["GetToolbarButtonText"] = MagicMock(side_effect=OSError("no text"))
+        controller = Screen(labels)
+        with pytest.raises(NothingSentError, match="a toolbar that cannot be read"):
+            controller.press_alv_toolbar_button(GRID, "ZGO")
+        assert controller.done() == []
+
+    def test_only_a_read_before_something_is_sent_is_tried_again(self):
+        controller = Screen()
+        controller._not_read(BusyError())  # after an action: a second try would repeat it
+        assert controller._deciding is False
+
+
+@pytest.mark.parametrize("question, button, buttons", [
+    ("Do you want to release the delivery?", "Release now", ("Release now", "Cancel")),
+    ("Do you want to post the document?", "Yes, now", ("Yes, now", "Later")),
+    ("Do you want to post the document?", "Ignore", ("Ignore", "Cancel")),
+    ("Delete the entry?", "Delete now", ("Delete now", "Cancel")),
+    ("Post the document in background?", "Background", ("Background", "Cancel")),
+    ("Post the document?", "Close and continue", ("Close and continue", "Cancel")),
+    ("Post the document?", "Continue, no check", ("Continue, no check", "Cancel")),
+])
+def test_a_yes_that_holds_the_letters_of_a_no(rule, question, button, buttons):
+    controller, plan = answer(question, "press", button, buttons)
+    with pytest.raises(NothingSentError):
+        controller.apply_popup_plan(plan)
+    assert controller.done() == []
+
+
+@pytest.mark.parametrize("button", [
+    "No", "No, go back", "Cancel", "Abort", "Close", "Back", "Go back", "Do not post", "Don't post",
+    "Don’t post", "Nein", "Abbrechen"])
+def test_a_no_passes(rule, button):
+    controller, plan = answer("Delete the entry?", "press", button, ("Yes", button))
+    controller.apply_popup_plan(plan)
+    assert len(controller.done()) == 1

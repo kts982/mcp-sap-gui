@@ -79,6 +79,14 @@ _HRESULT_DISCONNECTED = -2147417848
 # RPC_S_SERVER_UNAVAILABLE: the whole GUI server process is gone.
 _HRESULT_SERVER_UNAVAILABLE = -2147023174
 _DEAD_SESSION_HRESULTS = frozenset({_HRESULT_DISCONNECTED, _HRESULT_SERVER_UNAVAILABLE})
+# COM errors that are safe to retry: the callee refused the call before
+# running it, so re-running the tool body cannot repeat any work. Values are
+# pywintypes.com_error.hresult, i.e. signed 32-bit.
+_TRANSIENT_COM_HRESULTS = frozenset({
+    -2147418111,  # 0x80010001 RPC_E_CALL_REJECTED: "Call was rejected by callee."
+    -2147417846,  # 0x8001010A RPC_E_SERVERCALL_RETRYLATER: "The message filter
+                  # indicated that the application is busy."
+})
 
 # Top-level window children: user area, menu/status/title bars, toolbars and
 # docking containers. The latter (wnd[0]/shellcont, wnd[0]/shellcont[1]) sit
@@ -325,6 +333,22 @@ def acts_on(*params: str,
         guarded.acts_on_when = when
         return guarded
     return decorate
+
+
+def before_sending(method):
+    """Mark a controller method that decides, before anything is sent, whether
+    it may be. While it runs, a read that failed because SAP GUI was busy is
+    raised (``_not_read``), so that the call is tried again from its start.
+    Elsewhere such a read counts as nothing there: after an action, a second
+    try would repeat the action."""
+    @functools.wraps(method)
+    def deciding(self, *args, **kwargs):
+        outer, self._deciding = self._deciding, True
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self._deciding = outer
+    return deciding
 
 
 def may_commit(method):
@@ -767,6 +791,15 @@ class SAPGUIControllerBase:
         result["window_on_top"] = top_id
         result["screen"] = self.get_screen_info()
         return result
+
+    #: Set while a method marked ``before_sending`` runs.
+    _deciding = False
+
+    def _not_read(self, exc: Exception) -> None:
+        """For a read that failed with *exc*: raises it again where a save or
+        a post could pass unseen because of it (``before_sending``)."""
+        if self._deciding and _hresult(exc) in _TRANSIENT_COM_HRESULTS:
+            raise exc
 
     def _refuse_commit(self, method_name: str, arguments: Dict[str, Any]) -> None:
         """Raises where the call looks like a save or a post and a rule

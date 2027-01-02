@@ -387,6 +387,44 @@ class TestSecrets:
             "verdict": "passed", "contains": "***", "actual": "***"}
 
 
+    def test_a_password_cell_has_no_value(self):
+        control, _ = table()
+        control.GetCell = lambda shown, column: SimpleNamespace(
+            Name=("USER", "NEWP")[column], Type="GuiPasswordField", Text="s3cret")
+        found = verdict(control, {"cell": TBL, "row": 20, "column": "NEWP", "expected": ""})
+        assert found["verdict"] == "error" and "password field" in found["error"]
+        assert "actual" not in found
+
+
+@pytest.mark.parametrize("shown, key, expected, result", [
+    ("Standard item", " ", "", "failed"), ("Standard item", "", "", "failed"),
+    ("Standard item", "N", "N", "passed"), ("", " ", "", "passed"), ("", "", "", "passed"),
+])
+def test_an_empty_expectation_is_for_an_empty_dropdown(shown, key, expected, result):
+    box = Element("GuiComboBox", "cmbF", Text=shown, Value=shown, Key=key)
+    assert verdict(box, {"field": "wnd[0]/usr/cmbF"}, expected=expected)["verdict"] == result
+
+
+def test_a_title_that_two_columns_have_where_one_has_no_cell():
+    """Without a cell in the first row a column has its title for a name."""
+    def cell(shown, column):
+        if shown == 0 and column == 0:
+            raise RuntimeError("no cell")
+        return SimpleNamespace(Name=("AMOUNT", "TAX")[column], Type="GuiTextField", Text="1")
+
+    class Columns:
+        Count = 2
+
+        def __call__(self, index):
+            return SimpleNamespace(Title="Amount", Tooltip="")
+
+    control, _ = table()
+    control.GetCell, control.Columns = cell, Columns()
+    check = {"cell": TBL, "row": 21, "expected": "1"}
+    assert "2 columns are called" in verdict(control, {**check, "column": "Amount"})["error"]
+    assert verdict(control, {**check, "column": "TAX"})["verdict"] == "passed"
+
+
 def test_nothing_checked_is_not_passed():
     assert all_passed([]) is False
 

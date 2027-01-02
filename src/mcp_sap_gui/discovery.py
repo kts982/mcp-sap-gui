@@ -25,7 +25,7 @@ from .capture import (
     scale_outward,
 )
 from .commits import SAVE_ELSEWHERE, label_reason
-from .controller import acts_on, may_commit
+from .controller import acts_on, before_sending, may_commit
 from .models import SAPGUIError, ScreenElement, VKey
 
 
@@ -153,7 +153,8 @@ class DiscoveryMixin:
                 wnd = self._session.findById(wnd_id)
                 popup_wnd = wnd
                 popup_id = wnd_id
-            except Exception:
+            except Exception as e:
+                self._not_read(e)
                 break
 
         if popup_wnd is None:
@@ -506,16 +507,16 @@ class DiscoveryMixin:
             sbar = self._session.findById(f"{popup_id}/sbar")
             result["message"] = sbar.Text
             result["message_type"] = getattr(sbar, 'MessageType', '')
-        except Exception:
-            pass
+        except Exception as e:
+            self._not_read(e)
 
         # Collect text elements and buttons from the user area
         try:
             usr = self._session.findById(f"{popup_id}/usr")
             self._collect_popup_contents(usr, texts, buttons, interactive_elements,
                                          found=found)
-        except Exception:
-            pass
+        except Exception as e:
+            self._not_read(e)
 
         # Also check toolbar buttons (tbar[0] for OK/Cancel)
         for tbar_idx in range(2):
@@ -529,8 +530,8 @@ class DiscoveryMixin:
                             "text": getattr(btn, 'Text', '').strip(),
                             "tooltip": getattr(btn, 'Tooltip', '').strip(),
                         })
-            except Exception:
-                pass
+            except Exception as e:
+                self._not_read(e)
 
     def _collect_popup_contents(
         self,
@@ -575,8 +576,8 @@ class DiscoveryMixin:
                         depth + 1,
                         found,
                     )
-        except Exception:
-            pass
+        except Exception as e:
+            self._not_read(e)
 
     def _popup_text_blob(self, popup: Dict[str, Any]) -> str:
         """Build a lowercase text blob from popup title/message/texts."""
@@ -697,6 +698,15 @@ class DiscoveryMixin:
         re.IGNORECASE,
     )
 
+    # A label that begins with a word for not going on. A word inside another
+    # one does not count ("Release now", "Ignore", "Background"), nor one with
+    # more to do behind it ("Close and release").
+    _DOES_NOT_GO_ON_RE = re.compile(
+        r"\W*(?:no|nein|cancel|abort|close|(?:go )?back|do(?:n['’]t| not)|abbrechen"
+        r"|annuler|cancelar|annulla|annuleren)\b(?!.*(?:&|\b(?:and|und)\b))",
+        re.IGNORECASE,
+    )
+
     def _names_a_save(self, btn: Dict[str, Any]) -> bool:
         return any(self._SAVE_RE.search(btn.get(key) or "")
                    for key in ("text", "tooltip"))
@@ -711,12 +721,13 @@ class DiscoveryMixin:
 
     def _may_go_ahead(self, btn: Dict[str, Any] | None) -> bool:
         """True unless pressing *btn* reads as a cancel or a no (None: the
-        Enter fallback goes ahead). A word test on parts of words, so it errs
-        towards going ahead; a button that names a save always goes ahead:
-        "Save now" holds "no", "Save and Close" holds "close"."""
+        Enter fallback goes ahead). The button's text decides, or the tooltip
+        of one without a text. A button that names a save always goes ahead:
+        "Do not save" is asked about, too."""
         if btn is None or self._names_a_save(btn):
             return True
-        return self._match_button([btn], self._CANCEL_PATTERNS) is None
+        label = (btn.get("text") or "").strip() or (btn.get("tooltip") or "").strip()
+        return not self._DOES_NOT_GO_ON_RE.match(label)
 
     def _unread_answer(
         self, popup: Dict[str, Any], btn: Dict[str, Any] | None,
@@ -734,6 +745,7 @@ class DiscoveryMixin:
     # Keys that answer no popup: Cancel, help and value help.
     _KEYS_THAT_DO_NOT_ANSWER = frozenset((VKey.F12, VKey.F1, VKey.F4))
 
+    @before_sending
     def _popup_key_refusal(self, window: str, vkey: int) -> Dict[str, Any] | None:
         """The refusal of *vkey* on the popup *window*, else None.
 
@@ -811,6 +823,7 @@ class DiscoveryMixin:
         """
         return self.apply_popup_plan(self.plan_popup_action(action, button_text))
 
+    @before_sending
     def plan_popup_action(
         self, action: str = "read", button_text: str = "",
     ) -> Dict[str, Any]:
@@ -948,6 +961,7 @@ class DiscoveryMixin:
         except Exception:
             return True  # cannot be asked: send it, as before
 
+    @before_sending
     def plan_popup_button(self, button_id: str) -> Dict[str, Any] | None:
         """sap_press_button's check: a plan when *button_id* is a button of
         the topmost popup that needs the user first, else None.
@@ -996,13 +1010,15 @@ class DiscoveryMixin:
         or None when there is no such element."""
         try:
             element = self._find_by_id(element_id)
-        except Exception:
+        except Exception as e:
+            self._not_read(e)
             return None
 
         def read(name: str) -> str:
             try:
                 value = getattr(element, name, "")
-            except Exception:
+            except Exception as e:
+                self._not_read(e)
                 value = ""
             return value.strip() if isinstance(value, str) else ""
 

@@ -829,3 +829,42 @@ def test_fallback_key_with_a_new_message_is_not_no_effect(controller):
     controller.popups.append({**NO_BUTTONS, "message": "Enter a value"})
     result = controller.handle_popup("confirm")
     assert result["action"] == "confirmed"
+
+
+@pytest.mark.parametrize("button, goes_ahead", [
+    ({"text": "Yes, now"}, True), ({"text": "Continue now"}, True), ({"text": "Ignore"}, True),
+    ({"text": "Background"}, True), ({"text": "", "tooltip": "Continue now"}, True),
+    ({"text": "No"}, False), ({"text": "  no"}, False), ({"text": "Nein"}, False),
+    ({"text": "", "tooltip": "Cancel   (F12)"}, False), ({"text": " ", "tooltip": "Cancel"}, False),
+    ({"text": "Yes", "tooltip": "No more questions"}, True), ({"text": "Abbrechen"}, False),
+    ({"text": "Close and go on"}, True), ({"text": "Don't Save"}, True), (None, True),
+])
+def test_what_goes_ahead(controller, button, goes_ahead):
+    assert controller._may_go_ahead(button) is goes_ahead
+
+
+@pytest.mark.parametrize("button", ["Yes, now", "Ignore"])
+def test_a_yes_to_a_save_with_the_letters_of_a_no_asks(controller, button):
+    _open(controller, {**SAVE_FIRST_DE, "texts": ["Save the changes first?"], "buttons": [
+        {"id": "wnd[1]/usr/btnSPOP-OPTION1", "text": button, "tooltip": ""},
+        {"id": "wnd[1]/usr/btnSPOP-OPTION2", "text": "Cancel", "tooltip": ""}]})
+    assert controller.plan_popup_action("press", button)["save_risk"] is True
+
+
+def test_a_busy_sap_gui_is_not_one_without_a_popup(controller):
+    """The call is tried again: without an answer nothing says that the
+    button belongs to no popup about saving."""
+    _open(controller, SAVE_FIRST_DE)
+
+    class BusyError(Exception):
+        hresult = -2147418111
+
+    class Session:
+        def findById(self, *_):  # noqa: N802
+            raise BusyError()
+
+    controller.get_popup_window = SAPGUIController.get_popup_window.__get__(controller)
+    controller._session = Session()
+    with pytest.raises(BusyError):
+        controller.plan_popup_button("wnd[1]/usr/btnSPOP-OPTION1")
+    assert controller._deciding is False

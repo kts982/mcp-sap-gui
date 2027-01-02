@@ -84,6 +84,7 @@ from .controller import (
     _DEAD_SESSION_HRESULTS,
     _HRESULT_DISCONNECTED,
     _HRESULT_SERVER_UNAVAILABLE,
+    _TRANSIENT_COM_HRESULTS,
     OBJECT_TREE_DISABLE_ENV,
     OBJECT_TREE_TRACE_ENV,
     object_tree_disabled_sites,
@@ -763,15 +764,7 @@ config = ServerConfig()
 # Helpers
 # ---------------------------------------------------------------------------
 
-# COM errors that are safe to retry: the callee refused the call before
-# running it, so re-running the tool body cannot repeat any work. Values are
-# pywintypes.com_error.hresult, i.e. signed 32-bit.
-_TRANSIENT_COM_HRESULTS = frozenset({
-    -2147418111,  # 0x80010001 RPC_E_CALL_REJECTED: "Call was rejected by callee."
-    -2147417846,  # 0x8001010A RPC_E_SERVERCALL_RETRYLATER: "The message filter
-                  # indicated that the application is busy."
-})
-# Deliberately not retried:
+# Retried: _TRANSIENT_COM_HRESULTS (controller.py). Deliberately not retried:
 # - -2147417851, 0x80010105 RPC_E_SERVERFAULT ("The server threw an
 #   exception."): SAP GUI raises it for an element reference that went stale
 #   after a server round trip (live, 8.10: a field found before Enter, read

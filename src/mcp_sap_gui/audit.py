@@ -58,18 +58,25 @@ _WRITTEN_VALUE_KEYS = frozenset({"value", "text", "expected", "contains"})
 # be written there (seen: "val"). The call fails, but its line is written.
 _KNOWN_KEYS = frozenset("""
     action button_text caption client column columns connection_index item_name
-    key key_or_value language max_depth max_lines max_nodes max_results max_rows
+    key_or_value language max_depth max_lines max_nodes max_results max_rows
     node_key note path position row save_path scroll_to search_text select_by
     session_index start_line start_row system system_description target task tcode
     transaction type_filter user workflow
-    answer button do item select start to
     checks decimal_separator tolerance
 """.split())
+# The keys of a step that only go with one of these verbs: {"set": a password
+# field, "to": ...} is a value under a wrong name. "key", "answer" and "start"
+# name no element, so beside a target they are misplaced, too.
+_STEP_KEYS = {"do": ("cell", "node"), "item": ("node", "toolbar"), "button": ("toolbar",),
+              "select": ("rows", "columns"), "to": ("scroll",)}
 
 
-def _is_misplaced(key: Any, value: Any) -> bool:
+def _is_misplaced(key: Any, value: Any, args: Mapping[Any, Any]) -> bool:
+    if isinstance(value, (list, tuple)):
+        return any(_is_misplaced(key, item, args) for item in value)
     return (isinstance(value, (str, int, float)) and not isinstance(value, bool)
             and key not in _KNOWN_KEYS and not str(key).endswith("_id")
+            and not any(verb in args for verb in _STEP_KEYS.get(key, ()))
             and "wnd[" not in str(value))
 
 
@@ -129,7 +136,7 @@ def _mask_object(args: Mapping[Any, Any], secret_target: bool = False) -> dict[A
     return {
         key: "***" if (_is_secret_key(key)
                        or secret_target and (key in _WRITTEN_VALUE_KEYS
-                                             or _is_misplaced(key, value)))
+                                             or _is_misplaced(key, value, args)))
         else _mask_below(value, secret_target, written=key in _WRITTEN_VALUE_KEYS)
         for key, value in args.items()
     }

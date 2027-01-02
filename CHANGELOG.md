@@ -26,6 +26,8 @@ Every release and what changed for someone running the server. The [GitHub relea
 
 ### Fixed
 
+- **A popup answer such as "Yes, now" or "Ignore" counts as a yes.** The server looked for the letters *no* anywhere in the button's text, also inside *now* and *Ignore*, and took such a button for a No: on a popup about saving you were not asked. Now the text has to begin with a word such as *No*, *Cancel*, *Close* or *Back*. The German *Nein* and *Abbrechen* are known as well, and are no longer asked about.
+- **A popup about saving is not missed while SAP GUI is busy.** When SAP GUI rejected the read of the popup for a moment, the server took it for no popup and pressed the button without the question. Now the whole call is tried again before anything is sent.
 - **`sap_select_tab` and `sap_select_radio_button` take nothing but a tab or a radio button.** With the ID of a menu entry they ran the entry, and the audit log named the wrong tool for it. Menu entries go through `sap_select_menu`.
 
 ## 0.7.3 — 2027-01-02

@@ -214,3 +214,20 @@ class TestTheWholeScreen:
     def test_a_set_step_takes_the_dropdown(self):
         call, = calls_of([{"set": DROPDOWN, "value": "FF"}])
         assert call.tool == "sap_set_textedit" and call.may_reach_sap
+
+
+def test_the_screen_id_covers_the_source_that_is_shown():
+    """A source that was changed before has the same number of lines and the
+    same mark after one more change."""
+    lines = ["REPORT z.", "WRITE 'a'.", *["* x"] * 100]
+    editor = Editor(lines)
+    editor.IsModified, editor.GetFirstVisibleLine = lambda: True, lambda: 2
+    editor.Children = editor.ContainerType = None
+    shell = Element("GuiShell", "shell", SubType="AbapEditor", Text=editor.Text)
+    for name in ("GetLineCount", "GetLineText", "IsModified", "GetFirstVisibleLine"):
+        setattr(shell, name, getattr(editor, name))
+    ctrl = looking(Session(main_window(shell)))
+    first = ctrl.look()["screen_id"]
+    assert ctrl.look()["screen_id"] == first
+    lines[1] = "DELETE FROM ztab."
+    assert ctrl.look()["screen_id"] != first

@@ -19,11 +19,12 @@ import logging
 import re
 from typing import Any, Callable, Dict, Iterable, Optional
 
+from .controller import before_sending
 from .tables import with_toolbar
 
 logger = logging.getLogger(__name__)
 
-_NOT = (r"(?<!without )(?<!not )(?<!n't )(?<!no )(?<!last )(?<!nicht )(?<!ohne )"
+_NOT = (r"(?<!without )(?<!not )(?<!n't )(?<!n’t )(?<!no )(?<!last )(?<!nicht )(?<!ohne )"
         r"(?<!sans )(?<!sin )(?<!sem )(?<!senza )(?<!zonder )(?<!pas )(?<!não )(?<!non )(?<!niet )")
 # Not "Post. street"; "Post..." is one.
 _END = r"\b(?!\.(?!\.))"
@@ -138,6 +139,7 @@ class CommitsMixin:
     #: reason; raises, or returns for the action to go on.
     commit_guard: Optional[Callable[[Any, str, Callable[[], str]], None]] = None
 
+    @before_sending
     def _refuse_commit(self, method_name: str, arguments: Dict[str, Any]) -> None:
         """Raise when the call looks like a save or a post and the rule of
         this system forbids one. Without such a rule nothing is read."""
@@ -145,6 +147,7 @@ class CommitsMixin:
             self.commit_guard(self, method_name,
                               lambda: self.commit_reason(method_name, arguments))
 
+    @before_sending
     def commit_reason(self, method: str, arguments: Dict[str, Any]) -> str:
         """What makes the call of *method* look like a save or a post, or ''.
         Reads only."""
@@ -153,12 +156,12 @@ class CommitsMixin:
             return ""
         return read(**{name: value for name, value in arguments.items() if name != "self"})
 
-    @staticmethod
-    def _labels(element, *names: str) -> Iterable[str]:
+    def _labels(self, element, *names: str) -> Iterable[str]:
         for name in names:
             try:
                 value = getattr(element, name)
-            except Exception:
+            except Exception as e:
+                self._not_read(e)
                 continue
             yield value if isinstance(value, str) else ""
 
@@ -167,6 +170,7 @@ class CommitsMixin:
         try:
             return self._find_element(element_id)
         except Exception as e:
+            self._not_read(e)
             logger.debug("commit check: %s not found: %s", element_id, e)
             return None
 
@@ -244,7 +248,10 @@ class CommitsMixin:
                     text, tooltip = grid.GetToolbarButtonText(i), grid.GetToolbarButtonTooltip(i)
                     break
         except Exception as e:
+            self._not_read(e)
             logger.debug("commit check: toolbar of %s not read: %s", grid_id, e)
+            if grid is not None:
+                return "a button of a toolbar that cannot be read does not say what it is"
         found = label_reason(text, tooltip, code=str(button_id))
         return f"the grid's button {found}" if found else ""
 
@@ -280,6 +287,7 @@ class CommitsMixin:
             try:
                 label = str(getattr(grid, read)(row, column))
             except Exception as e:
+                self._not_read(e)
                 logger.debug("commit check: %s not read: %s", read, e)
                 continue
             shown = _CELL_ICON.search(label)
