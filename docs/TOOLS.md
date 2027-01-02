@@ -74,10 +74,10 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 | `sap_select_radio_button` | Select a radio button. One that is only shown is refused (`not_changeable`) |
 | `sap_select_combobox_entry` | Select a combobox entry by key, visible text, or both as shown with SAP GUI's "show keys" option (`1 DD.MM.YYYY`) |
 | `sap_select_tab` | Select a tab strip tab |
-| `sap_get_combobox_entries` | List combobox entries, with the current key and text |
+| `sap_get_combobox_entries` | List combobox entries, with the current key and text; also of a dropdown control such as the object type in SE80 |
 | `sap_set_batch_fields` | Set multiple fields in one call, with optional `validate` and `skip_readonly` support for safer form fill. Returns counts and lists only the fields that did not succeed (`verbose=true` lists all). Works on table-control cells via the `cell_id` templates from `sap_read_table(columns_only=true)`, and on dropdowns (key or text) |
-| `sap_read_textedit` | Read a multiline text editor |
-| `sap_set_textedit` | Set a multiline text editor |
+| `sap_read_textedit` | Read a multiline text editor, or the source in the ABAP editor (SE38, SE37, SE24), there 500 lines at a time: go on with `start_line` = `next_start_line` |
+| `sap_set_textedit` | Set a multiline text editor. Not the ABAP editor: its source is only read |
 | `sap_set_focus` | Set focus to a screen element. The focus is read back: when SAP GUI left it on another element the result is an error with `error_code: focus_not_set` and `focus` (the element that has it), as SAP Business Client does while another application is the active window. A success carries `focus` when another element than the one named has it (a table control passes it to a cell) |
 
 ## Tables And Grids

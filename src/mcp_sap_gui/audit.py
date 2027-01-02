@@ -58,7 +58,7 @@ _KNOWN_KEYS = frozenset("""
     action button_text caption client column columns connection_index item_name
     key key_or_value language max_depth max_lines max_nodes max_results max_rows
     node_key note path position row save_path scroll_to search_text select_by
-    session_index start_row system system_description target task tcode
+    session_index start_line start_row system system_description target task tcode
     transaction type_filter user workflow
 """.split())
 

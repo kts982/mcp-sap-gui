@@ -2988,8 +2988,9 @@ async def sap_set_field(field_id: str, value: str, ctx: Context) -> dict:
     """Set (type/enter) a value into an input field on the current SAP screen.
 
     Works on GuiTextField and GuiCTextField input fields, and on dropdowns
-    (GuiComboBox, ID prefix cmb): there value picks the entry by its key or
-    its text, and the response reports the key and text selected. For
+    (GuiComboBox, ID prefix cmb; also the ComboBox control of SE80): there
+    value picks the entry by its key or its text, and the response reports
+    the key and text selected. For
     filling in multiple fields of a form at once, use sap_set_batch_fields
     instead. After setting a field, you may need to press Enter to trigger
     validation.
@@ -3221,14 +3222,17 @@ async def sap_set_batch_fields(
 
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
-async def sap_read_textedit(textedit_id: str, ctx: Context, max_lines: int = 0) -> dict:
-    """Read the content of a multiline text editor (GuiTextedit) —
-    long texts, notes, comments, document text.
+async def sap_read_textedit(textedit_id: str, ctx: Context, max_lines: int = 0,
+                            start_line: int = 1) -> dict:
+    """Read the content of a multiline text editor (GuiTextedit) — long
+    texts, notes, comments, document text — or the source in the ABAP
+    editor (SE38, SE37, SE24; subtype AbapEditor).
 
-    Returns full text and line count. Use max_lines to cap output for
-    large text editors (0 = all lines)."""
+    Returns the text and the line count. max_lines caps the output (0 = all
+    lines; 500 in the ABAP editor). When lines follow, go on with
+    start_line = next_start_line."""
     c = _ctrl(ctx)
-    return await _com(lambda: c.read_textedit(textedit_id, max_lines))
+    return await _com(lambda: c.read_textedit(textedit_id, max_lines, start_line))
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
