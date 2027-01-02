@@ -497,6 +497,9 @@ class LookMixin:
                 "top_text": lambda t: str(t.GetNodeTextByKey(t.TopNode)),
             },
             "TextEdit": {"text": lambda e: str(e.Text)},
+            # Its Text is the name of the control.
+            "AbapEditor": {"lines": lambda e: int(e.GetLineCount()),
+                           "modified": lambda e: bool(e.IsModified())},
         }.get(entry["kind"])
         return self._look_facts(entry["id"], facts) if facts else {}
 
@@ -748,6 +751,14 @@ class LookMixin:
                 elif node.subtype == "Toolbar":
                     entry.update(self._look_facts(
                         node.id, {"toolbar_buttons": self._look_toolbar}))
+                elif node.subtype == "AbapEditor":
+                    entry.update(self._look_facts(
+                        node.id, {"lines": lambda e: int(e.GetLineCount())}))
+                elif node.subtype in ("ComboBox", "Inputfield"):
+                    # A dropdown and an input field that are controls of their
+                    # own (SE80). The dropdown's text is its key and its text.
+                    value = self._look_text(node.type, node.id, _one_line(node.text))
+                    entry.update({"value": value} if value else {})
                 controls.append(entry)
         controls.extend(
             {"id": container, "kind": "List", "visible_rows": len(set(rows))}

@@ -3230,9 +3230,10 @@ async def sap_look(ctx: Context) -> dict:
     selected_rows when rows are selected (buttons act on those), by
     kind. Read what it holds with sap_read_table (GridView, TableControl),
     sap_search_tree_nodes or sap_get_tree_node_children (Tree),
-    sap_read_list (List), sap_read_textedit (TextEdit) or
+    sap_read_list (List), sap_read_textedit (TextEdit, AbapEditor) or
     sap_read_shell_content (others). A Toolbar lists its toolbar_buttons, for
-    a toolbar step or sap_press_alv_toolbar_button.
+    a toolbar step or sap_press_alv_toolbar_button. A ComboBox or Inputfield
+    shows its value; set it like a field.
 
     keys are the keys sap_send_key can send here (F11 saves). The standard
     toolbar is not listed again as buttons. Empty sections, empty values,

@@ -5,7 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from mcp_sap_gui.act import calls_of
 from mcp_sap_gui.sap_controller import SAPGUIController
+from tests.test_look import Element, Session, look, main_window
+from tests.test_look import controller as looking
 
 EDITOR = "wnd[0]/usr/cntlEDITOR/shellcont/shell"
 DROPDOWN = "wnd[0]/shellcont/shell/shellcont[2]/shell"
@@ -178,3 +181,36 @@ def test_an_ordinary_text_editor_reads_on_as_well(controller):
     assert part["text"] == "one\ntwo" and part["next_start_line"] == 3
     assert part["truncated"] and part["total_lines"] == 3
     assert controller.read_textedit(EDITOR, start_line=3)["text"] == "three"
+
+
+class TestTheWholeScreen:
+    def test_look_shows_what_the_controls_hold(self):
+        result = look(main_window(
+            Element("GuiShell", "shell[0]", SubType="ComboBox", Text="P  Program"),
+            Element("GuiShell", "shell[1]", SubType="Inputfield", Text="ZTEST"),
+            Element("GuiShell", "shell[2]", SubType="Inputfield", Text=""),
+            Element("GuiShell", "shell[3]", SubType="AbapEditor", Text="SAPGUI.AbapEditor.1",
+                    GetLineCount=lambda: 52, IsModified=lambda: False)))
+        assert result["controls"] == [
+            {"id": "wnd[0]/usr/shell[0]", "kind": "ComboBox", "value": "P Program"},
+            {"id": "wnd[0]/usr/shell[1]", "kind": "Inputfield", "value": "ZTEST"},
+            {"id": "wnd[0]/usr/shell[2]", "kind": "Inputfield"},
+            {"id": "wnd[0]/usr/shell[3]", "kind": "AbapEditor", "lines": 52}]
+
+    def test_the_screen_id_notices_another_entry_and_another_source(self):
+        box = Element("GuiShell", "shell[0]", SubType="ComboBox", Text="P  Program")
+        editor = Element("GuiShell", "shell[1]", SubType="AbapEditor", Text="SAPGUI.AbapEditor.1",
+                         GetLineCount=lambda: 52, IsModified=lambda: False)
+        sap = looking(Session(main_window(box, editor)))
+        ids = [sap.look()["screen_id"]]
+        box.Text = box.props["Text"] = "K  Package"
+        ids.append(sap.look()["screen_id"])
+        editor.GetLineCount = lambda: 53
+        ids.append(sap.look()["screen_id"])
+        editor.IsModified = lambda: True
+        ids.append(sap.look()["screen_id"])
+        assert len(set(ids)) == 4
+
+    def test_a_set_step_takes_the_dropdown(self):
+        call, = calls_of([{"set": DROPDOWN, "value": "FF"}])
+        assert call.tool == "sap_set_textedit" and call.may_reach_sap

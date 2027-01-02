@@ -162,7 +162,9 @@ def _set(target: str, step: Mapping[str, Any]) -> dict[str, Any]:
                      may_reach=True, writes=True)
     _check_text(value)
     if leaf.startswith("shell"):
-        return _call("sap_set_textedit", {"textedit_id": target, "text": value}, writes=True)
+        # A text editor, or the dropdown or input field that is a control.
+        return _call("sap_set_textedit", {"textedit_id": target, "text": value},
+                     may_reach=True, writes=True)
     return _call("sap_set_field", {"field_id": target, "value": value},
                  may_reach=leaf.startswith("cmb"), writes=True)
 
