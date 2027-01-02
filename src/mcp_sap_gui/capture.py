@@ -1,10 +1,13 @@
 """Window capture by handle and evidence annotation for screenshots.
 
-``GuiFrameWindow.HardCopy`` copies the window's rectangle *from the screen*, so
-whatever covers SAP (another application, another Business Client tab) ends up
-in the image, and a minimized window gives a black one. ``PrintWindow`` renders
-the window itself. Every session of a Business Client tab has its own HWND and
-only the visible tab renders, so the caller must check visibility first.
+``GuiFrameWindow.HardCopy`` copies the window's rectangle *from the screen*. In
+Business Client whatever covers SAP (another application, another tab) ends up
+in the image, and a minimized window gives a black one. On plain SAP GUI it
+first raises the SAP window above the others, so the image is nearly always
+right; once (SAP GUI 8.10) it was a picture of the application in front.
+``PrintWindow`` renders the window itself and leaves it where it is. Every
+session of a Business Client tab has its own HWND and only the visible tab
+renders, so the caller must check visibility first.
 """
 
 import ctypes
@@ -26,15 +29,19 @@ _PER_MONITOR_AWARE_V2 = -4  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
 Box = Tuple[int, int, int, int]  # left, top, width, height in image pixels
 
 
+class WindowMinimizedError(SAPGUIError):
+    """The SAP window is minimized: no way of capturing it shows its screen."""
+
+
 _EMBEDDED_CLASS = "SAP_FRONTEND_EMBEDDED"
 
 
 def is_embedded(hwnd: int) -> bool:
     """True when the SAP window sits inside another host (Business Client).
 
-    There ``HardCopy`` is a screen copy, so only ``PrintWindow`` is right. On
-    plain SAP GUI ``HardCopy`` draws the window itself. Looks at the handle and
-    its parents for the class SAP gives the embedded window.
+    There only ``PrintWindow`` is right, and a hidden tab must be refused. On
+    plain SAP GUI ``HardCopy`` can stand in for it. Looks at the handle and its
+    parents for the class SAP gives the embedded window.
     """
     try:
         import win32gui
@@ -146,7 +153,7 @@ def _require_shown(win32gui, hwnd: int) -> None:
     root = win32gui.GetAncestor(hwnd, _GA_ROOT)
     owner = win32gui.GetWindow(root or hwnd, _GW_OWNER)
     if any(handle and win32gui.IsIconic(handle) for handle in (hwnd, root, owner)):
-        raise SAPGUIError("The SAP window is minimized; restore it and retry.")
+        raise WindowMinimizedError("The SAP window is minimized; restore it and retry.")
     if not win32gui.IsWindowVisible(hwnd):
         raise SAPGUIError(
             "This session is not the visible one (another Business Client tab "
@@ -166,11 +173,46 @@ def print_window_png(hwnd: int, path: str) -> Tuple[int, int]:
     HardCopy fallback: in Business Client it would copy the screen.
     """
     with _physical_pixels():
-        return _print_window_png(hwnd, path)
+        image, (left, top, _, _) = _render(hwnd)
+        image.save(path, "PNG")
+        return left, top
 
 
-def _print_window_png(hwnd: int, path: str) -> Tuple[int, int]:
-    """Render the window with this handle into a PNG; return its screen (left, top).
+def print_plain_window_png(hwnd: int, path: str) -> Tuple[Tuple[int, int], int]:
+    """``print_window_png`` for a window of plain SAP GUI, without its frame.
+
+    A maximized window reaches past its monitor by a frame that is black in the
+    image: it is cut off, as ``HardCopy`` does. Returns the screen (left, top)
+    of the window and the frame's width in pixels, 0 when nothing was cut.
+    """
+    with _physical_pixels():
+        image, rect = _render(hwnd)
+        frame = _maximized_frame(hwnd, rect)
+        if frame:
+            image = image.crop((frame, frame, image.width - frame, image.height - frame))
+        image.save(path, "PNG")
+        return rect[:2], frame
+
+
+def _maximized_frame(hwnd: int, rect: Tuple[int, int, int, int]) -> int:
+    """How far a maximized window reaches past its monitor's work area, on every
+    side the same; 0 for any other window and where the sides differ."""
+    if not is_maximized(hwnd):
+        return 0
+    try:
+        import win32api
+
+        monitor = win32api.MonitorFromWindow(hwnd, 2)  # NEAREST
+        left, top, right, bottom = win32api.GetMonitorInfo(monitor)["Work"]
+    except Exception:
+        return 0
+    sides = {left - rect[0], top - rect[1], rect[2] - right, rect[3] - bottom}
+    frame = sides.pop()
+    return frame if not sides and frame > 0 else 0
+
+
+def _render(hwnd: int):
+    """The window with this handle as a Pillow image, and its rectangle on the screen.
 
     Raises SAPGUIError when the window is minimized, not visible (a hidden
     Business Client tab), cannot be rendered, or Pillow is missing.
@@ -181,7 +223,7 @@ def _print_window_png(hwnd: int, path: str) -> Tuple[int, int]:
         from PIL import Image
     except ImportError as exc:
         raise SAPGUIError(
-            "Capturing a Business Client window needs Pillow and pywin32: "
+            "Capturing the SAP window by its handle needs Pillow and pywin32: "
             "install mcp-sap-gui[screenshots]"
         ) from exc
 
@@ -217,8 +259,7 @@ def _print_window_png(hwnd: int, path: str) -> Tuple[int, int]:
 
     if image.getextrema() == ((0, 0), (0, 0), (0, 0)):
         raise SAPGUIError("The capture is completely black; not saving it.")
-    image.save(path, "PNG")
-    return left, top
+    return image, (left, top, right, bottom)
 
 
 def _pillow():

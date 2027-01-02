@@ -94,6 +94,7 @@ _DEAD_SESSION_HRESULTS = frozenset({_HRESULT_DISCONNECTED, _HRESULT_SERVER_UNAVA
 # stops reading an ID at a NUL character, so 'wnd[0]/tbar[0]/okcd\x00x' is
 # the command field) and no other script (see _WINDOW_ID_RE).
 _ID_NAME_CHAR = r"[!-.0-Z\\^-~]"  # '!' to '~' without / [ ]
+_ID_PREFIX_RE = re.compile(r"/?(?:app/)?(?:con\[[0-9]+\]/)?(?:ses\[[0-9]+\]/)?")
 _ELEMENT_ID_RE = re.compile(
     r"^wnd\[([0-9]+)\]"
     r"(?:/(?:usr|mbar|sbar|titl|tbar\[[0-9]+\]|shellcont(?:\[[0-9]+\])?)"
@@ -380,6 +381,8 @@ class SAPGUIControllerBase:
         # has reported yet. See _check_sessions().
         self._known_sessions: Optional[set] = None
         self._pending_new_sessions: List[Dict[str, Any]] = []
+        # Kept only so that SAP GUI does not build them anew: _sessions_of().
+        self._held_sessions: List[Any] = []
         # Read once per bind (_read_session_traits): the server's write gate
         # checks scripting_read_only on the event loop, where COM is off limits.
         self.sap_gui_version = ""
@@ -594,7 +597,11 @@ class SAPGUIControllerBase:
     def _validate_element_id(self, element_id: Any) -> str:
         """Validate a user-supplied SAP element/container ID."""
         normalized = self._normalize_element_id(element_id)
-        if not _ELEMENT_ID_RE.fullmatch(normalized):
+        # Before the window only what SAP GUI itself puts there. Any other
+        # text would be dropped here and shown to the user in a question.
+        before = str(element_id).strip()[:-len(normalized) or None]
+        if not (_ELEMENT_ID_RE.fullmatch(normalized)
+                and _ID_PREFIX_RE.fullmatch(before)):
             raise ValueError(
                 "Invalid SAP element ID: "
                 f"{element_id!r}. Expected format like 'wnd[0]/usr/...', "
@@ -1254,7 +1261,8 @@ class SAPGUIControllerBase:
                     "No session can be attached."
                 )
 
-            session_count = connection.Children.Count
+            children = connection.Children  # once: see _sessions_of
+            session_count = children.Count
             if session_count == 0:
                 raise SAPGUIError(
                     f"Connection {connection_index} has no open sessions."
@@ -1267,7 +1275,7 @@ class SAPGUIControllerBase:
 
             self._connection = connection
             self._application = engine
-            self._session = connection.Children(session_index)
+            self._session = children(session_index)
             self._forget_sessions()
             self._owns_session = False
             self._owned_connection = None
@@ -1328,12 +1336,27 @@ class SAPGUIControllerBase:
         self._owns_session = False
         self._owned_connection = None
         self._owned_sessions = []
+        self._held_sessions = []
         self._forget_sessions()
         self.sap_gui_version = ""
         self.scripting_read_only = False
         self.sap_identity = {}
         logger.info("Disconnected")
         return closed
+
+    @staticmethod
+    def _engine_version(engine: Any) -> str:
+        """The SAP GUI release of an engine, such as "8.10 PL1"; "" when it
+        cannot be read."""
+        try:
+            major = int(engine.MajorVersion)
+            patch = int(engine.Patchlevel)
+        except Exception as e:
+            logger.debug("SAP GUI version not readable: %s", e)
+            return ""
+        release = (f"{major // 1000}.{major % 1000 // 10:02d}"
+                   if major >= 1000 else str(major))
+        return f"{release} PL{patch}"
 
     def _read_session_traits(self) -> None:
         """Cache the SAP GUI release and the server's scripting mode.
@@ -1342,15 +1365,7 @@ class SAPGUIControllerBase:
         server and engine). MajorVersion is a number: 8100 for 8.10, 7700
         for 7.70.
         """
-        try:
-            major = int(self._application.MajorVersion)
-            patch = int(self._application.Patchlevel)
-            release = (f"{major // 1000}.{major % 1000 // 10:02d}"
-                       if major >= 1000 else str(major))
-            self.sap_gui_version = f"{release} PL{patch}"
-        except Exception as e:
-            logger.debug("SAP GUI version not readable: %s", e)
-            self.sap_gui_version = ""
+        self.sap_gui_version = self._engine_version(self._application)
         try:
             self.scripting_read_only = bool(
                 self._session.Info.ScriptingModeReadOnly
@@ -1369,15 +1384,26 @@ class SAPGUIControllerBase:
     _NEW_SESSION_WAIT_S = 2.0
     _NEW_SESSION_POLL_S = 0.1
 
-    @staticmethod
-    def _session_ids(connection) -> set:
+    def _sessions_of(self, connection) -> List[Any]:
+        """The sessions open on *connection*; a reference to each is kept.
+
+        Each access to ``connection.Children`` costs 62.5 ms for every open
+        session nobody holds a reference to (SAP GUI 8.10): with four windows
+        open, a loop over ``Children(index)`` that holds only the bound one
+        took 0.94 s, and it runs for every response that reads the screen.
+        So the collection is read once, and the sessions stay referenced
+        until the next call. A session that opens later is in the next
+        collection all the same, and one that is closed is not.
+        """
+        children = connection.Children
+        sessions = [children(index) for index in range(children.Count)]
+        self._held_sessions = sessions
+        return sessions
+
+    def _session_ids(self, connection) -> set:
         """Ids of the sessions currently open on *connection*."""
-        ids = set()
-        for index in range(connection.Children.Count):
-            session_id = getattr(connection.Children(index), "Id", None)
-            if session_id:
-                ids.add(session_id)
-        return ids
+        ids = (getattr(session, "Id", None) for session in self._sessions_of(connection))
+        return {session_id for session_id in ids if session_id}
 
     def _rebind_after_new_session(self, sessions_before: set) -> bool:
         """Bind to the session a /o command just opened on the bound connection.
@@ -1397,8 +1423,7 @@ class SAPGUIControllerBase:
         deadline = time.monotonic() + self._NEW_SESSION_WAIT_S
         while True:
             try:
-                for index in range(connection.Children.Count):
-                    session = connection.Children(index)
+                for session in self._sessions_of(connection):
                     session_id = getattr(session, "Id", None)
                     if session_id and session_id not in sessions_before:
                         if self._owns_session:
@@ -1482,8 +1507,7 @@ class SAPGUIControllerBase:
         there gets current indexes from sap_list_connections.
         """
         found = []
-        for index in range(connection.Children.Count):
-            session = connection.Children(index)
+        for session in self._sessions_of(connection):
             session_id = getattr(session, "Id", None)
             if session_id not in new_ids:
                 continue
@@ -1601,13 +1625,14 @@ class SAPGUIControllerBase:
             scripting_disabled = self._is_scripting_disabled(conn)
 
             try:
-                session_count = conn.Children.Count
+                children = conn.Children  # once: see _sessions_of
+                session_count = children.Count
             except Exception:
                 session_count = 0
 
             for j in range(session_count):
                 try:
-                    sess = conn.Children(j)
+                    sess = children(j)
                     info = sess.Info
                     entry_s: Dict[str, Any] = {
                         "index": j,
@@ -1661,6 +1686,58 @@ class SAPGUIControllerBase:
             connections.append(entry)
 
         return connections
+
+    def survey(self) -> Dict[str, List[Dict[str, Any]]]:
+        """What ``--doctor`` reports: every SAP GUI that answers, and for
+        each connection whether its sessions can be used.
+
+        Found the way every other call finds them (``_discover_connections``).
+        It binds nothing. A session that cannot be read has an empty system.
+
+        Raises:
+            SAPGUINotAvailableError: If no scripting engine is reachable.
+        """
+        found = self._discover_connections()
+        engines = [{"host": host, "version": self._engine_version(engine)}
+                   for host, _name, engine in self._iter_scripting_engines()]
+        connections = []
+        for _host, _name, _engine, conn in found:
+            try:
+                name = str(conn.Description or "")
+            except Exception:
+                name = ""
+            sessions = []
+            disabled = self._is_scripting_disabled(conn)
+            try:
+                children = None if disabled else conn.Children  # once: see _sessions_of
+                count = 0 if disabled else int(children.Count)
+            except Exception:
+                count = 0
+            for i in range(count):
+                session: Dict[str, Any] = {
+                    "system": "", "client": "", "logged_on": False,
+                    "read_only": False}
+                try:
+                    info = children(i).Info
+                    session.update(system=str(info.SystemName or ""),
+                                   client=str(info.Client or ""),
+                                   logged_on=bool(info.User))
+                    session["read_only"] = bool(info.ScriptingModeReadOnly)
+                except Exception as e:
+                    logger.debug("Session not readable in full: %s", e)
+                sessions.append(session)
+            connections.append({"name": name, "scripting_disabled": disabled,
+                                "sessions": sessions})
+        return {"engines": engines, "connections": connections}
+
+    def saplogon_answers(self) -> bool:
+        """Whether SAP Logon can be reached at all, with or without scripting."""
+        self._ensure_com_initialized()
+        try:
+            return self._win32com.GetObject("SAPGUI") is not None
+        except Exception as e:
+            logger.debug("SAP Logon not reachable: %s", e)
+            return False
 
     # =========================================================================
     # Transaction & Navigation

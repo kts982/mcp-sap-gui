@@ -15,7 +15,7 @@ The server drives SAP GUI for Windows through the SAP GUI Scripting API. Scripti
 - Transaction `RZ11`, parameter `sapgui/user_scripting` = `TRUE`.
 - A change in `RZ11` is not persistent: it reverts at the next restart of the application server, which suits a time-boxed trial on a development system. For a lasting setting, use the instance profile (`RZ10`).
 
-`sap_list_connections` reports a system that does not allow scripting with `scripting_disabled: true`.
+To check both, log on to the system and run `uvx "mcp-sap-gui[screenshots]" --doctor`: it says whether scripting is on in SAP GUI and whether the system allows it ([Troubleshooting](TROUBLESHOOTING.md#start-here---doctor)). In a chat, `sap_list_connections` reports a system that does not allow scripting with `scripting_disabled: true`.
 
 ## Where scripting is restricted
 

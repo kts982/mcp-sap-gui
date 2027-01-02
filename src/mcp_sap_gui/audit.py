@@ -15,6 +15,7 @@ from typing import Any, Callable, Mapping, Optional
 import mcp.types
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import InputRequiredToolResult, ToolResult
+from pydantic import ValidationError as PydanticValidationError
 
 from .strict import result_error
 
@@ -49,6 +50,23 @@ def _is_secret_key(key: Any) -> bool:
 # Arguments that carry what is written into the target another argument names
 # (sap_set_field's value, sap_set_textedit's text, sap_modify_cell's value).
 _WRITTEN_VALUE_KEYS = frozenset({"value", "text"})
+# The other arguments of the tools that hold a text or a number, beside the
+# element IDs ("..._id"); tests/test_audit_masking.py compares. What stands
+# next to a secret-looking target under a name no tool has may be what was to
+# be written there (seen: "val"). The call fails, but its line is written.
+_KNOWN_KEYS = frozenset("""
+    action button_text caption client column columns connection_index item_name
+    key key_or_value language max_depth max_lines max_nodes max_results max_rows
+    node_key note path position row save_path scroll_to search_text select_by
+    session_index start_row system system_description target task tcode
+    transaction type_filter user workflow
+""".split())
+
+
+def _is_misplaced(key: Any, value: Any) -> bool:
+    return (isinstance(value, (str, int, float)) and not isinstance(value, bool)
+            and key not in _KNOWN_KEYS and not str(key).endswith("_id")
+            and "wnd[" not in str(value))
 
 
 def _mask_secrets(args: dict[str, Any]) -> dict[str, Any]:
@@ -59,31 +77,68 @@ def _mask_secrets(args: dict[str, Any]) -> dict[str, Any]:
     - When another argument names a secret-looking target (sap_set_field's
       ``field_id`` "wnd[0]/usr/pwdRSYST-BCODE", sap_modify_cell's ``column``
       "PASSWORD"), the value written into it (``value`` / ``text``) is
-      masked. The target itself stays visible: the audit shows which field
-      was written, not what.
-    - Recurses one level into dict-valued arguments: tool arguments that carry
-      field maps (``sap_set_batch_fields``, ``sap_preview.pending_fields``)
-      hide their sensitive keys one level down, and MCP arguments never nest
-      deeper.
+      masked, and so is what stands there under a name that no tool has. The
+      target itself stays visible: the audit shows which field was written,
+      not what.
+    - The same holds at every level below: in a field map
+      (``sap_set_batch_fields``, ``sap_preview.pending_fields``) and in a
+      list of objects that each name a target and a value.
+    - A text that is a JSON object or list is read as one, and masked whole
+      when it only begins like one and looks secret. No tool takes its
+      arguments that way, and the call fails, but the line is written all
+      the same (seen: ``fields`` sent as text, with the password in it).
     """
-    secret_target = any(
+    return _mask_object(args)
+
+
+def _mask_object(args: Mapping[Any, Any], secret_target: bool = False) -> dict[Any, Any]:
+    secret_target = secret_target or any(
         isinstance(value, str) and _is_secret_key(value)
         for key, value in args.items()
-        if key not in _WRITTEN_VALUE_KEYS
+        if key not in _WRITTEN_VALUE_KEYS and not _like_json(value)
     )
-    masked = {}
-    for key, value in args.items():
-        if _is_secret_key(key):
-            masked[key] = "***"
-        elif secret_target and key in _WRITTEN_VALUE_KEYS:
-            masked[key] = "***"
-        elif isinstance(value, dict):
-            masked[key] = {
-                k: ("***" if _is_secret_key(k) else v) for k, v in value.items()
-            }
-        else:
-            masked[key] = value
-    return masked
+    return {
+        key: "***" if (_is_secret_key(key)
+                       or secret_target and (key in _WRITTEN_VALUE_KEYS
+                                             or _is_misplaced(key, value)))
+        else _mask_below(value, secret_target, written=key in _WRITTEN_VALUE_KEYS)
+        for key, value in args.items()
+    }
+
+
+def _mask_below(value: Any, secret_target: bool, written: bool = False) -> Any:
+    if isinstance(value, Mapping):
+        return _mask_object(value, secret_target)
+    if isinstance(value, (list, tuple)):
+        return [_mask_below(item, secret_target) for item in value]
+    if not _like_json(value):
+        return value
+    try:
+        inner = json.loads(value)
+        masked = _mask_below(inner, secret_target)
+    except (ValueError, RecursionError):
+        # Not readable, so nothing in it can be masked by its name. What is
+        # written into a field may begin with a bracket and stays.
+        return "***" if _is_secret_key(value) and not written else value
+    return value if masked == inner else json.dumps(masked)
+
+
+def _like_json(value: Any) -> bool:
+    """Whether the text *value* begins like a JSON object or list."""
+    return isinstance(value, str) and value.lstrip()[:1] in ("{", "[")
+
+
+def _error_text(exc: Exception) -> str:
+    """What the line says about *exc*. The text of a failed validation
+    quotes the value it refused, which may be a password: only where it was
+    and what was wrong with it."""
+    cause = exc if isinstance(exc, PydanticValidationError) else exc.__cause__
+    if not isinstance(cause, PydanticValidationError):
+        return str(exc)
+    errors = cause.errors(include_url=False, include_context=False, include_input=False)
+    return "invalid arguments: " + "; ".join(
+        f"{'.'.join(str(part) for part in e['loc']) or 'arguments'}: {e['msg']}"
+        for e in errors)
 
 
 #: Tools whose argument is a script, by the argument that holds it: code
@@ -238,7 +293,7 @@ class AuditMiddleware(Middleware):
                 "status": "error",
                 "duration_ms": duration_ms,
                 "error": type(exc).__name__,
-                "error_msg": str(exc),
+                "error_msg": _error_text(exc),
             }
             sap = self._sap(context) or sap_before
             if sap:

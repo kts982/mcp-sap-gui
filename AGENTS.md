@@ -11,7 +11,7 @@ An MCP server (FastMCP 4.x, Python 3.11+) that drives SAP GUI for Windows throug
 - `src/mcp_sap_gui/server.py`: the FastMCP app: the tools, the server instructions, the command-line flags and the middleware.
 - `src/mcp_sap_gui/sap_controller.py`: `SAPGUIController`, composed from the mixins in `fields.py`, `tables.py`, `trees.py` and `discovery.py` on top of `controller.py` (`SAPGUIControllerBase`: connecting, sessions, screen info, GetObjectTree reads).
 - `session_manager.py`: the SAP session bound to each MCP session, and the single COM thread.
-- `confirmation.py`: confirmation points and the dialog helpers. `policy.py`: the transaction policy (presets, policy file). `systems.py`: the rules per SAP system (the user's `systems.json` and the machine-wide file a registry value names). `audit.py`: the JSON audit log. `strict.py`: `--strict-errors`. `preview.py`: `sap_preview`. `prompts.py`: workflow guides.
+- `confirmation.py`: confirmation points and the dialog helpers. `policy.py`: the transaction policy (presets, policy file). `systems.py`: the rules per SAP system (the user's `systems.json` and the machine-wide file a registry value names). `audit.py`: the JSON audit log. `doctor.py`: the report of `--doctor`. `strict.py`: `--strict-errors`. `preview.py`: `sap_preview`. `prompts.py`: workflow guides.
 - `tests/`: pytest, no SAP GUI needed.
 - `docs/`: user documentation, one page per task; `docs/TOOLS.md` lists every tool. `README.md` is also the PyPI project page, so it links by absolute GitHub URL (`https://github.com/kts982/mcp-sap-gui/blob/master/...`); `scripts/check_docs.py` checks those links against the local files.
 

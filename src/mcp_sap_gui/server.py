@@ -22,11 +22,12 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import List, Literal, Optional
+from typing import List, Literal, NoReturn, Optional
 
 import jsonschema
 from dotenv import load_dotenv
@@ -40,7 +41,7 @@ from mcp.types import CallToolRequestParams, ImageContent, TextContent
 from mcp_types import InputRequiredResult
 from pydantic import BaseModel, ConfigDict
 
-from . import __version__
+from . import __version__, doctor
 from .arguments import ArgumentMiddleware
 from .audit import AuditMiddleware
 from .confirmation import (
@@ -56,11 +57,13 @@ from .confirmation import (
     REMEDY_POPUP,
     REMEDY_RELAX,
     REMEDY_SAVE,
+    SAVE_GATE,
     SAVE_POINT,
     SETTABLE_POINTS,
     Ask,
     ConfirmationMiddleware,
     _local_name,
+    answers,
     ask_user,
     build_relax_prompt,
     client_declared_dialogs,
@@ -2198,7 +2201,7 @@ async def _elicit_save(ctx: Context, message: str,
     # Shown as a checkbox (CLI): tick it and Accept to save.
     answer = await ask_user(ctx, points=SAVE_POINT, tool=tool,
                             message=message, response_title=title,
-                            gate="save", can_ask=True, shown=shown,
+                            gate=SAVE_GATE, can_ask=True, shown=shown,
                             launch_points=(config.client_approves
                                            if rule.mode == SAVE_ASK else ()),
                             remedy=remedy)
@@ -2350,7 +2353,7 @@ async def _gated_save(ctx: Context, c, *, tool: str, what: str,
     rule = _save_rule(_system_of_target(target))
     if rule.mode == SAVE_DENY:
         raise _save_denied(rule, tool)
-    not_asked = _needs_no_question(rule)
+    not_asked = _needs_no_question(rule) and not await answers(ctx, SAVE_GATE)
     if not_asked:
         _log_save_without_question(rule, tool, target)
     else:
@@ -2707,7 +2710,10 @@ async def sap_connect_existing(
     says how it was chosen (`chosen_by`: named, dialog or index), and with
     rules per SAP system the `rules` of this one (see sap_get_session_info)."""
     c = _ctrl(ctx)
-    attach_point = ATTACH_POINT in active_confirmation_points(ctx)
+    # Asked in an earlier round of this call: the answer counts, also when one
+    # session is left meanwhile or the point is off.
+    answered = await answers(ctx, "attach")
+    attach_point = answered or ATTACH_POINT in active_confirmation_points(ctx)
 
     if system is None and not attach_point:
         def attach_by_index():
@@ -2749,7 +2755,7 @@ async def sap_connect_existing(
                 f"No open session on {system}. Open sessions: "
                 f"{_candidate_summary(candidates)}"
             )
-        if len(matches) == 1:
+        if len(matches) == 1 and not answered:
             pick, chosen_by = matches[0], "named"
         elif attach_point:
             pick = await _pick_session(
@@ -3036,11 +3042,17 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
             send=lambda: c.press_button(button_id),
         )
 
+    answered = await answers(ctx, SAVE_GATE)
+
     def plan_or_press():
         # One COM job, as before, unless the button answers a popup that
         # needs the user: then stop after the read. With a rule for saves
         # per system, the system is read in the same job.
         plan = c.plan_popup_button(button_id)
+        if plan is None and answered:
+            # The popup the user was asked about is gone. The answer was not
+            # about the one that is open now, whether it needs the user or not.
+            plan = {"popup": c.get_popup_window(), "button": None}
         if plan is not None:
             return plan, None, _system_for_save(c)
         return None, c.press_button(button_id), None
@@ -3051,7 +3063,7 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
     rule = _save_rule(system)
     if rule.mode == SAVE_DENY:
         raise _save_denied(rule, "sap_press_button", popup=True)
-    not_asked = _needs_no_question(rule)
+    not_asked = _needs_no_question(rule) and not answered
     if not_asked:
         _log_save_without_question(
             rule, "sap_press_button", await _com(c.save_target),
@@ -3073,7 +3085,8 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
         # Another system, or another popup than the one asked about.
         changed = _system_moved(c, system) or c.popup_changed(plan["popup"])
         if changed is not None:
-            return {"button_id": button_id, "error": changed}, True
+            return {"button_id": button_id, "error": changed,
+                    "error_code": "popup_changed"}, True
         return c.press_button(button_id), False
 
     result, changed = await _com(recheck_and_press)
@@ -3650,11 +3663,15 @@ async def sap_handle_popup(
     _check_write(ctx)
     c = _ctrl(ctx)
 
+    answered = await answers(ctx, SAVE_GATE)
+
     def plan_or_handle():
         # One COM job, as before, unless the press may save: then stop
-        # after the read and ask the user before pressing.
+        # after the read and ask the user before pressing. An answer that is
+        # already there is compared with the popup that is open now: it does
+        # not count for another one, whether that needs the user or not.
         plan = c.plan_popup_action(action, button_text)
-        if plan.get("save_risk"):
+        if plan.get("save_risk") or answered:
             # With a rule for saves per system, the system is read in the
             # same job as the popup.
             return plan, None, _system_for_save(c)
@@ -3666,7 +3683,7 @@ async def sap_handle_popup(
     rule = _save_rule(system)
     if rule.mode == SAVE_DENY:
         raise _save_denied(rule, "sap_handle_popup", popup=True)
-    not_asked = _needs_no_question(rule)
+    not_asked = _needs_no_question(rule) and not answered
     if not_asked:
         _log_save_without_question(
             rule, "sap_handle_popup", await _com(c.save_target),
@@ -3688,6 +3705,7 @@ async def sap_handle_popup(
         if changed is not None:
             popup = plan["popup"]
             popup["action"] = "error"
+            popup["error_code"] = "popup_changed"
             popup["error"] = changed
             return popup, True
         return c.apply_popup_plan(plan, recheck=True), False
@@ -4224,6 +4242,15 @@ async def sap_preview(
 # Confirmation point tools
 # ===========================================================================
 
+#: The points hold on every SAP system, so "save: always on" alone is wrong
+#: where a rule refuses a save or sends it without a question.
+SAVE_BY_RULE_NOTE = (
+    "What happens at a save depends on the SAP system here: a rule per system "
+    "decides instead of the save point. rules.save in the result of "
+    "sap_get_session_info says it for the system you are attached to."
+)
+
+
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_set_confirmation_points(
     points: list[Literal["batch_fields", "field_writes", "transactions",
@@ -4250,7 +4277,8 @@ async def sap_set_confirmation_points(
       dialog, unless the call names a system with exactly one open session.
 
     'save' (F11 / Save key, Save toolbar button) is always on and cannot be
-    turned off. Points set by the server's --confirm flag cannot be removed
+    turned off; where a rule per SAP system decides instead, the result has
+    save_note. Points set by the server's --confirm flag cannot be removed
     either. Adding a point is silent; *removing* one asks the user first, and
     a declined removal keeps the point.
 
@@ -4324,7 +4352,7 @@ async def sap_set_confirmation_points(
         )
     else:
         message = f"Active confirmation points: {', '.join(active)}"
-    return {
+    result = {
         "points": points_with_provenance(floor, stored),
         "active": active,
         "removal_declined": declined,
@@ -4332,6 +4360,9 @@ async def sap_set_confirmation_points(
         "settable": list(SETTABLE_POINTS),
         "message": message,
     }
+    if config.save_by_system:
+        result["save_note"] = SAVE_BY_RULE_NOTE
+    return result
 
 
 # ===========================================================================
@@ -4764,6 +4795,32 @@ def _policy_report(system: Optional[str]) -> str:
     return "\n".join(lines)
 
 
+def _doctor_rules() -> str:
+    """The rules of this start in a line, for ``--doctor``."""
+    files = [name for name, rules in (
+        ("the machine-wide rules file", config.machine_rules),
+        (USER_FILE_NAME, config.user_rules)) if rules is not None]
+    return (f"Rules: transaction policy {_policy_words(config.policy)}"
+            + (", with " + " and ".join(files) if files
+               else ", no rules per SAP system")
+            + (", read-only mode" if config.read_only else "")
+            + ". --show-policy prints them")
+
+
+def _doctor_rules_on(sid: str, client: str) -> tuple[bool, str]:
+    """For ``--doctor``: whether the rules keep the assistant out of a
+    system, and what becomes of a save there."""
+    try:
+        if _attach_denied_by((sid, client)) is not None:
+            return True, ""
+        save = _save_rule((sid, client))
+    except (TypeError, ValueError):
+        return False, ""
+    if config.read_only:
+        return False, "A save is refused (read-only mode)."
+    return False, f"A save is {_SAVE_WORDS[save.mode]}."
+
+
 # ---------------------------------------------------------------------------
 # The rules of a session, in the result of an attach and of
 # sap_get_session_info
@@ -4987,14 +5044,20 @@ def main():
                              "'error' themselves")
     parser.add_argument("--audit-log", metavar="FILE",
                         help="Write audit log to FILE (JSON lines)")
-    parser.add_argument("--show-policy", nargs="?", const="", metavar="SYSTEM",
-                        help="Print the rules this start would run with and "
-                             "exit without starting the server: the "
-                             "transaction policy, the rules files read, and "
-                             "for SYSTEM (system ID and client, such as "
-                             "DEV/100) what counts there. A file that cannot "
-                             "be used stops it with the message a start "
-                             "gives: the way to test a file before a restart")
+    reports = parser.add_mutually_exclusive_group()
+    reports.add_argument("--doctor", action="store_true",
+                         help="Check this PC and SAP GUI, print what is "
+                              "missing and what to do about it, and exit "
+                              "without starting the server. Exit code 1 when "
+                              "there is a problem")
+    reports.add_argument("--show-policy", nargs="?", const="", metavar="SYSTEM",
+                         help="Print the rules this start would run with and "
+                              "exit without starting the server: the "
+                              "transaction policy, the rules files read, and "
+                              "for SYSTEM (system ID and client, such as "
+                              "DEV/100) what counts there. A file that cannot "
+                              "be used stops it with the message a start "
+                              "gives: the way to test a file before a restart")
     parser.add_argument("--code-mode", action="store_true",
                         help="EXPERIMENTAL: replace the tool catalog with "
                              "search/get_schema/tags/execute meta-tools; agents "
@@ -5004,14 +5067,29 @@ def main():
                         help="Enable debug logging")
     args = parser.parse_args()
 
+    def stop(message: str) -> NoReturn:
+        """End with the reason this start cannot be made. --doctor reports
+        it as one of its lines and goes on to look at the PC and SAP GUI."""
+        if args.doctor:
+            sys.exit(0 if doctor.run(
+                __version__, doctor.checks(start_problem=message)) else 1)
+        parser.error(message)
+
     # The launch option is for a script that starts this server as its own
     # child process. Over HTTP the launcher is not the client; in code mode
     # the script comes from the model.
     if args.client_approves and args.transport == "http":
-        parser.error("--client-approves works over stdio only, not with "
-                     "--transport http")
+        stop("--client-approves works over stdio only, not with "
+             "--transport http")
     if args.client_approves and args.code_mode:
-        parser.error("--client-approves cannot be used with --code-mode")
+        stop("--client-approves cannot be used with --code-mode")
+    if args.code_mode:
+        try:
+            import pydantic_monty  # noqa: F401  # fail fast, not on first execute
+        except ImportError:
+            stop("--code-mode requires the Monty sandbox. Install the extra: "
+                 "uv sync --extra code-mode  "
+                 "(or: pip install 'mcp-sap-gui[code-mode]')")
 
     if args.debug:
         logging.basicConfig(level=logging.DEBUG)
@@ -5036,25 +5114,25 @@ def main():
             policy_file=resolve_policy_file(args.policy_file),
         )
     except PolicyError as exc:
-        parser.error(f"transaction policy: {exc}")
+        stop(f"transaction policy: {exc}")
     # The same for the rules per SAP system. Their files have no option and
     # no variable: the machine-wide file is the one the registry names, the
     # user's is systems.json in the user's own folder, or there is none.
     try:
         machine_rules = machine_rules_at_start()
     except PolicyError as exc:
-        parser.error(f"machine-wide rules: {exc}")
+        stop(f"machine-wide rules: {exc}")
     try:
         user_rules = user_rules_at_start()
     except PolicyError as exc:
-        parser.error(f"rules per system: {exc}")
+        stop(f"rules per system: {exc}")
 
     # Same for the GetObjectTree switch: a mistyped site name would leave on
     # the very call it was meant to turn off.
     try:
         object_tree = _object_tree_settings()
     except ValueError as exc:
-        parser.error(str(exc))
+        stop(str(exc))
 
     # --allowed-transactions takes exact codes. An entry such as SU* is refused
     # here with the way to say it; left to ServerConfig it ended in a traceback.
@@ -5062,7 +5140,7 @@ def main():
         allowed_transactions = _normalize_transaction_list(args.allowed_transactions)
     except ValueError as exc:
         reason = str(exc).rstrip()
-        parser.error(
+        stop(
             f"--allowed-transactions: {reason}{'' if reason.endswith('.') else '.'} "
             "The option takes exact transaction "
             "codes. A pattern such as SU* goes in the allow list of a policy "
@@ -5092,6 +5170,10 @@ def main():
         detach_on_exit=args.detach_on_exit,
         strict_errors=args.strict_errors or strict_errors_from_env(os.environ),
     )
+    if args.doctor:
+        # Like --show-policy: nothing is started, nothing is audited.
+        sys.exit(0 if doctor.run(__version__, doctor.checks(
+            rules=_doctor_rules(), rules_on=_doctor_rules_on)) else 1)
     if args.show_policy is not None:
         # A check, not a run: nothing is started and nothing goes to the
         # audit log. The files were read as at a start, so a file that
@@ -5241,19 +5323,14 @@ def main():
                      args.profile, ", ".join(sorted(allowed_tags)))
 
     if args.code_mode:
-        try:
-            import pydantic_monty  # noqa: F401  # fail fast, not on first execute
-        except ImportError:
-            parser.error(
-                "--code-mode requires the Monty sandbox. Install the extra: "
-                "uv sync --extra code-mode  (or: pip install 'mcp-sap-gui[code-mode]')"
-            )
         mcp.add_transform(_build_code_mode_transform())
         logger.info("Code mode: tool catalog replaced with meta-tools "
                     "(search/get_schema/tags/execute)")
 
     # Every setting is in force: the lifespan may start the server.
     _started_by_main = True
+    # show_banner=False: FastMCP's banner asks PyPI for a newer FastMCP, which
+    # holds the start up for 2 seconds where PyPI cannot be reached.
     if args.transport == "http":
         logger.info("Starting HTTP transport on %s:%d", args.host, args.port)
         if args.host not in ("127.0.0.1", "localhost", "::1") and not args.allowed_host:
@@ -5262,13 +5339,13 @@ def main():
                 "localhost or 127.0.0.1 are accepted. Pass --allowed-host "
                 "with the name clients use for this machine.", args.host,
             )
-        mcp.run(transport="http", host=args.host, port=args.port,
+        mcp.run(transport="http", host=args.host, port=args.port, show_banner=False,
                 **http_guard_kwargs(args.allowed_host, args.allowed_origin))
     else:
         # Named, not left to FastMCP: without a transport mcp.run() takes
         # FASTMCP_TRANSPORT (environment or a .env file in the working
         # directory), and HTTP would start without the checks above.
-        mcp.run(transport="stdio")
+        mcp.run(transport="stdio", show_banner=False)
 
 
 if __name__ == "__main__":

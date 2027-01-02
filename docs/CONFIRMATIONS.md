@@ -34,6 +34,8 @@ The server recognises a save by how it is sent, not by what it does in SAP. What
 - A save through a menu (for example Table View → Save in SM30) or through a Save button in an ALV or application toolbar: those element IDs differ by screen and logon language, so the server cannot recognise them as a save.
 - An application button or function that posts or changes data (Execute, Activate, Post, an ALV "More Methods" entry), or a function code typed into the command field.
 
+A popup that asks about saving is recognised by its words: the word for *save* in 39 languages, as SAP translates it in SAPUI5. Only popups in English and German were seen on a real system. One that asks about saving in other words gets no question.
+
 To be asked before every action that can change something, switch on `all_writes`. The SAP user's authorizations remain the boundary for what can change at all.
 
 ## What a question looks like
@@ -56,7 +58,7 @@ Three more rules protect the answer:
 
 ## Clients that cannot show the questions
 
-The question has to reach you. Some clients never show it: the Code tab of the Claude desktop app declines at once without showing anything, and its Chat tab does not support the questions at all ([Clients](CLIENTS.md) has the list). There, a save and every action at a confirmation point are refused, and the refusal tells the assistant why and what you can do:
+The question has to reach you. Some clients never show it: the Chat tab of the Claude desktop app does not support the questions, and its Code tab declined them at once, without showing anything, before version 19.39161.1 ([Clients](CLIENTS.md) has the list). There, a save and every action at a confirmation point are refused, and the refusal tells the assistant why and what you can do:
 
 - **Press Save yourself.** Nothing is lost: what the assistant entered is still on the screen in SAP GUI. Check it there and press Save. A popup that asks whether to save is on the screen too: answer it in SAP GUI.
 - **Use a client that shows the questions** when the assistant is to save after your yes.

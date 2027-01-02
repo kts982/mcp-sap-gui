@@ -18,6 +18,23 @@ logger = logging.getLogger(__name__)
 # A cell selection in Free mode can be a large rectangle: list this many.
 _MAX_SELECTED_CELLS = 100
 
+# What SAP GUI takes without an error and without doing it.
+CELL_CLOSED = {
+    "error": "This cell does not take input. Nothing was written.",
+    "error_code": "cell_not_changeable"}
+BUTTON_OFF = {
+    "error": "This button is not active now. Nothing was pressed.",
+    "error_code": "button_not_active"}
+ROW_FIXED = {
+    "error": ("This row cannot be selected: SAP has no marker for it. A button of "
+              "a table without row markers acts on the row with the cursor."),
+    "error_code": "row_not_selectable"}
+
+COLUMNS_FIXED = {
+    "error": ("The columns of this table cannot be selected all at once: it takes "
+              "one column at most. Nothing was changed."),
+    "error_code": "columns_not_selectable"}
+
 # ALV cells that raised on GetCellValue: list this many, then only count.
 _MAX_UNREADABLE_CELLS = 20
 
@@ -949,6 +966,9 @@ class TablesMixin:
         try:
             grid = self._find_element(grid_id)
 
+            if self._alv_toolbar_button_off(grid, button_id):
+                return {"grid_id": grid_id, "button_id": button_id,
+                        "status": "rejected", **BUTTON_OFF}
             btn_type = self._alv_toolbar_button_type(grid, button_id)
             if btn_type in ("Menu", "ButtonAndMenu"):
                 grid.PressToolbarContextButton(button_id)
@@ -996,6 +1016,18 @@ class TablesMixin:
             )
 
     @staticmethod
+    def _alv_toolbar_button_off(grid, button_id: str) -> bool:
+        """Whether the toolbar shows the button and it is not active. SAP GUI
+        takes a press on it without an error and does nothing (seen live)."""
+        try:
+            for i in range(grid.ToolbarButtonCount):
+                if grid.GetToolbarButtonId(i) == button_id:
+                    return grid.GetToolbarButtonEnabled(i) is False
+        except Exception:
+            pass
+        return False
+
+    @staticmethod
     def _alv_toolbar_button_type(grid, button_id: str) -> Optional[str]:
         """Type of the toolbar button with this ID ("Button", "Menu", ...).
 
@@ -1041,6 +1073,22 @@ class TablesMixin:
                 continue
         return items
 
+    @classmethod
+    def _menu_entries(cls, menu, depth: int = 0) -> Dict[str, str]:
+        """Every entry of an open context menu, its submenus included: the
+        text by function code. {} when no menu is open or it cannot be read."""
+        entries: Dict[str, str] = {}
+        try:
+            for i in range(int(menu.Children.Count)):
+                child = menu.Children(i)
+                if isinstance(child.Text, str) and child.Text:
+                    entries[str(child.Name)] = child.Text
+                if depth < 5:
+                    entries.update(cls._menu_entries(child, depth + 1))
+        except Exception:
+            return {} if depth == 0 else entries
+        return entries
+
     @acts_on("grid_id")
     def select_alv_context_menu_item(
         self,
@@ -1076,6 +1124,9 @@ class TablesMixin:
 
             # Open context menu first if toolbar button specified
             if toolbar_button_id:
+                if self._alv_toolbar_button_off(grid, toolbar_button_id):
+                    return {"grid_id": grid_id, "menu_item_id": menu_item_id,
+                            "status": "rejected", **BUTTON_OFF}
                 grid.PressToolbarContextButton(toolbar_button_id)
 
             if select_mode not in {"auto", "id", "text", "position"}:
@@ -1092,6 +1143,28 @@ class TablesMixin:
                     except Exception:
                         # If menu origin is unknown, try toolbar API as fallback.
                         grid.SelectToolbarMenuItem(menu_item_id)
+
+            entries = (self._menu_entries(grid.CurrentContextMenu)
+                       if select_mode in ("auto", "id") else {})
+            note = {}
+            if entries and menu_item_id not in entries and not (
+                    select_mode == "auto" and " " in menu_item_id):
+                # SAP GUI takes a function code it does not know without an
+                # error and does nothing (seen live).
+                if select_mode == "id" or menu_item_id not in entries.values():
+                    return {
+                        "grid_id": grid_id, "menu_item_id": menu_item_id,
+                        "status": "rejected",
+                        "error": f"The open menu has no entry {menu_item_id!r}. "
+                                 "Nothing was selected.",
+                        "error_code": "no_such_menu_item",
+                        "menu_items": self._open_context_menu_items(grid),
+                    }
+                select_mode = "text"
+            elif not entries and select_mode in ("auto", "id"):
+                note = {"note": "No open menu could be read. SAP GUI runs a function code "
+                                "it knows all the same, and says nothing about one it "
+                                "does not know: check the screen."}
 
             if select_mode == "text":
                 grid.SelectContextMenuItemByText(menu_item_id)
@@ -1113,6 +1186,7 @@ class TablesMixin:
                 "grid_id": grid_id,
                 "menu_item_id": menu_item_id,
                 "status": "selected",
+                **note,
                 "screen": self.get_screen_info(),
             }
         except Exception as e:
@@ -1150,7 +1224,11 @@ class TablesMixin:
                     )
                 except Exception:
                     pass
-                table.GetAbsoluteRow(row).Selected = True
+                table_row = table.GetAbsoluteRow(row)
+                if self._row_is_fixed(table_row):
+                    return {"table_id": table_id, "row": row, "status": "rejected",
+                            **ROW_FIXED}
+                table_row.Selected = True
             else:
                 table.selectedRows = str(row)
 
@@ -1233,9 +1311,16 @@ class TablesMixin:
                 table, vis_row = self._scroll_table_control_to_row(table, row)
                 col_idx = self._resolve_table_control_column(table, column)
                 cell = table.GetCell(vis_row, col_idx)
-                cell.Text = value
+                closed = getattr(cell, "Changeable", None) is False
+                if not closed:
+                    cell.Text = value
             else:
-                table.ModifyCell(row, column, value)
+                closed = self._grid_cell_closed(table, row, column)
+                if not closed:
+                    table.ModifyCell(row, column, value)
+            if closed:
+                return {"grid_id": grid_id, "row": row, "column": column,
+                        "status": "rejected", **CELL_CLOSED}
 
             return {
                 "grid_id": grid_id,
@@ -1250,6 +1335,37 @@ class TablesMixin:
                 e,
                 "Could not modify cell",
             )
+
+    @staticmethod
+    def _grid_cell_closed(grid, row: int, column: str) -> bool:
+        """Whether a grid cell takes no input. ModifyCell on such a cell
+        returns without an error and changes nothing (seen live, SE16)."""
+
+        def closed() -> bool:
+            try:
+                return grid.GetCellChangeable(row, column) is False
+            except Exception:
+                return False  # ModifyCell says what is wrong
+
+        if not closed():
+            return False
+        try:
+            first = int(grid.FirstVisibleRow)
+            if first <= row < first + int(grid.VisibleRowCount):
+                return True
+            # A row off the screen may not be loaded, and gives no real
+            # values either: ask again where it shows.
+            grid.FirstVisibleRow = row
+        except Exception:
+            return True
+        return closed()
+
+    @staticmethod
+    def _row_is_fixed(table_row) -> bool:
+        """Whether a row of a table control cannot be selected. Setting its
+        ``Selected`` raises no error then and selects nothing (seen live in
+        SE16's multiple selection, a table without row markers)."""
+        return getattr(table_row, "Selectable", None) is False
 
     @acts_on("grid_id")
     def set_current_cell(self, grid_id: str, row: int, column: str) -> Dict[str, Any]:
@@ -1515,6 +1631,11 @@ class TablesMixin:
             if getattr(table, 'Type', '') != "GuiTableControl":
                 return {"table_id": table_id, "error": "Not a GuiTableControl"}
 
+            # ColSelectMode: 0 no column, 1 one, 2 several. SAP GUI takes both
+            # calls below 2 without an error and does nothing (seen live).
+            mode = getattr(table, "ColSelectMode", None)
+            if mode == 1 or (mode == 0 and select):
+                return {"table_id": table_id, "status": "rejected", **COLUMNS_FIXED}
             if select:
                 table.SelectAllColumns()
             else:
@@ -1998,7 +2119,11 @@ class TablesMixin:
                     table, _ = self._scroll_table_control_to_row(
                         table, row, need_visible=False,
                     )
-                    table.GetAbsoluteRow(row).Selected = True
+                    table_row = table.GetAbsoluteRow(row)
+                    if self._row_is_fixed(table_row):
+                        return {"table_id": table_id, "row": row, "status": "rejected",
+                                **ROW_FIXED}
+                    table_row.Selected = True
             else:
                 # ALV: comma-separated row list
                 table.SelectedRows = ",".join(str(r) for r in rows)

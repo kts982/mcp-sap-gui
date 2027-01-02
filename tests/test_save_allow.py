@@ -677,6 +677,7 @@ class TestWhatTheAssistantIsTold:
         use()
         texts = [server.mcp.instructions or "", server._SAP_GUI_GUIDE,
                  json.dumps(server._rules_in_force(("DEV", "100"))),
+                 server.SAVE_BY_RULE_NOTE,
                  prompts.render_transaction_guide("SM30")]
         for remedy in (confirmation.REMEDY_SAVE, confirmation.REMEDY_POPUP,
                        confirmation.REMEDY_POINT, confirmation.REMEDY_RELAX,

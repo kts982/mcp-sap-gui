@@ -18,7 +18,8 @@ It works with any MCP client that can start a local server: Claude Code, GitHub 
 - **Fills in and changes:** fields, checkboxes, dropdowns, whole forms, table cells, F4 value help, table maintenance and IMG activities.
 - **Navigates:** transactions, buttons, function keys, menus, tabs, SPRO and other trees.
 - **Handles popups**, recognising questions, warnings, F4 lists and SAP messages in any logon language.
-- **Shows before it saves:** a preview of the screen and the values about to be written, and screenshots on request.
+- **Shows before it saves:** a preview of the screen and the values about to be written.
+- **Takes screenshots for documents and tests:** the field in question framed in red, confidential values blacked out, a caption with system, transaction and time: [Screenshots](https://github.com/kts982/mcp-sap-gui/blob/master/docs/SCREENSHOTS.md).
 
 More, with example prompts: [What it can do](https://github.com/kts982/mcp-sap-gui/blob/master/docs/OVERVIEW.md).
 
@@ -57,7 +58,7 @@ Details for admins, Basis and security teams: [Security guide](https://github.co
 
 ## Which clients show the confirmation questions
 
-The **Claude Code CLI**, the **GitHub Copilot CLI**, **VS Code with GitHub Copilot** and the **Codex CLI** show them. The **Claude desktop app** does not, so a save is refused there: the assistant can fill the screen, and you press Save in SAP GUI yourself. Tested versions and dates, and the other clients: [Clients](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CLIENTS.md#which-clients-show-the-confirmation-questions).
+**Claude Code** (the CLI, and the Code tab of an up-to-date Claude desktop app), the **GitHub Copilot CLI**, **VS Code with GitHub Copilot** and **Codex** (CLI and desktop app) show them. The **Chat tab of the Claude desktop app** does not, so a save is refused there: the assistant can fill the screen, and you press Save in SAP GUI yourself. Tested versions and dates, and the other clients: [Clients](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CLIENTS.md#which-clients-show-the-confirmation-questions).
 
 ## Documentation
 
@@ -67,6 +68,7 @@ The **Claude Code CLI**, the **GitHub Copilot CLI**, **VS Code with GitHub Copil
 | [What it can do](https://github.com/kts982/mcp-sap-gui/blob/master/docs/OVERVIEW.md) | What to ask, and what is covered |
 | [Clients](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CLIENTS.md) | Setup per MCP client, and which ones show the confirmation questions |
 | [Confirmations](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CONFIRMATIONS.md) | What asks, and what each answer does |
+| [Screenshots](https://github.com/kts982/mcp-sap-gui/blob/master/docs/SCREENSHOTS.md) | Marked and masked screenshots for test evidence, user guides and defect reports |
 | [Troubleshooting](https://github.com/kts982/mcp-sap-gui/blob/master/docs/TROUBLESHOOTING.md) | When something does not work |
 | [Preparing SAP](https://github.com/kts982/mcp-sap-gui/blob/master/docs/SAP_SETUP.md) | Enabling scripting, also for named users or read-only; SAP Business Client |
 | [Configuration](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CONFIGURATION.md) | Every option and environment variable; profiles, HTTP, code mode |
@@ -78,7 +80,7 @@ The **Claude Code CLI**, the **GitHub Copilot CLI**, **VS Code with GitHub Copil
 
 ## What's new
 
-**0.7.1** lets you name a test system where a save is sent without a question: `"save": "allow"` in your `systems.json`. Such a system can then be used from a client that does not show the questions, such as the Claude desktop app. On every other system a save asks as before. The rules per SAP system came with 0.7.0: where the assistant may work, which transactions it may start there, and what happens at a save. What to check when you update, and every change: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
+**0.7.1** lets you name a test system where a save is sent without a question: `"save": "allow"` in your `systems.json`. Such a system can then be used from a client that does not show the questions, such as the Chat tab of the Claude desktop app. On every other system a save asks as before. The rules per SAP system came with 0.7.0: where the assistant may work, which transactions it may start there, and what happens at a save. What to check when you update, and every change: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
 
 ## Contributing
 

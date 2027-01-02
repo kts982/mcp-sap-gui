@@ -591,6 +591,35 @@ def _outer_tool(ctx: Any) -> str | None:
     return _OUTER_TOOL.get()
 
 
+#: Names the question about a save within a call, for ask_user's *gate*.
+SAVE_GATE = "save"
+
+
+async def answers(ctx: Any, gate: str) -> bool:
+    """Whether this call brings the answer to *gate*, a question an earlier
+    round of the same call asked (MCP 2026-07-28; the state is sealed, so a
+    client cannot claim it).
+
+    The body reads SAP again in the answer round. When the question is not
+    due any more by then (another popup, a session that was closed), the
+    answer still settles the call: a caller that skipped the question would
+    act although the person was asked about something else, or said no.
+    """
+    if not is_modern(ctx):
+        return False
+    given = getattr(ctx, "input_responses", None) or {}
+    return gate in given and gate in (await _round_state(ctx))["asked"]
+
+
+async def _answered_point(ctx: Any) -> str | None:
+    """The confirmation point whose question this call brings the answer to."""
+    if is_modern(ctx):
+        for gate in getattr(ctx, "input_responses", None) or {}:
+            if gate.startswith("point:") and await answers(ctx, gate):
+                return gate.removeprefix("point:")
+    return None
+
+
 def _local_name(name: str) -> str:
     """The tool's own name. A tool an MCP App may call is also reachable under
     a hashed name (``__<hash>_<name>`` since FastMCP 4.2, ``<hash>_<name>``
@@ -957,7 +986,10 @@ class ConfirmationMiddleware(Middleware):
             # Only needed for the tag-driven point; skip the lookup otherwise.
             tags = await _tool_tags(ctx, tool_name)
 
-        point = point_for_call(tool_name, args, active, tags)
+        # A question that was asked counts, also when its point has been turned
+        # off since: a no to this call is a no.
+        point = (point_for_call(tool_name, args, active, tags)
+                 or await _answered_point(ctx))
         if point is None:
             return await call_next(context)
         logger.debug("confirmation gate: tool=%s point=%s", tool_name, point)

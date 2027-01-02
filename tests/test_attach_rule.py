@@ -608,6 +608,7 @@ class TestAtEveryCall:
     async def test_calls_from_a_code_mode_script(self):
         """Each call a script makes passes the check: a logon between two of
         them refuses the second."""
+        pytest.importorskip("pydantic_monty", reason="code-mode extra not installed")
         session = Session("DEV", None)
         srv = FastMCP("attach-code-mode")
 

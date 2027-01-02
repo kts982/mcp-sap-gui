@@ -1,5 +1,32 @@
 # Troubleshooting
 
+## Start here: `--doctor`
+
+Log on to SAP as usual and run this in a terminal, as the same Windows user:
+
+```powershell
+uvx "mcp-sap-gui[screenshots]" --doctor
+```
+
+It looks at this PC, at SAP GUI and at the systems you are logged on to, and says for each thing that is missing what to do about it. For example, with a system that does not allow scripting:
+
+```text
+[ok]       Windows 11 (10.0.26100), Python 3.13.5, 64-bit
+[ok]       Rules: transaction policy preset 'default', no rules per SAP system. --show-policy prints them
+[ok]       pywin32 312
+[ok]       Screenshots: Pillow 13.0.0
+[ok]       SAP GUI 8.10 PL1: scripting is on
+[ok]       DEV/100: scripting works. A save is asked about.
+[problem]  My QAS: the SAP system does not allow scripting
+           What to do: Ask your Basis team for sapgui/user_scripting = TRUE (RZ11). ...
+```
+
+It does not start the server and changes nothing. If your client's server entry has options, add them too: an option or a rules file that stops the start is then one of the lines. The report does not cover the client itself; for that, read on below.
+
+Run it in a terminal of your own. An assistant that runs it for you may do so in a sandbox (Codex CLI does), from which SAP GUI and your rules cannot be seen; the report then says so and ends there.
+
+"unrecognized arguments: --doctor" means that `uvx` still has a release older than 0.7.2: [update](GETTING_STARTED.md#updating-to-a-new-release). The report names your SAP systems, so take the names out before you post it in an issue.
+
 ## The SAP tools do not appear in the client
 
 - Restart the client after changing its MCP configuration, or reload its MCP servers. Most clients list the servers and their state: `/mcp` in Claude Code, Copilot CLI and Codex, the MCP view in VS Code.
@@ -33,7 +60,7 @@ The client lists the server as failed. The reason is the server's last message: 
 - **A save is asked about, or refused, although `systems.json` says `"save": "allow"`**: run `--show-policy` with the system and client the session is on, for example `DEV/100`; its line about the save says what counts and why. The value does not count over HTTP or with `--code-mode`, a stricter machine-wide rules file wins, and the file is read once, at the start of the server ([Saves without a question](SYSTEM_RULES.md#saves-without-a-question)).
 - **"declined by user"**: you, or the client, answered no. Nothing was done.
 - **"changed before the answer arrived"**: the SAP screen or popup changed while the question was open. Ask again.
-- **The client gives up while the question is still open** (Codex, after 60 seconds by default): raise the client's tool timeout, see [Clients](CLIENTS.md#codex-cli).
+- **The client gives up while the question is still open** (an older Codex, after 60 seconds by default): update the client or raise its tool timeout, see [Clients](CLIENTS.md#codex-cli).
 
 ## The action is blocked
 

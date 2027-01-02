@@ -12,6 +12,7 @@ screen "did not change", and a list that was only sorted in place then
 took 1.9 s and was told that its screen had not changed.
 """
 
+import weakref
 from unittest.mock import MagicMock
 
 import pytest
@@ -194,3 +195,95 @@ def test_a_session_bound_by_o_is_not_reported_as_new(setup):
 
     assert controller._session is opened
     assert controller._take_new_sessions() == []
+
+
+class BuildingConnection:
+    """A connection that builds its session objects as SAP GUI does.
+
+    Seen on 8.10: every access to ``Children`` builds the object of each
+    open session nobody holds a reference to, which takes 62.5 ms apiece.
+    ``built`` counts them.
+    """
+
+    Id = "/app/con[0]"
+
+    def __init__(self, count):
+        self.numbers = list(range(count))
+        self.built = 0
+        self._alive = weakref.WeakValueDictionary()
+
+    @property
+    def Children(self):  # noqa: N802 - COM name
+        sessions = []
+        for number in self.numbers:
+            session = self._alive.get(number)
+            if session is None:
+                self.built += 1
+                session = self._alive[number] = OtherSession(number)
+            sessions.append(session)
+        return Collection(sessions)
+
+
+@pytest.fixture
+def four_windows(setup):
+    controller, _connection, _session, _sleeps = setup
+    connection = BuildingConnection(4)
+    controller._connection = connection
+    return controller, connection
+
+
+def test_the_other_windows_are_not_built_anew_for_every_response(four_windows):
+    controller, connection = four_windows
+    controller.get_screen_info()
+    assert connection.built == 4  # once each
+
+    for _ in range(3):
+        controller.get_screen_info()
+
+    assert connection.built == 4
+
+
+def test_a_window_that_opens_or_closes_is_seen_with_the_others_held(four_windows):
+    controller, connection = four_windows
+    controller.get_screen_info()
+
+    connection.numbers.append(4)
+    opened = controller.get_screen_info()["new_sessions"]
+    connection.numbers.remove(2)
+    controller.get_screen_info()
+
+    assert [entry["session_id"] for entry in opened] == ["/app/con[0]/ses[4]"]
+    assert controller._known_sessions == {f"/app/con[0]/ses[{n}]" for n in (0, 1, 3, 4)}
+    assert 2 not in connection._alive  # the closed one is let go
+    assert connection.built == 5
+
+
+def test_nothing_is_held_after_a_disconnect(four_windows):
+    controller, connection = four_windows
+    controller.get_screen_info()
+
+    controller.disconnect()
+
+    assert not connection._alive
+
+
+def test_the_list_of_connections_builds_each_window_once(four_windows):
+    controller, connection = four_windows
+    connection.Description, connection.DisabledByServer = "DEV", False
+    controller._discover_connections = lambda: [("saplogon", "SAPGUI", object(), connection)]
+
+    found = controller.list_connections()
+
+    assert found[0]["session_count"] == 4
+    assert connection.built == 4
+
+
+def test_attaching_builds_each_window_once(four_windows):
+    controller, connection = four_windows
+    connection.Description, connection.DisabledByServer = "DEV", False
+    controller._discover_connections = lambda: [("saplogon", "SAPGUI", object(), connection)]
+    controller.get_session_info = lambda: controller._session.Id
+
+    assert controller.connect_to_existing_session(0, 2) == "/app/con[0]/ses[2]"
+
+    assert connection.built == 4

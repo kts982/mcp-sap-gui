@@ -38,6 +38,7 @@ except ImportError:
 # Loaded once here, it stays one module. The same holds for
 # mcp_sap_gui.systems and the fixture no_machine_wide_file_of_this_pc: a
 # server with a second systems module would read the registry of the PC.
+import mcp_sap_gui.discovery  # noqa: E402, F401
 import mcp_sap_gui.policy  # noqa: E402, F401
 import mcp_sap_gui.systems  # noqa: E402, F401
 
@@ -105,6 +106,24 @@ def no_machine_wide_file_of_this_pc(monkeypatch):
     from mcp_sap_gui import systems
 
     monkeypatch.setattr(systems, "_machine_values", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def no_window_of_this_pc(monkeypatch):
+    """Keep the windows of the PC the suite runs on out of the tests.
+
+    A fake window with a number as its handle would otherwise be rendered by
+    that handle, which can belong to a real window here. As on a PC without
+    Pillow, the capture falls back to the fake's ``HardCopy``; a test of the
+    render replaces this again.
+    """
+    from mcp_sap_gui import discovery
+    from mcp_sap_gui.models import SAPGUIError
+
+    def no_render(hwnd, path):
+        raise SAPGUIError("no window is rendered in the tests")
+
+    monkeypatch.setattr(discovery, "print_plain_window_png", no_render)
 
 
 @pytest.fixture(autouse=True)

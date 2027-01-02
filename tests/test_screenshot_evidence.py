@@ -371,6 +371,42 @@ class TestMaximizedWindow:
             assert img.getpixel((15, 15)) == (0, 0, 0)  # (10,110) minus the image's (0,100)
             assert img.getpixel((55, 35)) == (255, 255, 255)  # not at SAP's origin (-12,88)
 
+    @pytest.mark.parametrize("frame, k", [(12, 1), (8, 2), (7, 1.75), (6, 0.5)])
+    def test_the_same_for_a_window_rendered_by_its_handle(self, tmp_path, frame, k):
+        # The capture says what it cut off; *k* image pixels are one of SAP's units.
+        controller, window = _controller(tmp_path)
+        window.Handle = 4242
+        window.ScreenLeft, window.ScreenTop = -frame / k, 100 - frame / k
+        size = (400, 200)
+        window.Width, window.Height = (size[0] + 2 * frame) / k, (size[1] + 2 * frame) / k
+        for name in ("ScreenLeft", "ScreenTop", "Width", "Height"):
+            setattr(window, name, round(getattr(window, name)))
+        usr = controller._known["wnd[0]/usr"]
+        usr.Width, usr.Height = round(size[0] / k), round(size[1] / k)
+
+        def fake(_hwnd, path):
+            _white_png(Path(path), size)
+            return (window.ScreenLeft, window.ScreenTop), frame
+
+        target = tmp_path / "e.png"
+        with _plain_sap_gui(maximized=True), patch(
+                "mcp_sap_gui.discovery.print_plain_window_png", side_effect=fake):
+            result = controller.save_screenshot(
+                str(target), inline=False, mask=["wnd[0]/usr/txtF"])
+
+        assert "error" not in result, result
+        assert result["capture"] == "printwindow"
+        # The field is 10,10 to 50,30 inside the user area, in SAP's units.
+        inner = [(10 * k + 2, 10 * k + 2), (50 * k - 3, 30 * k - 3)]
+        outer = [(10 * k - 4, 20 * k), (50 * k + 3, 20 * k),
+                 (30 * k, 10 * k - 4), (30 * k, 30 * k + 3)]
+        with Image.open(target) as img:
+            assert img.size == size
+            for x, y in inner:
+                assert img.getpixel((int(x), int(y))) == (0, 0, 0)
+            for x, y in outer:
+                assert img.getpixel((int(x), int(y))) == (255, 255, 255)
+
     def test_a_window_that_is_not_maximized_is_still_refused(self, tmp_path):
         controller, _ = self._maximized(tmp_path)
         target = tmp_path / "e.png"

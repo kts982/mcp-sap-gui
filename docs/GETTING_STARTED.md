@@ -6,7 +6,7 @@ This page takes you from nothing to a first answer from SAP in your AI assistant
 
 - **Windows** with **SAP GUI for Windows** installed, and SAP Logon running (or a session in SAP Business Client, experimental).
 - **SAP GUI Scripting allowed**, in your SAP GUI options and on the SAP system. The second one is up to your Basis team: [Preparing SAP](SAP_SETUP.md) has what to ask for.
-- **An AI assistant that supports MCP servers**, ideally one that shows the server's confirmation questions, so that you can approve a save. The Claude Code CLI, GitHub Copilot (CLI and VS Code) and the Codex CLI do; the Claude desktop app does not. Details per client: [Clients](CLIENTS.md).
+- **An AI assistant that supports MCP servers**, ideally one that shows the server's confirmation questions, so that you can approve a save. Claude Code (CLI, and the Code tab of the Claude desktop app), GitHub Copilot (CLI and VS Code) and Codex (CLI and desktop app) do; the Chat tab of the Claude desktop app does not. Details per client: [Clients](CLIENTS.md).
 
 ## 1. Install uv
 
@@ -40,6 +40,12 @@ Restart the client (or reload its MCP servers) after adding the server.
 
 Open SAP Logon and log on as usual. The server attaches to the session that is already open, so your password never passes through the assistant. (`sap_connect` can open an SAP Logon entry with logon data from [environment variables](CONFIGURATION.md#environment-variables), but logging on yourself is the safer way.)
 
+To check the setup up to here, run this in a terminal. It says what is missing, if anything, and changes nothing:
+
+```powershell
+uvx "mcp-sap-gui[screenshots]" --doctor
+```
+
 ## 4. Ask something
 
 ```text
@@ -71,4 +77,4 @@ To stay on one release instead, put the version in the client's arguments: `mcp-
 
 ## If something does not work
 
-[Troubleshooting](TROUBLESHOOTING.md) covers the usual causes: SAP Logon not running, scripting not allowed, the tools not showing up in the client, an action that is blocked.
+Run the server's own check first, `uvx "mcp-sap-gui[screenshots]" --doctor`. [Troubleshooting](TROUBLESHOOTING.md) explains it and covers the usual causes: SAP Logon not running, scripting not allowed, the tools not showing up in the client, an action that is blocked.

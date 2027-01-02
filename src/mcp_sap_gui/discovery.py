@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List
 
 from .capture import (
+    WindowMinimizedError,
     annotate_png,
     cell_scale,
     cut_at_frame,
@@ -19,6 +20,7 @@ from .capture import (
     is_embedded,
     is_maximized,
     physical_width,
+    print_plain_window_png,
     print_window_png,
     scale_outward,
 )
@@ -663,12 +665,22 @@ class DiscoveryMixin:
     _CONFIRM_PATTERNS = ("ok", "yes", "continue", "confirm", "execute", "save")
     _CANCEL_PATTERNS = ("cancel", "no", "abort", "close", "back")
     # Words that make a popup save-shaped: SAP's "Save the changes first?"
-    # dialog, or a button that saves. English plus the common logon
-    # languages; a substring match, so "unsaved" counts too (errs towards
-    # asking).
-    _SAVE_PATTERNS = (
-        "save", "sichern", "speichern", "enregistrer", "guardar", "salvar",
-        "salvare", "opslaan",
+    # dialog, or a button that saves, in the languages of SAP's screens. The
+    # words are those of SAP's own translations of "Save" (the message
+    # bundles of OpenUI5), cut to the part that other forms share: "unsaved"
+    # and "gesichert" count too. A word too many asks once more than needed;
+    # a missing one presses Yes unasked.
+    _SAVE_RE = re.compile(
+        r"save|sichern|gesichert|speichern|gespeichert"  # en, de
+        r"|sauvegard|enregistr|guarda[rd]|graba[rd]|grava[rd]|salva(?!ge)"  # fr es pt it ro
+        r"|opslaan|opgeslagen|\bdesa(?:r|ts?|da|des)\b"  # nl ca
+        r"|\bgem(?:me[rs]?|t|te)?\b(?!\.)|lagre|\bo?spara(?:s|d|de|t|r)?\b"  # da no sv
+        r"|\btallen|salvest|saglab|įraš|\bment(?:és|eni|ett|i\b|se)"  # fi et lv lt hu
+        r"|zapis|ulož|\bsnimi|\bsnimlj|sačuva|shran"  # pl cs sk hr sr sl
+        r"|сохран|збере[гж]|запаз|сақта"  # ru uk bg kk
+        r"|αποθηκε|αποθήκε|\bsakla|\bkayde[dt]|حفظ|שמור|שמיר"  # el tr ar he
+        r"|保存|儲存|저장|บันทึก|\blưu\b|\bsimpan|सहेज",  # ja zh ko th vi ms hi
+        re.IGNORECASE,
     )
 
     def _popup_save_risk(
@@ -680,10 +692,9 @@ class DiscoveryMixin:
         and it offers a choice (more than one button) or no button was
         matched at all. A single-button "Data was saved" notice is not one.
         """
-        if btn is not None and self._match_button([btn], self._SAVE_PATTERNS):
+        if btn is not None and self._names_a_save(btn):
             return True
-        text_blob = self._popup_text_blob(popup)
-        if not any(p in text_blob for p in self._SAVE_PATTERNS):
+        if not self._SAVE_RE.search(self._popup_text_blob(popup)):
             return False
         return btn is None or len(popup.get("buttons", [])) > 1
 
@@ -696,7 +707,8 @@ class DiscoveryMixin:
     )
 
     def _names_a_save(self, btn: Dict[str, Any]) -> bool:
-        return self._match_button([btn], self._SAVE_PATTERNS) is not None
+        return any(self._SAVE_RE.search(btn.get(key) or "")
+                   for key in ("text", "tooltip"))
 
     def _is_cancel_button(self, btn: Dict[str, Any]) -> bool:
         """A button that backs out. One that names a save never does:
@@ -869,6 +881,7 @@ class DiscoveryMixin:
             fallback_vkey = 12  # F12
             if btn is None and not self._f12_allowed(popup["window_id"]):
                 popup["action"] = "error"
+                popup["error_code"] = "popup_needs_an_answer"
                 popup["error"] = (
                     "This popup has no Cancel button and F12 is not active, "
                     "so nothing was pressed. Press the answer you mean with "
@@ -877,20 +890,18 @@ class DiscoveryMixin:
                 )
                 return plan
         elif action == "press":
-            needle = button_text.lower()
-            for b in all_buttons:
-                text_l = b.get("text", "").lower()
-                tooltip_l = b.get("tooltip", "").lower()
-                if needle in text_l or needle in tooltip_l:
-                    btn = b
-                    break
-            if btn is None:
+            found = self._buttons_reading(all_buttons, button_text)
+            if len(found) != 1:
                 popup["action"] = "error"
+                popup["error_code"] = "no_such_button"
                 popup["error"] = (
-                    f"No button matching '{button_text}'. "
-                    f"Available: {[b.get('text') or b.get('tooltip') for b in all_buttons]}"
+                    (f"Several buttons match '{button_text}' and none reads "
+                     "exactly so. Nothing was pressed. " if found
+                     else f"No button matching '{button_text}'. ")
+                    + f"Available: {[b.get('text') or b.get('tooltip') for b in all_buttons]}"
                 )
                 return plan
+            btn = found[0]
         else:
             raise ValueError(
                 f"Invalid action '{action}'. Use read, confirm, cancel, press, or auto."
@@ -907,6 +918,7 @@ class DiscoveryMixin:
             # Enter would take the dialog's default button, unseen: on a
             # save-shaped popup that can be the save itself.
             popup["action"] = "error"
+            popup["error_code"] = "popup_needs_an_answer"
             popup["error"] = (
                 ("This popup looks like a save prompt" if save_risk
                  else "This popup's question cannot be read")
@@ -921,6 +933,23 @@ class DiscoveryMixin:
                     save_risk=save_risk or unread, unread_question=unread,
                     done=False)
         return plan
+
+    @staticmethod
+    def _buttons_reading(buttons: list, wanted: str) -> list:
+        """The buttons *wanted* can mean: the first whose text, else whose
+        tooltip, is exactly that, else every one that contains it. A part
+        alone does not decide: 'Save' is in "Don't Save", 'Continue' in "Do
+        Not Continue", and the first match pressed the opposite answer."""
+        needle = " ".join(wanted.split()).lower()
+        if not needle:
+            return []
+        read = [(b, [" ".join(str(b.get(key) or "").split()).lower()
+                     for key in ("text", "tooltip")]) for b in buttons]
+        for place in (0, 1):
+            for b, texts in read:
+                if texts[place] == needle:
+                    return [b]
+        return [b for b, texts in read if any(needle in text for text in texts)]
 
     def _f12_allowed(self, window_id: str) -> bool:
         try:
@@ -1028,6 +1057,7 @@ class DiscoveryMixin:
             changed = self.popup_changed(popup)
             if changed is not None:
                 popup["action"] = "error"
+                popup["error_code"] = "popup_changed"
                 popup["error"] = changed
                 return popup
 
@@ -1884,13 +1914,13 @@ class DiscoveryMixin:
             )
             capture_path = capture_file.name
             capture_file.close()
-            origin, method = self._capture_window(window, capture_path)
+            origin, method, frame = self._capture_window(window, capture_path)
             if not os.path.isfile(capture_path) or os.path.getsize(capture_path) == 0:
                 raise SAPGUIError("SAP GUI did not write the screenshot file")
 
             if highlight or mask or caption.strip():
                 self._annotate_capture(
-                    window, capture_path, origin, highlight, mask, before,
+                    window, capture_path, origin, frame, highlight, mask, before,
                     caption.strip(), include_context, isolate, window_id,
                 )
             self._save_new(capture_path, target)
@@ -1936,8 +1966,8 @@ class DiscoveryMixin:
                 os.remove(target)
                 raise
 
-    def _annotate_capture(self, window, path: str, origin, highlight, mask, before,
-                          caption: str, include_context: bool, isolate: bool,
+    def _annotate_capture(self, window, path: str, origin, frame: int, highlight, mask,
+                          before, caption: str, include_context: bool, isolate: bool,
                           window_id: str) -> None:
         """Draw the targets onto the capture, once the screen is known not to have moved."""
         if before:
@@ -1946,7 +1976,7 @@ class DiscoveryMixin:
                     "The screen changed during the capture (scrolled or moved); "
                     "nothing saved. Retry."
                 )
-            origin, size, frame, k = self._image_origin(window, path, origin)
+            origin, size, frame, k = self._image_origin(window, path, origin, frame)
             boxes = [(left - origin[0], top - origin[1], width, height)
                      for left, top, width, height in before]
             if k != 1:  # SAP's screen units are not the image's pixels: one unit is k pixels
@@ -1965,7 +1995,7 @@ class DiscoveryMixin:
             isolate=isolate,
         )
 
-    def _image_origin(self, window, path: str, origin) -> tuple:
+    def _image_origin(self, window, path: str, origin, frame: int = 0) -> tuple:
         """Where the image is on the screen: ``((left, top), (width, height), frame, k)``.
 
         The image has to be the window SAP reports, pixel for pixel, or the same
@@ -1977,27 +2007,32 @@ class DiscoveryMixin:
         when the sizes are equal, and when it is not the origin is SAP's own, in
         SAP's units. One more case differs by
         design: SAP reports a maximized window with its invisible frame
-        (3224x1940 at -12,-12 on a screen 3200 wide) and ``HardCopy`` leaves the
-        frame out (3200x1916). The image then starts one frame width inside the
-        window, on every side the same; *frame* is that width, 0 in every other
-        case.
+        (3224x1940 at -12,-12 on a screen 3200 wide) and the image is without it
+        (3200x1916). The image then starts one frame width inside the window, on
+        every side the same; the *frame* returned is that width in image pixels,
+        0 in every other case. The capture says how much it cut off (*frame*);
+        for ``HardCopy`` it follows from the two sizes.
         """
         size = self._png_size(path)
         reported = (int(window.Width), int(window.Height))
         hardcopy = origin is None
         if hardcopy:  # SAP's own window origin
             origin = (int(window.ScreenLeft), int(window.ScreenTop))
-        if size == reported:
-            return origin, size, 0, 1.0
+        # The whole window in image pixels, with what the capture cut off.
+        full = size and (size[0] + 2 * frame, size[1] + 2 * frame)
+        if full == reported:
+            return (origin[0] + frame, origin[1] + frame), size, frame, 1.0
         if hardcopy and size is not None and self._window_is_maximized(window):
             extra_width, extra_height = reported[0] - size[0], reported[1] - size[1]
             if extra_width == extra_height and extra_width > 0 and extra_width % 2 == 0:
                 frame = extra_width // 2
                 return (origin[0] + frame, origin[1] + frame), size, frame, 1.0
-        if size is not None and reported[0] > 0 and reported[1] > 0:
-            k = size[0] / reported[0]
-            if 0.25 <= k <= 4 and abs(k - 1) > 0.02 and abs(size[1] - reported[1] * k) <= 1:
-                return (int(window.ScreenLeft), int(window.ScreenTop)), size, 0, k
+        if full is not None and reported[0] > 0 and reported[1] > 0:
+            k = full[0] / reported[0]
+            if 0.25 <= k <= 4 and abs(k - 1) > 0.02 and abs(full[1] - reported[1] * k) <= 1:
+                inside = frame / k  # in SAP's units
+                return (int(window.ScreenLeft) + inside,
+                        int(window.ScreenTop) + inside), size, frame, k
         raise SAPGUIError(
             f"The image is {size} but SAP reports the window as "
             f"{reported} (display scaling?); not drawing on it, nothing saved."
@@ -2029,12 +2064,15 @@ class DiscoveryMixin:
             os.remove(copy.name)
 
     def _capture_window(self, window, path: str):
-        """Capture *window* into *path*; return ``((left, top) | None, method)``.
+        """Capture *window* into *path*; return ``((left, top) | None, method, frame)``.
 
-        Embedded in Business Client, ``HardCopy`` copies the screen, so the
-        window is rendered by its handle (``PrintWindow``) and a minimized
-        window or a hidden tab is refused; there is no fallback. On plain SAP
-        GUI ``HardCopy`` draws the window itself; only a minimized one is refused.
+        The window is rendered by its handle (``PrintWindow``): ``HardCopy``
+        copies the screen. In Business Client a minimized window or a hidden tab
+        is refused and there is no fallback. On plain SAP GUI a minimized window
+        is refused; where the window cannot be rendered (no Pillow, no handle),
+        ``HardCopy`` takes the image. It raises the SAP window first, so another
+        application in front is nearly always left out, but not always (seen
+        once on 8.10). *frame* is what was cut off a maximized window.
 
         The host is that of the session's main window too: a popup in Business
         Client is a top-level dialog of its own, and with Business Client
@@ -2048,11 +2086,19 @@ class DiscoveryMixin:
                     "The SAP window gives no handle to capture it by, and in "
                     "Business Client there is no other way."
                 )
-            return print_window_png(hwnd, path), "printwindow"
+            return print_window_png(hwnd, path), "printwindow", 0
         if window.Iconic is True:
-            raise SAPGUIError("The SAP window is minimized; restore it and retry.")
+            raise WindowMinimizedError("The SAP window is minimized; restore it and retry.")
+        if hwnd:
+            try:
+                origin, frame = print_plain_window_png(hwnd, path)
+                return origin, "printwindow", frame
+            except WindowMinimizedError:
+                raise
+            except Exception as e:
+                logger.info("PrintWindow failed (%s); using HardCopy", e)
         window.HardCopy(path, _HARDCOPY_PNG)
-        return None, "hardcopy"
+        return None, "hardcopy", 0
 
     def _screen_boxes(self, window_id: str, mask, highlight) -> list:
         """Boxes of the mask targets, then the highlight ones.

@@ -6,12 +6,13 @@ The server works with any MCP client that can start a local `stdio` server. What
 
 | Client | Version tested | Tested on | MCP protocol | Confirmation questions |
 |---|---|---|---|---|
-| Claude Code CLI | 2.1.312 | 2026-10-28 | 2026-07-28 | Shown: a checkbox ("Yes, save") and Accept |
-| GitHub Copilot CLI | 1.0.105 | 2026-10-28 | 2026-07-28 | Shown: Yes / No |
+| Claude Code CLI | 2.1.358 | 2026-12-30 | 2026-07-28 | Shown: a checkbox ("Yes, save") and Accept |
+| GitHub Copilot CLI | 1.0.129 | 2026-12-30 | 2026-07-28 | Shown: Yes / No |
 | VS Code with GitHub Copilot | 1.148.0 | 2026-11-29 | 2026-07-28 | Shown |
-| Codex CLI | 0.165.0 | 2026-10-28 | 2025-06-18 | Shown: True / False |
-| Claude desktop app, Code tab | 6.28899.6 (bundled Claude Code 2.1.330) | 2026-12-01 | 2026-07-28 | Not shown: the app declines at once, without showing anything |
-| Claude desktop app, Chat (includes Cowork) | 6.28899.6 | 2026-12-01 | 2025-11-25 | Not supported |
+| Codex CLI | 0.180.0 | 2026-12-30 | 2026-07-28 | Shown |
+| Codex desktop app | 26.1218.14179.0 (Codex 0.180.0-alpha.5.1) | 2026-12-30 | 2026-07-28 | Shown: a card with Yes / No and Accept |
+| Claude desktop app, Code tab | 20.10192.1 (bundled Claude Code 2.1.358) | 2026-12-30 | 2026-07-28 | Shown: a card with a checkbox ("Yes, save") and Submit. Before 19.39161.1 the app declined at once, without showing anything |
+| Claude desktop app, Chat (includes Cowork) | 20.10192.1 | 2026-12-30 | 2025-11-25 | Not supported |
 
 In a client that does not show them, the assistant can still work: it starts transactions, reads screens and fills them. A save, a popup answer that may save and any call at a confirmation point are refused, and the refusal says why and what you can do: what the assistant entered stays on the screen, and you can press Save in SAP GUI yourself. Nothing that needs an answer is done without one. When the client declared no support for the questions, the assistant learns it as soon as it attaches to a SAP session, and is told to tell you.
 
@@ -90,7 +91,9 @@ Notes:
 codex mcp add sap-gui -- uvx "mcp-sap-gui[screenshots]"
 ```
 
-That writes `~/.codex/config.toml`. Add a longer tool timeout there by hand: Codex waits for a confirmation question inside the tool call, and its default of 60 seconds can cut you off while you read the question.
+That writes `~/.codex/config.toml`. You can take your time with a confirmation question: with Codex 0.180.0 an answer after more than two and a half minutes still counted, without any setting.
+
+An older Codex that speaks MCP 2025-06-18 (seen with 0.165.0) waits for the question inside the tool call, and its default of 60 seconds can cut you off while you read. Update Codex, or add a longer tool timeout to the file by hand:
 
 ```toml
 [mcp_servers.sap-gui]
@@ -103,7 +106,7 @@ For one project only, put the same section in `.codex/config.toml` in that folde
 
 ## Claude desktop app
 
-Neither tab of the app shows the confirmation questions (see the table above). The assistant can start transactions, read screens and fill them there; a save is refused, and you press Save in SAP GUI yourself, unless you wrote a [rule for a test system](SYSTEM_RULES.md#saves-without-a-question). Add `--read-only` when it is to change nothing and read only the screens you open ([above](#which-clients-show-the-confirmation-questions)).
+The **Code** tab shows the confirmation questions since version 19.39161.1 (17 December 2026), the **Chat** tab does not (see the table above). In Chat the assistant can start transactions, read screens and fill them; a save is refused, and you press Save in SAP GUI yourself, unless you wrote a [rule for a test system](SYSTEM_RULES.md#saves-without-a-question). Add `--read-only` when it is to change nothing and read only the screens you open ([above](#which-clients-show-the-confirmation-questions)).
 
 - **Chat** (includes Cowork) reads `%APPDATA%\Claude\claude_desktop_config.json`:
 
@@ -119,7 +122,7 @@ Neither tab of the app shows the confirmation questions (see the table above). T
   ```
 
   Quit the app from the tray icon and start it again after editing the file.
-- **Code** is Claude Code. It uses the same configuration as the Claude Code CLI above, and it lists the servers of the app's file as well. The questions show for neither: for a server from Claude Code's configuration the app declines them at once, and a server from the app's file is reached through the same client as in Chat, which does not support them.
+- **Code** is Claude Code. It uses the same configuration as the Claude Code CLI above: add the server there, and the questions show. The tab also lists the servers of the app's file, but reaches them through the same client as Chat, which does not support the questions.
 
 ## Google Antigravity
 

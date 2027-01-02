@@ -927,8 +927,14 @@ def test_a_long_id_with_line_breaks_is_refused_at_once(controller):
 
 
 @pytest.mark.parametrize("written, valid", [
-    ("x\n/wnd[0]/usr/txtA", True),           # junk and a line break in front
+    # What SAP GUI itself puts before the window, and nothing else: a question
+    # shows the ID as it was written, and the rest of it would name no element.
     ("/app/con[0]/ses[0]/wnd[0]/usr/txtA", True),
+    ("ses[0]/wnd[0]/usr/txtA", True),
+    ("/wnd[0]/usr/txtA", True),
+    ("x\n/wnd[0]/usr/txtA", False),
+    ("wnd[0]/usr/txtB or /wnd[0]/usr/txtA", False),
+    ("x" * 200 + "/wnd[0]/usr/txtA", False),
     ("wnd[0]/usr/a\n/wnd[0]/usr/txtA", False),   # a second window: the first counts
     ("wnd[0]/usr/txtA\nwnd[0]/tbar[0]/btn[11]", False),
 ])

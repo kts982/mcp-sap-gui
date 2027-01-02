@@ -62,4 +62,4 @@ def test_without_the_option_the_server_runs_on_stdio_whatever_fastmcp_is_set_to(
           patch.object(server, "load_dotenv", MagicMock()),
           patch.object(server.mcp, "run", MagicMock()) as run):
         server.main()
-    run.assert_called_once_with(transport="stdio")
+    run.assert_called_once_with(transport="stdio", show_banner=False)
