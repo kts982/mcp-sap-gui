@@ -1,0 +1,21 @@
+{
+  "name": "mcp-sap-gui",
+  "displayName": "SAP GUI for Windows (mcp-sap-gui)",
+  "version": "0.7.2",
+  "description": "Work in SAP GUI for Windows through SAP GUI Scripting: read screens, tables and trees, fill fields, run transactions, save test evidence. A save asks you first. Windows only; needs uv, and SAP GUI with scripting enabled. Not affiliated with SAP SE.",
+  "author": {
+    "name": "kts982",
+    "url": "https://github.com/kts982"
+  },
+  "homepage": "https://github.com/kts982/mcp-sap-gui",
+  "repository": "https://github.com/kts982/mcp-sap-gui",
+  "license": "MIT",
+  "keywords": ["sap", "sap-gui", "sap-gui-scripting", "windows", "erp", "testing"],
+  "mcpServers": {
+    "sap-gui": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["mcp-sap-gui[screenshots]==0.7.2"]
+    }
+  }
+}

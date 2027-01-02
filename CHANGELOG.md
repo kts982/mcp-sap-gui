@@ -2,6 +2,12 @@
 
 Every release and what changed for someone running the server. The [GitHub release pages](https://github.com/kts982/mcp-sap-gui/releases) also list the merged pull requests and their authors.
 
+## Unreleased
+
+### Added
+
+- **A plugin for Claude Code, GitHub Copilot CLI and Codex CLI.** It came out after 0.7.2, starts that version and needs no newer one. It installs the server in this fixed version and four skills: `sap-setup` (checks the PC, SAP GUI Scripting, the confirmation questions and your rules), `sap-status`, `sap-explore`, and `sap-test-evidence` (goes through test steps, compares the values and saves one marked screenshot per step). In Claude Code: `claude plugin marketplace add kts982/mcp-sap-gui`, then `claude plugin install mcp-sap-gui@kts982`. The server starts with its default settings, so nothing asks less than before. If you added the server by hand with options of your own, keep that entry and leave the plugin out: in Claude Code both would run. ([Plugin](plugin/README.md))
+
 ## 0.7.2 — 2027-01-02
 
 `--doctor` checks the setup and says what is missing. Tools that reported success where SAP GUI had changed nothing (`sap_modify_cell`, `sap_select_checkbox`, `sap_select_radio_button`, rows and columns of a table control, buttons and menus of an ALV grid) now refuse the call. A "no" to the save question of a popup counts also when the popup changed meanwhile. Pillow 13.1.0 fixes CVE-2026-137940. No setting changes when you update.

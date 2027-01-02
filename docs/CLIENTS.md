@@ -37,6 +37,8 @@ Options go after the package name, for example `mcp-sap-gui[screenshots] --read-
 
 Restart the client, or reload its MCP servers, after changing the configuration.
 
+Claude Code, GitHub Copilot CLI and Codex CLI can also install the server as a **[plugin](../plugin/README.md)**: two commands, a fixed version of the server, and four skills for setup, status, screens and test evidence. The plugin starts the server without options, so use the entries below when you want your own. Take one of the two, not both.
+
 ## Claude Code CLI
 
 For every project:
