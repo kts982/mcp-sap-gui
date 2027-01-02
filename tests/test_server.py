@@ -669,7 +669,7 @@ class TestToolRegistration:
             # Navigation
             "sap_execute_transaction", "sap_send_key", "sap_get_screen_info",
             # Field
-            "sap_read_field", "sap_set_field", "sap_press_button",
+            "sap_read_field", "sap_assert", "sap_set_field", "sap_press_button",
             "sap_select_menu", "sap_select_checkbox", "sap_select_radio_button",
             "sap_select_combobox_entry", "sap_select_tab",
             "sap_get_combobox_entries", "sap_set_batch_fields",
@@ -777,7 +777,7 @@ class TestToolRegistration:
         read_only_tools = {
             "sap_connect_existing", "sap_list_connections",
             "sap_get_session_info",
-            "sap_get_screen_info", "sap_read_field",
+            "sap_get_screen_info", "sap_read_field", "sap_assert",
             "sap_get_combobox_entries", "sap_read_textedit", "sap_read_table",
             "sap_get_alv_toolbar", "sap_get_column_info", "sap_get_current_cell",
             "sap_get_table_control_row_info", "sap_get_cell_info",

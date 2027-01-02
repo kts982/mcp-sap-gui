@@ -49,17 +49,18 @@ def _is_secret_key(key: Any) -> bool:
 
 # Arguments that carry what is written into the target another argument names
 # (sap_set_field's value, sap_set_textedit's text, sap_modify_cell's value).
-_WRITTEN_VALUE_KEYS = frozenset({"value", "text"})
+_WRITTEN_VALUE_KEYS = frozenset({"value", "text", "expected"})
 # The other arguments of the tools that hold a text or a number, beside the
 # element IDs ("..._id"); tests/test_audit_masking.py compares. What stands
 # next to a secret-looking target under a name no tool has may be what was to
 # be written there (seen: "val"). The call fails, but its line is written.
 _KNOWN_KEYS = frozenset("""
-    action button_text caption client column columns connection_index item_name
-    key key_or_value language max_depth max_lines max_nodes max_results max_rows
-    node_key note path position row save_path scroll_to search_text select_by
-    session_index start_row system system_description target task tcode
-    transaction type_filter user workflow
+    action button_text caption case_sensitive checks client column columns
+    connection_index decimal_separator item_name key key_or_value language
+    max_depth max_lines max_nodes max_results max_rows node_key note op path
+    position row save_path scroll_to search_text select_by session_index
+    start_row strip strip_leading_zeros system system_description target task
+    tcode tolerance transaction type_filter user workflow
 """.split())
 
 
@@ -91,11 +92,19 @@ def _mask_secrets(args: dict[str, Any]) -> dict[str, Any]:
     return _mask_object(args)
 
 
+def _has_secret_value(value: Any) -> bool:
+    if isinstance(value, str):
+        return _is_secret_key(value) and not _like_json(value)
+    if isinstance(value, Mapping):
+        return any(_has_secret_value(v) for v in value.values())
+    return False
+
+
 def _mask_object(args: Mapping[Any, Any], secret_target: bool = False) -> dict[Any, Any]:
     secret_target = secret_target or any(
-        isinstance(value, str) and _is_secret_key(value)
+        _has_secret_value(value)
         for key, value in args.items()
-        if key not in _WRITTEN_VALUE_KEYS and not _like_json(value)
+        if key not in _WRITTEN_VALUE_KEYS
     )
     return {
         key: "***" if (_is_secret_key(key)
@@ -252,9 +261,8 @@ class AuditMiddleware(Middleware):
             # Most SAP failures come back as a normal result with an
             # ``error`` key, not as an exception: the status follows the
             # result, in strict mode and without it.
-            error_msg = result_error(
-                tool_name, getattr(result, "structured_content", None),
-            )
+            structured = getattr(result, "structured_content", None)
+            error_msg = result_error(tool_name, structured)
             failed = error_msg is not None or (
                 isinstance(result, ToolResult) and result.is_error
             )
@@ -270,6 +278,13 @@ class AuditMiddleware(Middleware):
                 "status": status,
                 "duration_ms": duration_ms,
             }
+            if tool_name == "sap_assert" and isinstance(structured, Mapping):
+                results = structured.get("results")
+                if isinstance(results, list):
+                    line["passed"] = [
+                        bool(r.get("passed", False)) if isinstance(r, Mapping) else False
+                        for r in results
+                    ]
             if error_msg is not None:
                 line["error_msg"] = error_msg
             if sap:

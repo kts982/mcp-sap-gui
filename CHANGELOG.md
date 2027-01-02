@@ -6,6 +6,7 @@ Every release and what changed for someone running the server. The [GitHub relea
 
 ### Added
 
+- **`sap_assert` (experimental):** read-only assertion tool checking fields, visible table/grid cells (without scrolling), or row counts against expected values using `equals`, `contains`, or `number` (with explicit `decimal_separator`, trailing minus, and optional `tolerance`). Audit log entries record per-check `passed` verdicts without `actual` and mask `expected` on secret-looking targets.
 - **A plugin for Claude Code, GitHub Copilot CLI and Codex CLI.** It came out after 0.7.2, starts that version and needs no newer one. It installs the server in this fixed version and four skills: `sap-setup` (checks the PC, SAP GUI Scripting, the confirmation questions and your rules), `sap-status`, `sap-explore`, and `sap-test-evidence` (goes through test steps, compares the values and saves one marked screenshot per step). In Claude Code: `claude plugin marketplace add kts982/mcp-sap-gui`, then `claude plugin install mcp-sap-gui@kts982`. The server starts with its default settings, so nothing asks less than before. If you added the server by hand with options of your own, keep that entry and leave the plugin out: in Claude Code both would run. ([Plugin](plugin/README.md))
 
 ### Fixed

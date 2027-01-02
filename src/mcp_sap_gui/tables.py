@@ -2140,3 +2140,128 @@ class TablesMixin:
                 e,
                 "Could not select multiple rows",
             )
+
+    def read_assert_target(
+        self, target: Any, *, prefer_selected: bool = False,
+    ) -> tuple[Any, Optional[str]]:
+        """Read a value for ``sap_assert`` without scrolling or mutating state.
+
+        *target* may be:
+        - a field element ID (str)
+        - ``{"id": <grid or table id>, "rows": True}`` for RowCount
+        - ``{"id": <grid or table id>, "column": <name>, "row": <int>}`` for a
+          currently visible cell
+
+        Returns ``(actual, None)`` on success or ``(None, error_message)`` on
+        failure.
+        """
+        self._require_session()
+
+        if isinstance(target, str):
+            if not target.strip():
+                return None, "Target element ID must not be empty"
+            res = self.read_field(target)
+            if "error" in res:
+                return None, str(res["error"])
+            if prefer_selected and "selected" in res:
+                return res["selected"], None
+            return res.get("value", ""), None
+
+        if not isinstance(target, dict):
+            return (
+                None,
+                "Invalid target: expected element ID string, "
+                "{id, column, row}, or {id, rows: true}",
+            )
+
+        table_id = target.get("id")
+        if not isinstance(table_id, str) or not table_id.strip():
+            return None, "Target dict must include a non-empty 'id' string"
+
+        try:
+            table = self._find_element(table_id)
+        except Exception as e:
+            return None, self._sanitize_error_message(e, f"Could not find '{table_id}'")
+
+        table_type = getattr(table, "Type", "")
+        if table_type not in ("GuiGridView", "GuiTableControl"):
+            return (
+                None,
+                f"Element '{table_id}' is '{table_type}', expected GuiGridView or GuiTableControl",
+            )
+
+        if target.get("rows") is True:
+            try:
+                return int(table.RowCount), None
+            except Exception as e:
+                return None, self._sanitize_error_message(e, "Could not read row count")
+
+        column = target.get("column")
+        row = target.get("row")
+        if not isinstance(column, str) or not column.strip():
+            return None, "Cell target must include 'column' (str) or 'rows': true"
+        if isinstance(row, bool) or not isinstance(row, int) or row < 0:
+            return None, "Cell target 'row' must be a non-negative integer"
+
+        try:
+            total_rows = int(table.RowCount)
+        except Exception as e:
+            return None, self._sanitize_error_message(e, "Could not read row count")
+
+        if row >= total_rows:
+            return None, f"Row {row} out of range (total_rows={total_rows})"
+
+        if table_type == "GuiTableControl":
+            try:
+                visible_rows = int(table.VisibleRowCount)
+                first_visible = int(table.VerticalScrollbar.Position)
+            except Exception as e:
+                return None, self._sanitize_error_message(e, "Could not read table scroll position")
+            if not (first_visible <= row < first_visible + visible_rows):
+                return (
+                    None,
+                    f"Row {row} is not visible (visible rows "
+                    f"{first_visible}..{first_visible + visible_rows - 1}; no scrolling)",
+                )
+            cols = self._get_table_control_columns(table)
+            col_idx = next(
+                (i for i, c in enumerate(cols) if c["name"] == column),
+                None,
+            )
+            if col_idx is None:
+                col_idx = next(
+                    (i for i, c in enumerate(cols) if c.get("title") == column),
+                    None,
+                )
+            if col_idx is None:
+                return None, f"Column '{column}' not found in table '{table_id}'"
+            vis_row = row - first_visible
+            val = self._read_cell_value(table.GetCell(vis_row, col_idx))
+            if val is None:
+                return None, f"Could not read cell ({row}, '{column}')"
+            return val, None
+
+        # GuiGridView (ALV): never scroll; check rendered window when available.
+        try:
+            first_visible = int(getattr(table, "firstVisibleRow", 0))
+            visible_rows = int(getattr(table, "VisibleRowCount", total_rows))
+        except Exception:
+            first_visible = 0
+            visible_rows = total_rows
+        if visible_rows > 0 and not (first_visible <= row < first_visible + visible_rows):
+            return (
+                None,
+                f"Row {row} is not visible (visible rows "
+                f"{first_visible}..{first_visible + visible_rows - 1}; no scrolling)",
+            )
+        try:
+            col_count = int(table.ColumnCount)
+            all_cols = [table.ColumnOrder(i) for i in range(col_count)]
+        except Exception:
+            all_cols = []
+        if all_cols and column not in all_cols:
+            return None, f"Column '{column}' not found in grid '{table_id}'"
+        try:
+            return table.GetCellValue(row, column), None
+        except Exception as e:
+            return None, self._sanitize_error_message(e, f"Could not read cell ({row}, '{column}')")

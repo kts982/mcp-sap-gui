@@ -20,6 +20,7 @@ Security Note:
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -27,7 +28,8 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import List, Literal, NoReturn, Optional
+from decimal import Decimal, InvalidOperation
+from typing import Any, List, Literal, NoReturn, Optional
 
 import jsonschema
 from dotenv import load_dotenv
@@ -2981,6 +2983,336 @@ async def sap_read_field(field_id: str, ctx: Context) -> dict:
     Use sap_get_screen_elements to discover field IDs on unknown screens."""
     c = _ctrl(ctx)
     return await _com(lambda: c.read_field(field_id))
+
+
+_ASSERT_OPS = frozenset({"equals", "contains", "number"})
+
+
+def _normalize_assert_text(
+    value: Any, *, strip: bool, case_sensitive: bool, strip_leading_zeros: bool,
+) -> str:
+    text = str(value)
+    if strip:
+        text = text.strip()
+    if strip_leading_zeros and text:
+        stripped = text.lstrip("0")
+        text = stripped if stripped else "0"
+    if not case_sensitive:
+        text = text.lower()
+    return text
+
+
+def _parse_sap_number(value: Any, decimal_separator: str) -> Decimal:
+    """Parse *value* as a Decimal using *decimal_separator* ('.' or ',').
+
+    Supports optional leading sign, trailing '-' (SAP negative format), and
+    thousands grouping with the opposite separator or spaces.
+    """
+    if isinstance(value, bool):
+        raise ValueError("Boolean is not a number")
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+            raise ValueError(f"Non-finite number '{value}'")
+        return Decimal(str(value))
+    if not isinstance(value, str):
+        raise ValueError(f"Cannot parse '{value}' as a number")
+
+    s = value.strip()
+    if not s:
+        raise ValueError("Empty string is not a number")
+
+    if s.endswith("-"):
+        if s.startswith(("-", "+")):
+            raise ValueError(f"Invalid sign in '{value}'")
+        s = "-" + s[:-1].strip()
+
+    sign = ""
+    if s[0] in ("+", "-"):
+        sign = s[0]
+        s = s[1:].strip()
+    if not s:
+        raise ValueError(f"Cannot parse '{value}' as a number")
+
+    parts = s.split(decimal_separator)
+    if len(parts) > 2:
+        raise ValueError(f"Multiple '{decimal_separator}' in '{value}'")
+
+    int_part = parts[0]
+    frac_part = parts[1] if len(parts) == 2 else ""
+    if len(parts) == 2 and (not frac_part or not frac_part.isdigit()):
+        raise ValueError(f"Invalid fractional part in '{value}'")
+
+    thousands_sep = "." if decimal_separator == "," else ","
+    if thousands_sep in int_part:
+        groups = int_part.split(thousands_sep)
+        if not (
+            1 <= len(groups[0]) <= 3 and groups[0].isdigit()
+            and all(len(g) == 3 and g.isdigit() for g in groups[1:])
+        ):
+            raise ValueError(
+                f"Invalid number format '{value}' for decimal_separator '{decimal_separator}'"
+            )
+        clean_int = "".join(groups)
+    elif " " in int_part or "\u00a0" in int_part:
+        groups = int_part.replace("\u00a0", " ").split(" ")
+        if not (
+            1 <= len(groups[0]) <= 3 and groups[0].isdigit()
+            and all(len(g) == 3 and g.isdigit() for g in groups[1:])
+        ):
+            raise ValueError(
+                f"Invalid number format '{value}' for decimal_separator '{decimal_separator}'"
+            )
+        clean_int = "".join(groups)
+    elif int_part == "" and frac_part:
+        clean_int = "0"
+    elif int_part.isdigit():
+        clean_int = int_part
+    else:
+        raise ValueError(
+            f"Cannot parse '{value}' as a number with decimal_separator '{decimal_separator}'"
+        )
+
+    num_str = f"{sign}{clean_int}.{frac_part}" if frac_part else f"{sign}{clean_int}"
+    try:
+        return Decimal(num_str)
+    except InvalidOperation as exc:
+        raise ValueError(f"Cannot parse '{value}' as a number") from exc
+
+
+def _evaluate_assert_check(ctrl: Any, check: Any) -> dict[str, Any]:
+    """Read target and evaluate one assertion check without raising."""
+    if not isinstance(check, Mapping):
+        return {
+            "passed": False,
+            "expected": None,
+            "actual": None,
+            "op": "equals",
+            "error": "Each check must be an object",
+            "reason": "Each check must be an object",
+        }
+
+    op = check.get("op", "equals")
+    expected = check.get("expected")
+    target = check.get("target")
+
+    if op not in _ASSERT_OPS:
+        msg = f"Unsupported op '{op}'; expected one of: equals, contains, number"
+        return {
+            "passed": False,
+            "expected": expected,
+            "actual": None,
+            "op": op,
+            "error": msg,
+            "reason": msg,
+        }
+
+    if "expected" not in check:
+        msg = "Check must include 'expected'"
+        return {
+            "passed": False,
+            "expected": None,
+            "actual": None,
+            "op": op,
+            "error": msg,
+            "reason": msg,
+        }
+
+    if op == "number":
+        dec_sep = check.get("decimal_separator")
+        if dec_sep not in (".", ","):
+            msg = "op='number' requires decimal_separator ('.' or ',')"
+            return {
+                "passed": False,
+                "expected": expected,
+                "actual": None,
+                "op": op,
+                "error": msg,
+                "reason": msg,
+            }
+        tol_raw = check.get("tolerance")
+        tol = Decimal(0)
+        if tol_raw is not None:
+            if (
+                isinstance(tol_raw, bool)
+                or not isinstance(tol_raw, (int, float))
+                or (isinstance(tol_raw, float) and not math.isfinite(tol_raw))
+            ):
+                msg = "tolerance must be a non-negative finite number"
+                return {
+                    "passed": False,
+                    "expected": expected,
+                    "actual": None,
+                    "op": op,
+                    "error": msg,
+                    "reason": msg,
+                }
+            tol = Decimal(str(tol_raw))
+            if tol < 0:
+                msg = "tolerance must be non-negative"
+                return {
+                    "passed": False,
+                    "expected": expected,
+                    "actual": None,
+                    "op": op,
+                    "error": msg,
+                    "reason": msg,
+                }
+
+    actual, read_err = ctrl.read_assert_target(
+        target, prefer_selected=isinstance(expected, bool),
+    )
+    if read_err is not None:
+        return {
+            "passed": False,
+            "expected": expected,
+            "actual": None,
+            "op": op,
+            "error": read_err,
+            "reason": read_err,
+        }
+
+    if op == "number":
+        dec_sep = check["decimal_separator"]
+        try:
+            actual_num = _parse_sap_number(actual, dec_sep)
+        except ValueError as exc:
+            msg = f"Actual value is not a valid number: {exc}"
+            return {
+                "passed": False,
+                "expected": expected,
+                "actual": actual,
+                "op": op,
+                "error": msg,
+                "reason": msg,
+            }
+        try:
+            expected_num = _parse_sap_number(expected, dec_sep)
+        except ValueError as exc:
+            msg = f"Expected value is not a valid number: {exc}"
+            return {
+                "passed": False,
+                "expected": expected,
+                "actual": actual,
+                "op": op,
+                "error": msg,
+                "reason": msg,
+            }
+        tol_raw = check.get("tolerance")
+        tol = Decimal(str(tol_raw)) if tol_raw is not None else Decimal(0)
+        diff = abs(actual_num - expected_num)
+        passed = diff <= tol
+        res: dict[str, Any] = {
+            "passed": passed,
+            "expected": expected,
+            "actual": actual,
+            "op": op,
+        }
+        if not passed:
+            res["reason"] = (
+                f"Expected {expected_num} (+/- {tol}), got {actual_num}"
+                if tol > 0
+                else f"Expected {expected_num}, got {actual_num}"
+            )
+        return res
+
+    if isinstance(actual, bool) or isinstance(expected, bool):
+        passed = (
+            actual == expected
+            if op == "equals"
+            else str(expected) in str(actual)
+        )
+        res = {
+            "passed": passed,
+            "expected": expected,
+            "actual": actual,
+            "op": op,
+        }
+        if not passed:
+            res["reason"] = f"Expected {expected!r}, got {actual!r}"
+        return res
+
+    strip = bool(check.get("strip", True))
+    case_sensitive = bool(check.get("case_sensitive", True))
+    strip_leading_zeros = bool(check.get("strip_leading_zeros", False))
+
+    norm_actual = _normalize_assert_text(
+        actual, strip=strip, case_sensitive=case_sensitive,
+        strip_leading_zeros=strip_leading_zeros,
+    )
+    norm_expected = _normalize_assert_text(
+        expected, strip=strip, case_sensitive=case_sensitive,
+        strip_leading_zeros=strip_leading_zeros,
+    )
+
+    if op == "contains":
+        passed = norm_expected in norm_actual
+        reason = f"Expected {norm_actual!r} to contain {norm_expected!r}"
+    else:
+        passed = norm_actual == norm_expected
+        reason = f"Expected {norm_expected!r}, got {norm_actual!r}"
+
+    res = {
+        "passed": passed,
+        "expected": expected,
+        "actual": actual,
+        "op": op,
+    }
+    if not passed:
+        res["reason"] = reason
+    return res
+
+
+@mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
+async def sap_assert(checks: list[dict[str, Any]], ctx: Context) -> dict:
+    """Assert expected values on fields, visible table/grid cells, or row counts.
+
+    Read-only: never modifies SAP state and never scrolls. A passed check says
+    that the element the caller named showed that value at that moment; it
+    does not say that the underlying business process is right.
+
+    Each item in ``checks`` is an object with:
+    - ``target``: an element ID string (as in ``sap_read_field``),
+      ``{"id": <grid or table id>, "column": <name>, "row": <0-based int>}``
+      for a currently visible cell (no scrolling), or
+      ``{"id": <grid or table id>, "rows": true}`` for ``RowCount`` (note:
+      for a GuiTableControl, ``total_rows`` counts empty padding lines too;
+      for a GuiGridView, it includes totals/subtotals lines).
+    - ``expected``: the expected value.
+    - ``op``: ``"equals"`` (default), ``"contains"``, or ``"number"``.
+
+    Comparison rules:
+    - ``equals`` and ``contains``: compare strings; by default leading and
+      trailing spaces are stripped (``strip=true``), comparison is
+      case-sensitive (``case_sensitive=true``), and leading zeros are kept
+      (``strip_leading_zeros=false``).
+    - ``number``: caller must state ``decimal_separator`` (``"."`` or ``","``;
+      the tool never guesses from the value). Trailing ``-`` counts as negative;
+      thousands separators (the other of ``"."``/``","`` or spaces) are
+      stripped. Optional ``tolerance`` (>= 0). A value that cannot be read as
+      a number produces an error entry, not a failed check.
+
+    Never raises on a failed check or unreadable target: every check returns
+    ``passed``, ``expected``, ``actual``, ``op``, and ``reason`` on failure
+    (plus ``error`` when unreadable or invalid)."""
+    if not checks:
+        return {"error": "checks must be a non-empty list"}
+    c = _ctrl(ctx)
+
+    def _run() -> dict[str, Any]:
+        results = [_evaluate_assert_check(c, chk) for chk in checks]
+        errors = sum(1 for r in results if "error" in r)
+        passed = sum(1 for r in results if r["passed"])
+        failed = len(results) - passed - errors
+        return {
+            "all_passed": passed == len(results),
+            "passed": passed,
+            "failed": failed,
+            "errors": errors,
+            "total": len(results),
+            "results": results,
+        }
+
+    return await _com(_run)
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)

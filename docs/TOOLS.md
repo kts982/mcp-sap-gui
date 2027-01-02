@@ -1,6 +1,6 @@
 # Tool Catalog
 
-`mcp-sap-gui` currently exposes **61 MCP tools**. This page is the reference for developers and for anyone who wants to know what the assistant can call; how to use the server is in [Getting started](GETTING_STARTED.md).
+`mcp-sap-gui` currently exposes **62 MCP tools**. This page is the reference for developers and for anyone who wants to know what the assistant can call; how to use the server is in [Getting started](GETTING_STARTED.md).
 
 Two practical rules:
 
@@ -67,6 +67,7 @@ Preferred usage: use `sap_connect_existing` when the user is already logged in t
 | Tool | Description |
 |------|-------------|
 | `sap_read_field` | Read a field value with metadata. For a dropdown, `value` is the selected entry's text and `key` its key; for a radio button or checkbox, `selected` says whether it is selected |
+| `sap_assert` | *(Experimental)* Read-only assertion tool checking fields, currently visible table/grid cells (no scrolling), or `RowCount` (`total_rows`, including empty padding lines on a TableControl) against expected values with `equals`, `contains`, or `number` (caller-stated `decimal_separator`, trailing `-`, optional `tolerance`). A passed check says the named element showed that value at that moment, not that the process is right |
 | `sap_set_field` | Set a field value. On a dropdown (`cmb`) the value selects the entry by its key or its text |
 | `sap_press_button` | Press a button. On the status bar (`wnd[0]/sbar`) it opens the message's long text, which shows as a list popup (`sap_read_list(window_id="wnd[1]")`) |
 | `sap_select_menu` | Select a menu item or submenu |
