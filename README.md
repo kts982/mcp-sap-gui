@@ -20,6 +20,7 @@ It works with any MCP client that can start a local server: Claude Code, GitHub 
 - **Handles popups**, recognising questions, warnings, F4 lists and SAP messages in any logon language.
 - **Shows before it saves:** a preview of the screen and the values about to be written.
 - **Takes screenshots for documents and tests:** the field in question framed in red, confidential values blacked out, a caption with system, transaction and time: [Screenshots](https://github.com/kts982/mcp-sap-gui/blob/master/docs/SCREENSHOTS.md).
+- **Checks values for tests** (experimental): compares fields, table cells and row counts with what you expect, and says passed or failed for each.
 
 More, with example prompts: [What it can do](https://github.com/kts982/mcp-sap-gui/blob/master/docs/OVERVIEW.md).
 

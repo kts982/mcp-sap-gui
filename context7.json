@@ -13,8 +13,9 @@
   "rules": [
     "Runs on Windows only: it controls SAP GUI for Windows over COM, and SAP GUI Scripting must be enabled on the client and on the SAP server (profile parameter sapgui/user_scripting).",
     "Start with sap_connect_existing when SAP GUI is already logged on; pass system (for example 'DEV') when the user named the SAP system.",
-    "Discover element IDs with sap_get_screen_elements, sap_get_toolbar_buttons or sap_read_table(columns_only=true) before reading or writing; never guess element IDs.",
-    "Check screen.active_window after every action: wnd[1] or higher is a popup, read it with sap_get_popup_window.",
+    "Discover element IDs with sap_look (the whole screen in one read) or sap_read_table(columns_only=true) before reading or writing; never guess element IDs.",
+    "Fill fields and do one action in one call with sap_act and the screen_id of the last sap_look; its answer has the next screen.",
+    "Check active_window after every action (in screen, or in look after sap_act): wnd[1] or higher is a popup, read it before you go on.",
     "Saves (F11, the Save button, popup answers that may save) need the user's confirmation through an MCP elicitation dialog, so use a client that shows those dialogs; the user can set another rule for a single SAP system in systems.json. A declined confirmation means the user said no: do not retry the call or reach its result another way; tell the user and wait for their next instruction.",
     "Read large tables in pages: an ALV grid with start_row until total_rows, a table control with start_row=next_start_row while has_more is true."
   ]

@@ -9,6 +9,7 @@
 - **Navigate:** start transactions, press buttons and function keys, choose menu entries, switch tabs, expand and search trees such as SPRO.
 - **Handle popups:** every action reports a popup it opened, recognised for what it is (a question, a warning, an F4 list, a date picker, an SAP message in any logon language). Only clearly harmless information popups are closed automatically.
 - **Show and record:** take screenshots, inline or saved as a full-resolution file, with fields framed or blacked out and a caption ([Screenshots](SCREENSHOTS.md)), and show you a preview of the screen and the values about to be written before anything is saved.
+- **Check values for a test** (experimental): name the fields, table cells or row counts and what you expect, and get passed or failed for each. The server compares, not the model: [Checks with a verdict](TOOLS.md#checks-with-a-verdict).
 
 A save with F11 or the Save button waits for your yes, and you can make other changes wait for it too: [Confirmations](CONFIRMATIONS.md). [Rules per SAP system](SYSTEM_RULES.md) can refuse saves on a system, let a test system save without the question, limit what the assistant may start there, or keep it out of that system.
 
@@ -23,6 +24,7 @@ Find the IMG activity for defining countries in SPRO and open it.
 Fill in this form with the values below, show me the screen first, then save.
 What does the error in the status bar mean? Open its long text.
 Take a screenshot of this screen, frame the delivery date in red, black out the customer, and save it to C:\temp\shot.png.
+Check that the net price is 12,50, the currency is EUR and the item table has 3 rows.
 Ask me before every field write from now on.
 ```
 

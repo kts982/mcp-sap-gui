@@ -25,7 +25,8 @@ For a whole test run, describe the steps once:
 Go through these five steps in VA03. After each step save a screenshot to C:\evidence,
 named step-01.png to step-05.png, with the field from the step framed in red and the step's
 text, the system and the time as the caption. Black out the customer name everywhere.
-At the end list the steps, the values you read and the files.
+Check each value against the expected one. At the end list the steps, passed or failed,
+the values you read and the files.
 ```
 
 ## The options
