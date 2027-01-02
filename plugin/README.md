@@ -11,7 +11,7 @@ This plugin lets your AI assistant work in the SAP GUI you have open: read scree
 Run this once before you install the plugin. It checks the PC, changes nothing, and downloads the server, so that the first start is quick:
 
 ```powershell
-uvx "mcp-sap-gui[screenshots]==0.7.2" --doctor
+uvx "mcp-sap-gui[screenshots]==0.7.3" --doctor
 ```
 
 Start with a test system.
