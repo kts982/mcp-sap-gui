@@ -6,6 +6,7 @@ SAP GUI tree controls (SimpleTree, ListTree, ColumnTree).
 """
 
 import logging
+import re
 from typing import Any, Dict, List, Optional, Set
 
 from .controller import acts_on
@@ -40,6 +41,11 @@ _NODE_DOUBLE_CLICK = 25
 # adds to the selection there instead of replacing it.
 _MULTIPLE_SELECTION_MODES = (1, 3)
 
+# What FindNodeKeyByPath may get. A level of 20 or more characters ends SAP
+# Logon with every window in it (SAP GUI 8.10), so a level has at most 9
+# digits, and the texts of the nodes, which a caller easily sends here,
+# never reach SAP.
+_NODE_PATH = re.compile(r"[1-9][0-9]{0,8}(?:\\[1-9][0-9]{0,8})*")
 _STALE_NODE_KEY = (
     "Node key {key!r} is not in the tree (any more). Some trees number "
     "their nodes anew after every round trip (SE19 does): read the tree "
@@ -926,9 +932,27 @@ class TreesMixin:
         """
         self._require_session()
 
+        if not _NODE_PATH.fullmatch(path):
+            return {
+                "tree_id": tree_id,
+                "path": path,
+                "error": (
+                    "The path is made of positions, not of node texts: numbers "
+                    "from 1, separated by a backslash, such as 2\\1\\2. Nothing "
+                    "was sent to SAP. To find a node by its text use "
+                    "sap_search_tree_nodes."
+                ),
+            }
+
         try:
             tree = self._find_element(tree_id)
             node_key = tree.FindNodeKeyByPath(path)
+            if not node_key:
+                return {
+                    "tree_id": tree_id,
+                    "path": path,
+                    "error": "No node at this path: the tree has fewer nodes or levels.",
+                }
 
             return {
                 "tree_id": tree_id,

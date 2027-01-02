@@ -3888,9 +3888,10 @@ async def sap_click_tree_link(tree_id: str, node_key: str, item_name: str, ctx: 
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_find_tree_node_by_path(tree_id: str, path: str, ctx: Context) -> dict:
-    """Find a tree node key by its path.
+    """Find a tree node key by its path of positions, not of node texts.
 
-    E.g., '2\\1\\2' = 2nd child of root, then 1st child, then 2nd."""
+    E.g., '2\\1\\2' = 2nd child of root, then 1st child, then 2nd. To find
+    a node by its text use sap_search_tree_nodes."""
     c = _ctrl(ctx)
     return await _com(lambda: c.find_tree_node_by_path(tree_id, path))
 

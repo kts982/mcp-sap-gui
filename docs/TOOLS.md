@@ -144,7 +144,7 @@ Every action tool also reports a popup that it opened: `screen.popup` carries th
 | `sap_double_click_tree_node` | Double-click a tree node |
 | `sap_double_click_tree_item` | Double-click a specific item in a tree row |
 | `sap_click_tree_link` | Click a hyperlink inside a tree row |
-| `sap_find_tree_node_by_path` | Resolve a node key from a path |
+| `sap_find_tree_node_by_path` | Resolve a node key from a path of positions (`2\1\2`), not of node texts |
 | `sap_search_tree_nodes` | Search tree nodes by text |
 | `sap_get_tree_node_children` | Get direct children of a node, optionally expanding first |
 

@@ -1266,6 +1266,35 @@ class TestTreeEnhancements:
         assert "error" in result
         assert "not found" in result["error"].lower()
 
+    @pytest.mark.parametrize("path", [
+        "Documents > Warehouse Task", "Documents", "1" * 20, "2\\" + "1" * 20,
+        "1" * 10, "", "0", "-1", "\\1", "1\\", "1\\\\1", "1/2", " 1", "1\n", "\u0661",
+    ])
+    def test_find_tree_node_by_path_sends_positions_only(self, path):
+        """A level of 20 characters ends SAP Logon: nothing but short numbers
+        reaches SAP."""
+        controller = self._make_controller_with_session()
+        mock_tree = MagicMock()
+        controller._session.findById.return_value = mock_tree
+
+        result = controller.find_tree_node_by_path("wnd[0]/usr/shell", path)
+
+        assert "sap_search_tree_nodes" in result["error"]
+        assert "status" not in result
+        mock_tree.FindNodeKeyByPath.assert_not_called()
+
+    def test_find_tree_node_by_path_no_node_there(self):
+        """SAP answers a path that leads nowhere with an empty key."""
+        controller = self._make_controller_with_session()
+        mock_tree = MagicMock()
+        mock_tree.FindNodeKeyByPath.return_value = ""
+        controller._session.findById.return_value = mock_tree
+
+        result = controller.find_tree_node_by_path("wnd[0]/usr/shell", "99")
+
+        assert "No node at this path" in result["error"]
+        assert "node_key" not in result
+
     def test_read_tree_includes_hierarchy_level(self):
         """read_tree now includes hierarchy_level per node."""
         controller = self._make_controller_with_session()
