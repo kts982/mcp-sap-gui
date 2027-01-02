@@ -80,7 +80,7 @@ Details for admins, Basis and security teams: [Security guide](https://github.co
 
 ## What's new
 
-**0.7.1** lets you name a test system where a save is sent without a question: `"save": "allow"` in your `systems.json`. Such a system can then be used from a client that does not show the questions, such as the Chat tab of the Claude desktop app. On every other system a save asks as before. The rules per SAP system came with 0.7.0: where the assistant may work, which transactions it may start there, and what happens at a save. What to check when you update, and every change: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
+**0.7.2** adds `--doctor`, a check of the setup that says what is missing on the PC and what to do about it. When SAP GUI takes an action and changes nothing, for example in a cell or checkbox that is only shown, the assistant now gets a refusal and not a success. A screenshot no longer depends on what lies in front of the SAP window. Every change, with the security fixes: [CHANGELOG](https://github.com/kts982/mcp-sap-gui/blob/master/CHANGELOG.md).
 
 ## Contributing
 
